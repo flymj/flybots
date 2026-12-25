@@ -2,6 +2,7 @@
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { NoticeBatch } from "./notice-batch.ts"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -1075,15 +1076,26 @@ if (singleInstance) {
       })
       note.show()
     })
+    const wakeNotices = new NoticeBatch<Parameters<Parameters<typeof core.onWakeStarted>[0]>[0]>((notices) => {
+      const first = notices[0]!
+      const together = notices.every((notice) => notice.botId === first.botId && notice.conversationId === first.conversationId)
+      const note = new Notification(notices.length === 1
+        ? { title: "后台任务已完成", body: "助手正在对话中汇报结果，点击查看。" }
+        : { title: `又有 ${notices.length} 个后台任务完成`, body: together ? "结果都在同一个对话里，点击查看。" : "结果在各自的对话里，点击查看。" })
+      note.on("click", () => {
+        if (together) openInFlybots({ botId: first.botId, agent: { ownerAccountId: first.ownerAccountId, agentId: first.agentId }, conversationId: first.conversationId })
+        else showMain()
+      })
+      note.show()
+    })
+    app.on("browser-window-focus", (_event, win) => { if (win === mainWindow) wakeNotices.clear() })
     // Unfocused desktop notification when background work finished and the Agent is now telling the conversation about it.
     core.onWakeStarted((notice) => {
       const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused()
       if (focused || !Notification.isSupported()) return
       const key = `${notice.botId}\0${notice.conversationId}`
       if (Date.now() - (watchNoticeAt.get(key) ?? 0) < 120_000) return
-      const note = new Notification({ title: "后台任务已完成", body: "助手正在对话中汇报结果，点击查看。" })
-      note.on("click", () => openInFlybots({ botId: notice.botId, agent: { ownerAccountId: notice.ownerAccountId, agentId: notice.agentId }, conversationId: notice.conversationId }))
-      note.show()
+      wakeNotices.add(notice)
     })
     // Unfocused desktop notification when an inbound A2A task parks for the owner's approval: the decision is made on the engine's Console.
     core.onA2aApproval((notice) => {

@@ -10,12 +10,16 @@ export interface ExchangeNote {
   peerName: string
   peerRef: string
   status?: string
+  /** A task this Agent was given and what it did about it: drawn as a card in place of the line. */
+  task?: AgentExchangeView
 }
 
 export function exchangeNotes(exchanges: readonly AgentExchangeView[]): ExchangeNote[] {
   return exchanges.flatMap(exchange => {
     const peerName = exchange.peerName ?? "另一个 Agent"
     const base = { kind: "exchange" as const, peerName, peerRef: exchange.peerRef }
+    // The asked Agent has no turn of its own here: one card, from the request to the answer, in place of a bare "message received".
+    if (exchange.direction === "incoming" && exchange.request !== null) return [{ ...base, key: `${exchange.id}:task`, at: exchange.firstAt, text: "收到任务，来自", task: exchange }]
     const notes: ExchangeNote[] = [{ ...base, key: `${exchange.id}:first`, at: exchange.firstAt,
       text: exchange.direction === "outgoing" ? "已发消息给" : "收到消息，来自" }]
     if (exchange.count > 1) {
