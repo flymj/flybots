@@ -9,7 +9,7 @@ const LONG_TEXT = 320
 export const ANSWER_SHOWN_TEXT = "Answer shown in the conversation"
 
 /** Text that may be long: the first lines, and the rest on request. Always shown as text, never as markup. */
-function Clamp({ text, className }: { text: string; className: string }) {
+export function Clamp({ text, className }: { text: string; className: string }) {
   const [open, setOpen] = useState(false)
   const long = text.length > LONG_TEXT
   return (
@@ -68,7 +68,7 @@ type Row = StepRow | ExtraRow
 type RenderNote = (text: string) => ReactNode
 const plainNote: RenderNote = (text) => text
 
-function StepList({ rows, renderNote = plainNote }: { rows: readonly Row[]; renderNote?: RenderNote }) {
+export function StepList({ rows, renderNote = plainNote }: { rows: readonly Row[]; renderNote?: RenderNote }) {
   return (
     <div className="steps-list">
       {rows.map((row) => {

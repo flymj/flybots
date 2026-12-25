@@ -59,7 +59,7 @@ describe("IPC handlers", () => {
     const { backend, registry, call } = setup({ servers })
     let reads = 0
     const receipt = { id: "remote-call", peerRef: "colleague", peerName: "Colleague", direction: "incoming" as const,
-      conversationId: null, firstAt: 1, lastAt: 2, count: 1, state: "completed" }
+      conversationId: null, firstAt: 1, lastAt: 2, count: 1, state: "completed", request: "Check the build", result: "It passes.", question: null, childRunId: "run-1" }
     let wait: Promise<void> = Promise.resolve()
     const started = Promise.withResolvers<void>()
     const remote = Object.assign(new FakeBackend(), { agentExchanges: async () => {

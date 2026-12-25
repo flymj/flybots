@@ -2,7 +2,7 @@ import { QUIET_WORDS, useQuiet } from "../hooks/use-quiet.ts"
 import { FileStrip, Lightbox, Picture, type FileActions } from "./Attachments.tsx"
 import { saveAllKey } from "../state/attachments.ts"
 import { MessageList } from "./MessageList.tsx"
-import { useMemo, useState, type ReactNode } from "react"
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView, ApprovalDecision, RunArtifactView, RunFileView, RunImageView } from "../../shared/model.ts"
 import { formatBytes, type GroupAttachmentView } from "../../shared/attachments.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
@@ -19,6 +19,7 @@ import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps, type ExtraRow } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { ReceivedTask } from "./ReceivedTask.tsx"
 import { Author } from "./GroupTimeline.tsx"
 import { UserTime } from "./UserTime.tsx"
 import type { PeerReplyView } from "../../shared/model.ts"
@@ -56,7 +57,7 @@ export type AsksPlacement = "inline" | "docked"
 export interface PeerLook { icon: BuiltinAgentIcon; qoder: boolean }
 export type PeerLookup = (agent: { ownerAccountId: string; agentId: string }) => PeerLook | null
 
-interface Props { readOnly?: boolean; onQueuedAction?: (id: string, action: "retry" | "remove") => void; peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
+interface Props { exchangeBotId?: string | null; readOnly?: boolean; onQueuedAction?: (id: string, action: "retry" | "remove") => void; peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
@@ -82,7 +83,11 @@ export function PeerMessage({ reply, peers }: { reply: PeerReplyView; peers: Pee
   )
 }
 
+/** The bot whose engine keeps the shown exchanges: the received tasks read their steps from it. */
+const ExchangeBot = createContext<string | null>(null)
 function ExchangeLine({ note }: { note: ExchangeNote }) {
+  const botId = useContext(ExchangeBot)
+  if (note.task !== undefined) return <ReceivedTask task={note.task} botId={botId} />
   return <p className="agent-exchange"><span>{note.text}</span><AgentAvatar icon={builtinAgentIcon(undefined, note.peerRef)} /><span>{note.peerName}</span>{note.status !== undefined && <span className="exchange-status">{note.status}</span>}</p>
 }
 
@@ -117,7 +122,7 @@ function needsImagegenConfig(turn: Turn, blocks: readonly DisplayBlock[]): boole
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen, onContinue }: Props) {
+export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, exchangeBotId = null, onConfigureImagegen, onContinue }: Props) {
   const now = useNow()
   const [lightbox, setLightbox] = useState<GroupAttachmentView | null>(null)
   const [artifactBusy, setArtifactBusy] = useState<ReadonlySet<string>>(() => new Set())
@@ -157,7 +162,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
     return group
   }
   return (
-    <MessageList compact={compact} content={chat} extra={exchanges} outgoing={outgoing}>
+    <ExchangeBot.Provider value={exchangeBotId}><MessageList compact={compact} content={chat} extra={exchanges} outgoing={outgoing}>
       {artifactNotice !== null && <p className={`note artifact-notice${artifactNotice.ok ? "" : " warn"}`} role="status">{artifactNotice.text} <button type="button" className="quiet" onClick={() => setArtifactNotice(null)}>Dismiss</button></p>}
       {empty && chat.historyRead && <p className="empty" role="status">Loading conversation…</p>}
       {empty && !chat.historyRead && !chat.historyError && !compact && (
@@ -234,7 +239,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
         </p>
       )}
       {lightbox !== null && <Lightbox picture={lightbox} onClose={() => setLightbox(null)} onSave={(handle) => fileActions.save(handle)} />}
-    </MessageList>
+    </MessageList></ExchangeBot.Provider>
   )
 }
 
