@@ -447,7 +447,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     // MARK: Flybots account
-    // The address, username and password are typed in AccountSignInView. The
+    // The sign-in code, or address, username and password, is entered in AccountSignInView. The
     // page learns the server's name, the username and whether it still counts;
     // it then calls the Agent API through a2aRequest / a2aStream as "account".
 
@@ -464,6 +464,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             let known = self.account.record
+            weak var sheet: UIViewController?
             let shown: Bool = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 let view = AccountSignInView(
                     address: known?.origin ?? "", username: known?.username ?? "",
@@ -471,9 +472,21 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
                         try await self.account.signIn(address: address, username: username, password: password)
                         self.a2aTransport.cancelStreams(botId: AccountSession.botId)
                     },
+                    onCode: { code in
+                        try await self.account.signIn(code: code)
+                        self.a2aTransport.cancelStreams(botId: AccountSession.botId)
+                    },
+                    onScan: {
+                        guard let sheet else { return nil }
+                        guard await Self.cameraAllowed() else {
+                            throw QcaFailure(code: "camera_denied", message: "Camera access is off. Enable it for Flybots in Settings, or type the code instead.", status: 0)
+                        }
+                        return await Self.scan(from: sheet, hint: "Point the camera at the sign-in code on your computer.")
+                    },
                     onFinish: { presenter.dismiss(animated: true) { continuation.resume(returning: true) } }
                 )
                 let host = UIHostingController(rootView: view)
+                sheet = host
                 host.modalPresentationStyle = .formSheet
                 host.isModalInPresentation = true // Cancel and Sign in are the only ways out, as in the Qoder sheet
                 presenter.present(host, animated: true)
@@ -506,6 +519,32 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) { ["bots": self.a2aStore.all().map { A2aStore.view($0) }] }
     }
 
+    private static func cameraAllowed() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return true
+        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .video)
+        default: return false
+        }
+    }
+
+    /// One QR code from the camera over `presenter`; nil when the person cancelled or the camera did not start.
+    private static func scan(from presenter: UIViewController, hint: String) async -> String? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            let scanner = A2aScannerViewController()
+            scanner.hintText = hint
+            scanner.onResult = { text in
+                presenter.dismiss(animated: true) { continuation.resume(returning: text) }
+            }
+            scanner.modalPresentationStyle = .fullScreen
+            presenter.present(scanner, animated: true)
+            // UIKit refuses a presentation it cannot perform (and only logs
+            // a warning); never wait for a scanner that never appeared.
+            if scanner.presentingViewController == nil {
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
     @objc func a2aScan(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
         Task { @MainActor in
@@ -517,33 +556,11 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("Another sheet is already open. Close it, then scan again.", "unavailable")
                 return
             }
-            let status = AVCaptureDevice.authorizationStatus(for: .video)
-            let granted: Bool
-            if status == .authorized {
-                granted = true
-            } else if status == .notDetermined {
-                granted = await AVCaptureDevice.requestAccess(for: .video)
-            } else {
-                granted = false
-            }
-            guard granted else {
+            guard await Self.cameraAllowed() else {
                 call.reject("Camera access is off. Enable it for Flybots in Settings, or use Paste connection instead.", "camera_denied")
                 return
             }
-            let scanned: String? = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
-                let scanner = A2aScannerViewController()
-                scanner.onResult = { text in
-                    presenter.dismiss(animated: true) { continuation.resume(returning: text) }
-                }
-                scanner.modalPresentationStyle = .fullScreen
-                presenter.present(scanner, animated: true)
-                // UIKit refuses a presentation it cannot perform (and only logs
-                // a warning); never wait for a scanner that never appeared.
-                if scanner.presentingViewController == nil {
-                    continuation.resume(returning: nil)
-                }
-            }
-            guard let text = scanned else {
+            guard let text = await Self.scan(from: presenter, hint: "Point the camera at the Agent's connection QR.") else {
                 call.reject("The QR scan did not finish. Scan again, or use Paste connection.", "cancelled")
                 return
             }

@@ -3,8 +3,8 @@
 // desktop signs in to (src/main/account.ts, src/shared/account-server.ts).
 //
 // Security boundary:
-//  - The password is typed in AccountSignInView and used for one request. What
-//    stays is this device's own sign-in, in the Keychain. Neither, nor the
+//  - The password or sign-in code is entered in AccountSignInView and used for
+//    one request. What stays is this device's own sign-in, in the Keychain. Neither, nor the
 //    server's address, ever crosses the Capacitor bridge.
 //  - The sign-in goes only to the origin it was made at, and only after that
 //    origin says it is the same server (serverId). Redirects are refused.
@@ -93,6 +93,55 @@ enum AccountServer {
     }
 }
 
+// MARK: - sign-in codes (pure)
+
+/// What a signed-in computer shows, as a QR code and as text: where to sign in,
+/// and a secret that works once. Made by voxloom src/account-server/codes.ts and
+/// read by the desktop in src/main/sign-in-code.ts. For plain http on an IPv4
+/// address and the usual port it is 16 characters (address, secret, check byte
+/// in Crockford's base32), for any other server `https://HOST/#SECRET`.
+enum AccountCode {
+    private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    private static var invalid: QcaFailure {
+        QcaFailure(code: "invalid_request", message: "This is not a complete sign-in code. Compare it with the one on your computer.", status: 0)
+    }
+
+    static func parse(_ text: String) throws -> (origin: String, secret: String) {
+        guard text.count <= 400 else { throw invalid }
+        let plain = String(text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.map(Character.init))
+        if let hash = plain.firstIndex(of: "#") {
+            let secret = symbols(plain[plain.index(after: hash)...])
+            guard secret.count == 8, secret.allSatisfy(alphabet.contains) else { throw invalid }
+            return (try AccountServer.origin(String(plain[..<hash])), String(secret))
+        }
+        let code = symbols(plain[...])
+        guard code.count == 16 else { throw invalid }
+        var bytes = [UInt8](), held = 0, bits = 0
+        for symbol in code {
+            guard let value = alphabet.firstIndex(of: symbol) else { throw invalid }
+            held = held << 5 | value
+            bits += 5
+            if bits >= 8 {
+                bits -= 8
+                bytes.append(UInt8(held >> bits))
+                held &= (1 << bits) - 1
+            }
+        }
+        let body = bytes.prefix(9), host = bytes.prefix(4).map(String.init).joined(separator: ".")
+        guard A2aPin.sha256Hex(Data("flybots-sign-in-v1:".utf8) + Data(body)).hasPrefix(String(format: "%02x", bytes[9])),
+              AccountServer.isLanAddress(host) else { throw invalid }
+        // The secret is the 40 bits before the check byte.
+        let number = bytes[4..<9].reduce(0) { $0 << 8 | Int($1) }
+        return ("http://" + host + ":\(AccountServer.defaultPort)", String((0..<8).map { alphabet[number >> (35 - 5 * $0) & 31] }))
+    }
+
+    /// Case and dashes do not matter; O, I and L are read as the digits they look like.
+    private static func symbols(_ text: Substring) -> [Character] {
+        text.uppercased().compactMap { $0 == "-" ? nil : $0 == "O" ? "0" : $0 == "I" || $0 == "L" ? "1" : $0 }
+    }
+}
+
 // MARK: - the sign-in
 
 @MainActor
@@ -147,23 +196,36 @@ final class AccountSession {
 
     // MARK: signing in and out
 
-    /// One sign-in from the native sheet. A sign-in to another server, or as
-    /// somebody else, ends the one before.
+    /// Signs in with the code that a computer of the account shows.
+    func signIn(code: String) async throws {
+        let (origin, secret) = try AccountCode.parse(code)
+        let server = try await Self.server(at: origin)
+        guard server.codes else {
+            throw failure("The computer that keeps this account does not take sign-in codes yet. Update Flybots there, or use the address and password.")
+        }
+        try await enter(origin, server: (server.id, server.name), proof: ["code": secret])
+    }
+
+    /// Signs in with what a person typed.
     func signIn(address: String, username: String, password: String) async throws {
         let origin = try AccountServer.origin(address)
         let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard QcaIds.matches(name, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z") else { throw failure("Enter the username of your Flybots account.") }
         guard !password.isEmpty, password.count <= 256 else { throw failure("Enter your password.") }
         let server = try await Self.server(at: origin)
+        try await enter(origin, server: (server.id, server.name), proof: ["username": name, "password": password])
+    }
+
+    /// A sign-in to another server, or as somebody else, ends the one before.
+    private func enter(_ origin: String, server: (id: String, name: String), proof: [String: Any]) async throws {
         let device = try deviceId()
         let label = String(deviceName.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
         // The server lists every sign-in as a computer. This one offers nothing
         // to work on: only a computer's own agent could turn that on.
-        let answer = try await Self.ask(origin, "/api/auth/v1/devices", method: "POST", body: [
-            "username": name, "password": password,
-            "computer": ["id": device, "name": label.isEmpty ? "iPhone" : label, "platform": "darwin", "arch": "arm64",
-                         "hostname": "iphone", "user": "mobile", "home": "/var/mobile"],
-        ])
+        var body = proof
+        body["computer"] = ["id": device, "name": label.isEmpty ? "iPhone" : label, "platform": "darwin", "arch": "arm64",
+                            "hostname": "iphone", "user": "mobile", "home": "/var/mobile"]
+        let answer = try await Self.ask(origin, "/api/auth/v1/devices", method: "POST", body: body)
         guard let token = answer["token"] as? String, Self.isToken(token), let expiresAt = (answer["expiresAt"] as? NSNumber)?.doubleValue,
               let user = answer["user"] as? [String: Any], let userId = user["userId"] as? String, !userId.isEmpty else {
             throw failure("The server's answer could not be read. Update Flybots on this device or on the server.")
@@ -173,7 +235,7 @@ final class AccountSession {
                 throw failure("This is a visitor account, which has no agents of its own. Use it in Flybots on a computer.")
             }
             let next = Record(serverId: server.id, origin: origin, name: server.name,
-                              username: String(((user["username"] as? String) ?? name).prefix(64)), userId: userId)
+                              username: String(((user["username"] as? String) ?? (proof["username"] as? String) ?? "").prefix(64)), userId: userId)
             let secret = String(decoding: try JSONEncoder().encode(SignIn(token: token, expiresAt: expiresAt)), as: UTF8.self)
             let before = record, kept = try keys.string(for: Self.signInAccount), old = before == nil ? nil : try? held()
             try keys.set(secret, for: Self.signInAccount)
@@ -312,11 +374,11 @@ final class AccountSession {
         _ = try? await ask(origin, "/api/auth/v1/devices/current", method: "DELETE", token: token)
     }
 
-    private static func server(at origin: String) async throws -> (id: String, name: String) {
+    private static func server(at origin: String) async throws -> (id: String, name: String, codes: Bool) {
         let answer = try await ask(origin, "/api/auth/v1/server")
         guard let id = answer["serverId"] as? String, QcaIds.matches(id, "^[a-f0-9-]{36}\\z"), let raw = answer["name"] as? String else { throw notAServer }
         let name = raw.components(separatedBy: .controlCharacters).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        return (id, name.isEmpty ? "Flybots server" : String(name.prefix(80)))
+        return (id, name.isEmpty ? "Flybots server" : String(name.prefix(80)), answer["codes"] as? Bool == true)
     }
 
     private static var notAServer: QcaFailure {
@@ -352,6 +414,7 @@ final class AccountSession {
         switch (status, code) {
         case (401, _): message = signedIn ? "Your sign-in on this device has ended. Sign in again." : "The username or password is wrong."
         case (_, "rate_limited"), (429, _): message = "Too many attempts. Wait 15 minutes, then try again."
+        case (_, "code_invalid"): message = "This sign-in code is wrong, used or too old. Show a new one on your computer."
         case (_, "too_many_computers"): message = "Too many computers are signed in to this account. Remove one in Flybots on a computer first."
         case (_, "account_unavailable"): message = "This account cannot be used on this server."
         case (500..., _): message = "The server is not available right now. Try again later."

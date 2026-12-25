@@ -23,7 +23,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Flybots uses the camera to scan an Agent's connection QR when you add an A2A agent.</string>
+	<string>Flybots uses the camera to scan the sign-in code on your computer, or an Agent's connection QR when you add an A2A agent.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

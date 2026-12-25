@@ -318,7 +318,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
               ? <><h2>No agents yet</h2><p>{accountView.problem ?? `${accountView.server} has no agent for this account. Create one in Flybots on a computer.`}</p>
                 <button type="button" className="qbtn" onClick={onRetry}>Refresh</button></>
               : <><h2>{signInAgain ? "Sign in again" : "Welcome to Flybots"}</h2>
-                <p>{account?.error ?? "Sign in to the account you made on your computer to see its agents and chats here."}</p>
+                <p>{account?.error ?? "Scan a sign-in code on your computer to see its agents and chats here."}</p>
                 <button type="button" className="qbtn primary" disabled={account?.busy} onClick={onSignIn}>{account?.busy ? "Opening…" : "Sign in to Flybots"}</button></>
             : <><h2>{credentialLabel(state)}</h2>
               <p>{credential.detail ?? "Choose your region and connect to use your cloud bots."}</p></>}

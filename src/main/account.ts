@@ -19,6 +19,7 @@ import { LocalVoxloomBot, type BackendRegistry, type EngineKeys, type EngineProc
 import { computerName } from "./computers.ts"
 import { KEY_STORAGE_UNAVAILABLE, type BotKeyStore } from "./key-store.ts"
 import type { Runs } from "./runs.ts"
+import { parseSignInCode } from "./sign-in-code.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { AccountRecord, SettingsStore } from "./settings.ts"
 import type { KeyResult, VoxloomKey } from "./voxloom-key.ts"
@@ -63,6 +64,7 @@ export function computerIdOf(dir: string): string {
 const WORDS: Readonly<Record<string, string>> = {
   unauthorized: "用户名或密码不对。",
   invalid_credentials: "用户名或密码不对。",
+  code_invalid: "登录码不对、已经用过或已过期。请在已登录的电脑上换一个新的。",
   rate_limited: "尝试次数太多，请 15 分钟后再试。",
   registration_closed: "这台服务器不开放注册。",
   invite_invalid: "邀请码不对、已经用过或已过期。如果邀请是刚发的，可能是服务器上的 VoxLoom 版本太旧，请管理员更新它。",
@@ -94,11 +96,12 @@ async function ask(doFetch: typeof fetch, origin: string, path: string, init: { 
   return record
 }
 
-export interface ServerInfo { serverId: string; name: string; registration: "closed" | "code" }
+export interface ServerInfo { serverId: string; name: string; registration: "closed" | "code"; /** It takes sign-in codes. */ codes: boolean }
+const NO_CODES = "账号所在的电脑还不支持登录码。请先更新那台电脑上的 Flybots，或者用地址和密码登录。"
 async function serverInfo(doFetch: typeof fetch, origin: string): Promise<ServerInfo> {
-  const { serverId, name, registration } = await ask(doFetch, origin, "/api/auth/v1/server")
+  const { serverId, name, registration, codes } = await ask(doFetch, origin, "/api/auth/v1/server")
   if (typeof serverId !== "string" || !/^[a-f0-9-]{36}$/u.test(serverId) || typeof name !== "string") throw new AgentApiError("unavailable", "这个地址不是 Flybots 的登录服务器。", 0)
-  return { serverId, name: name.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim().slice(0, 80) || new URL(origin).host, registration: registration === "code" ? "code" : "closed" }
+  return { serverId, name: name.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim().slice(0, 80) || new URL(origin).host, registration: registration === "code" ? "code" : "closed", codes: codes === true }
 }
 
 /** The signed-in account's voxloom, as the app sees an engine: a state, and a key to call it with. */
@@ -270,17 +273,35 @@ export class AccountService {
       id: `account-${server.serverId}`, done: "已登录。",
       summary: `${input.register === true ? "注册并登录" : "登录"}：${server.name}（${origin}），用户名 ${input.username}`,
       fields: [{ name: "password", label: input.register === true ? "设置密码（10 到 256 个字符）" : "密码" }, ...(input.register === true && input.code === undefined ? [{ name: "code", label: "邀请码" }] : [])],
-      submit: async (values, active) => { await this.#finishSignIn(origin, server, input.username, values.password!, input.register === true ? input.code ?? values.code!.trim() : null, active); await input.after?.() },
+      submit: async (values, active) => { await this.#finishSignIn(origin, server, { username: input.username, password: values.password!, ...(input.register === true ? { register: { code: input.code ?? values.code!.trim() } } : {}) }, active); await input.after?.() },
     })
   }
 
-  async #finishSignIn(origin: string, server: ServerInfo, username: string, password: string, code: string | null, active: () => boolean): Promise<void> {
+  /** Signs in with a code from a computer of the account: it says where, and as whom. */
+  async signInWithCode(text: string): Promise<void> {
+    const code = parseSignInCode(text)
+    if (code === null) throw new AgentApiError("invalid_request", "登录码不完整或有错字。请对照已登录的电脑上显示的登录码再输入一次。", 0)
+    if (!this.#deps.keys.available()) throw new AgentApiError("unavailable", KEY_STORAGE_UNAVAILABLE, 0)
+    const server = await serverInfo(this.#fetch, code.origin)
+    if (!server.codes) throw new AgentApiError("unavailable", NO_CODES, 0)
+    await this.#finishSignIn(code.origin, server, { code: code.secret }, () => true)
+  }
+
+  /** A code that signs one more computer or phone in to this account. */
+  async newCode(): Promise<Record<string, unknown>> {
+    const engine = this.#engine
+    if (engine?.token == null) throw new AgentApiError("unavailable", "这台电脑现在没有连上账号，不能显示登录码。", 0)
+    if (!(await serverInfo(this.#fetch, engine.record.origin)).codes) throw new AgentApiError("unavailable", NO_CODES, 0)
+    return await ask(this.#fetch, engine.record.origin, "/api/auth/v1/codes", { method: "POST", token: engine.token })
+  }
+
+  async #finishSignIn(origin: string, server: ServerInfo, proof: { username: string; password: string; register?: { code: string } } | { code: string }, active: () => boolean): Promise<void> {
     const { store, keys, registry, computerDir } = this.#deps
     if ((await serverInfo(this.#fetch, origin)).serverId !== server.serverId) throw new AgentApiError("invalid_request", "这个地址现在是另一台服务器，请重新登录。", 0)
     const id = computerIdOf(computerDir)
     const host = hostname().slice(0, 253) || "computer"
     const answer = await ask(this.#fetch, origin, "/api/auth/v1/devices", { method: "POST", body: {
-      username, password, ...(code === null ? {} : { register: { code } }),
+      ...proof,
       computer: { id, name: this.#deps.name ?? computerName(host), platform: process.platform, arch: arch(), hostname: host, user: userInfo().username.slice(0, 64) || "user", home: homedir() },
     } })
     const user = answer.user as { userId?: unknown; username?: unknown } | undefined
@@ -288,7 +309,7 @@ export class AccountService {
     const undo = async (): Promise<void> => { await ask(this.#fetch, origin, "/api/auth/v1/devices/current", { method: "DELETE", token: answer.token as string }).catch(() => undefined) }
     if (!active()) { await undo(); throw new AgentApiError("invalid_request", "登录已取消。", 0) }
     if (answer.visitor === true && this.#slot === "account") { await undo(); throw new AgentApiError("invalid_request", "这是访客账号，没有自己的 Agent。请在“联系人”的 Team 页面里粘贴 team 号来使用它。", 0) }
-    const record: AccountRecord = { id: `${this.#slot === "visit" ? VISIT_BOT_PREFIX : HOME_BOT_PREFIX}${server.serverId}`, serverId: server.serverId, origin, name: server.name, username: typeof user.username === "string" ? user.username.slice(0, 64) : username, computerId: id }
+    const record: AccountRecord = { id: `${this.#slot === "visit" ? VISIT_BOT_PREFIX : HOME_BOT_PREFIX}${server.serverId}`, serverId: server.serverId, origin, name: server.name, username: typeof user.username === "string" ? user.username.slice(0, 64) : "username" in proof ? proof.username : "", computerId: id }
     // A sign-in to another server, or as somebody else, ends the one before; the same account just gets its new sign-in.
     const before = this.#engine
     if (before !== null) {

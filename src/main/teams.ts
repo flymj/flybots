@@ -157,7 +157,7 @@ export class Teams {
     if (botId === this.#o.localBotId) {
       const host = await this.#o.host().catch(() => null)
       origin = host?.origin ?? null
-      notice = origin === null ? "这台电脑还没有开放登录，别人暂时加入不了。先到 Network 的“我的电脑”里开放登录，再复制一次。"
+      notice = origin === null ? "这台电脑还没有开放登录，别人暂时加入不了。先到“我的电脑”里点一次“显示登录码”，允许开放登录，再复制一次。"
         : host?.notListening === true ? "这台电脑的登录服务没有启动，别人暂时加入不了。请到 Network 的“我的电脑”里查看。"
           : host?.noNewAccounts === true ? "这台电脑不接受新账号。先到 Network 的“我的电脑”里停止开放，再重新开放一次。" : null
     }

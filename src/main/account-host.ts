@@ -5,6 +5,7 @@ import { parseAccountServer } from "../shared/account-server.ts"
 import type { AccountHostView, SecureOpenOutcome } from "../shared/model.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { primaryLan } from "./a2a-lan.ts"
+import { addressMoved } from "./sign-in-code.ts"
 import { engineCommand } from "./engine-command.ts"
 import type { Spawn } from "./remote.ts"
 import type { SecureInput } from "./secure-input.ts"
@@ -18,6 +19,8 @@ export interface AccountHostDeps {
   spawn?: Spawn
   /** Tests: the address of this computer. */
   lan?: typeof primaryLan
+  /** Tests: the addresses this computer has. */
+  addresses?: () => string[]
   /** Tests: how often to ask the restarted engine, twice a second. */
   settleTries?: number
 }
@@ -35,8 +38,9 @@ export class AccountHost {
   #view(raw: Record<string, unknown>): AccountHostView {
     const origin = raw.open === true ? parseAccountServer(raw.publicOrigin) : null
     const { username } = raw, port = typeof raw.port === "number" ? raw.port : 47_825
-    const lan = origin === null ? (this.#deps.lan ?? primaryLan)() : null, suggested = lan === null ? null : parseAccountServer(`http://${lan.address}:${port}`)
-    return { origin, port, ...(suggested === null ? {} : { suggested }), ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}), ...(origin !== null && raw.registration === "closed" ? { noNewAccounts: true as const } : {}) }
+    const away = origin !== null && addressMoved(origin, this.#deps.addresses?.())
+    const lan = origin === null || away ? (this.#deps.lan ?? primaryLan)() : null, suggested = lan === null ? null : parseAccountServer(`http://${lan.address}:${port}`)
+    return { origin, port, ...(suggested === null ? {} : { suggested, ...(away ? { moved: true as const } : {}) }), ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}), ...(origin !== null && raw.registration === "closed" ? { noNewAccounts: true as const } : {}) }
   }
 
   async read(): Promise<AccountHostView> { return this.#view(await this.#run(["status"])) }
@@ -45,6 +49,9 @@ export class AccountHost {
     if (!(await (this.#deps.desktop.confirmAccountServer?.({ origin }) ?? false))) throw new AgentApiError("not_granted", "没有确认，所以什么都没有改变。", 0)
     return await this.#apply(["open", "--origin", origin, "--registration", "code"])
   }
+
+  /** A code for this computer's own account. */
+  async newCode(): Promise<Record<string, unknown>> { return await this.#run(["code"]) }
 
   async close(): Promise<AccountHostView> { return await this.#apply(["close"]) }
 

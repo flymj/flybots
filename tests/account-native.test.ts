@@ -31,6 +31,16 @@ describe("the account bridge", () => {
     expect(view).not.toMatch(/origin|token|serverId|userId/u)
   })
 
+  test("the sign-in sheet starts with the code, and what is scanned goes to the native session only", () => {
+    const sheet = read("AccountSignInView.swift"), plugin = read("FlybotsQcaPlugin.swift")
+    expect(sheet).toContain("@State private var withPassword = false")
+    const signIn = plugin.slice(plugin.indexOf("@objc func accountSignIn("), plugin.indexOf("@objc func accountSignOut("))
+    expect(signIn).toContain("self.account.signIn(code: code)")
+    expect(signIn).not.toMatch(/call\.(?:resolve|reject)\([^)]*(?:code|text)\b/u)
+    expect(signIn.match(/call\.resolve\(/gu)).toHaveLength(1)
+    expect(signIn).toContain("call.resolve(self.account.view)")
+  })
+
   test("the new files are compiled into the app target", () => {
     const pbx = readFileSync(new URL("../ios/App/App.xcodeproj/project.pbxproj", import.meta.url), "utf8")
     for (const file of ["AccountSession.swift", "AccountSignInView.swift"]) {
@@ -60,6 +70,16 @@ for (typed, want) in [
     ("http://8.8.8.8", "-"), ("http://bots.example.com", "-"), ("http://nas.lan", "-"), ("http://10.0.0.1.evil.com", "-"),
     ("https://a:b@x.com", "-"), ("https://x.com/path", "-"), ("https://x.com?q", "-"), ("ftp://x.com", "-"), ("", "-"),
 ] { check(((try? AccountServer.origin(typed)) ?? "-") == want, "address " + typed) }
+// The vector that voxloom and the desktop check too.
+for typed in ["R2M0-2501-081G-819F", " r2mo 25oi o8lg 819f\n"] {
+    let code = try? AccountCode.parse(typed)
+    check(code?.origin == "http://192.168.1.20:47825" && code?.secret == "04106105", "code " + typed)
+}
+let named = try? AccountCode.parse("https://bots.example.com/#0410-6105")
+check(named?.origin == "https://bots.example.com" && named?.secret == "04106105", "code with an address")
+for typed in ["", "R2M0-2501-081G-819G", "R2M0-2501-081G", "R2M0-2501-081G-819U", "http://8.8.8.8/#0410-6105", "https://x.com/#0410", "https://x.com/path#0410-6105", "https://x.com"] {
+    check((try? AccountCode.parse(typed)) == nil, "refused code " + typed)
+}
 for (method, path) in [
     ("GET", "/meta"), ("GET", "/agents"), ("GET", "/conversations?limit=200"), ("GET", "/conversations/agent.x/runs?limit=50"),
     ("GET", "/runs/a%3Ab/events"), ("POST", "/runs"), ("POST", "/runs/x/reply"), ("POST", "/runs/x/approvals/y"), ("POST", "/changes/x"),
@@ -85,6 +105,9 @@ for (method, path) in [
     check(await code { try await session.signIn(address: origin, username: "mei", password: "wrong") } == "invalid_request", "wrong password")
     check(keys.held["account-sign-in"] == nil, "a refused sign-in keeps nothing")
     check(await code { try await session.signIn(address: origin, username: "visitor", password: "right") } != "none", "a visitor account is refused")
+    check(await code { try await session.signIn(code: origin + "/#0000-0000") } == "invalid_request", "a code that is not open")
+    try await session.signIn(code: origin + "/#0410-6105")
+    check(session.view["username"] as? String == "mei", "a code says who signs in")
     try await session.signIn(address: origin, username: "mei", password: "right")
     check(session.view["state"] as? String == "signed_in" && session.view["server"] as? String == "Study", "the view names the server")
     check(!keys.held.values.contains { $0.contains("right") }, "the password is not kept")
@@ -120,9 +143,13 @@ describe("the native account logic behaves as specified", () => {
         const { pathname } = new URL(request.url), sent = request.headers.get("authorization")
         if (pathname === "/swap") { serverId = "22222222-2222-4222-8222-222222222222"; return new Response("ok") }
         if (serverId.startsWith("2") && sent !== null) leaked.push(pathname)
-        if (pathname === "/api/auth/v1/server") return Response.json({ serverId, name: "Study", registration: "closed" })
+        if (pathname === "/api/auth/v1/server") return Response.json({ serverId, name: "Study", registration: "closed", codes: true })
         if (pathname === "/api/auth/v1/devices" && request.method === "POST") {
-          const body = await request.json() as { username: string; password: string }
+          const body = await request.json() as { username: string; password: string; code?: string }
+          if (body.code !== undefined) {
+            if (body.code !== "04106105" || Object.keys(body).sort().join() !== "code,computer") return Response.json({ code: "code_invalid", message: "" }, { status: 403 })
+            return Response.json({ token: `vlu_${"c".repeat(43)}`, expiresAt: Date.now() + 90 * 86_400_000, user: { userId: "u1", username: "mei" } })
+          }
           if (body.password !== "right") return Response.json({ code: "invalid_credentials", message: "" }, { status: 401 })
           return Response.json({ token: `vlu_${"a".repeat(43)}`, expiresAt: Date.now() + 3_600_000, user: { userId: "u1", username: body.username }, ...(body.username === "visitor" ? { visitor: true } : {}) })
         }

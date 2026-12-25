@@ -1111,4 +1111,13 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .computer-add-main { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .computer-add-main input { width: auto; margin: 3px 0 0; }
 .computer-add-main small { display: block; color: var(--muted); font-size: 12.5px; }
+.computer-more > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.computer-more > form { margin-top: 14px; }
+.sign-in-code-input, .sign-in-code-text { font-family: var(--mono); font-variant-ligatures: none; }
+.sign-in-code { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 20px; margin: 12px 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--agent); }
+.sign-in-code canvas { flex: none; width: 184px; height: 184px; border-radius: 8px; image-rendering: pixelated; }
+.sign-in-code > div { flex: 1 1 260px; min-width: 0; }
+.sign-in-code p { margin: 0 0 8px; }
+.sign-in-code-text { font-size: 20px; font-weight: 600; letter-spacing: .04em; overflow-wrap: anywhere; user-select: all; }
+.sign-in-done p { margin: 10px 0 8px; }
 @media (max-width: 640px) { .computer-row { flex-wrap: wrap; } .computer-actions { width: 100%; padding-left: 32px; justify-content: flex-start; } }
