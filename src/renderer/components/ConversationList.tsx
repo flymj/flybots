@@ -18,20 +18,20 @@ interface Props {
  * Agent. Conversations from before that, if any, stay readable here, collapsed.
  */
 export function ConversationList({ rows, selected, inThread, agentName, sessionOnly = false, onSelect, onThread }: Props) {
-  if (sessionOnly) return <p className="note quiet conversations">This bot does not keep conversation history.</p>
+  if (sessionOnly) return <p className="note quiet conversations">这个 Agent 不保存对话历史。</p>
   if (rows.length === 0 && inThread) return null
   return (
-    <section className="conversations" aria-label="Earlier conversations">
-      {!inThread && agentName !== null && <button className="primary new" onClick={onThread}>Back to {agentName}</button>}
+    <section className="conversations" aria-label="更早的对话">
+      {!inThread && agentName !== null && <button className="primary new" onClick={onThread}>回到 {agentName}</button>}
       {rows.length > 0 && (
         <details open={!inThread}>
-          <summary className="muted">Earlier conversations ({rows.length})</summary>
+          <summary className="muted">更早的对话（{rows.length}）</summary>
           <ul>
             {rows.map((row) => (
               <li key={row.id}>
                 <button className={`row ${row.id === selected ? "selected" : ""}`} onClick={() => onSelect(row.id)}>
                   <span className="title">{row.title}</span>
-                  {row.busy && <span className="dot dot-busy" role="img" aria-label="Running" />}
+                  {row.busy && <span className="dot dot-busy" role="img" aria-label="正在运行" />}
                   {!row.draft && <time className="muted" dateTime={new Date(row.lastActivityAt).toISOString()}>{formatActivity(row.lastActivityAt)}</time>}
                 </button>
               </li>

@@ -72,7 +72,7 @@ export function addModelReducer(state: AddModelState, action: AddModelAction): A
       if (state.phase !== "creating") return state
       const { outcome } = action
       if (outcome.status === "invalid") return { ...state, phase: "form", serverError: outcome.message }
-      if (outcome.status === "busy") return { ...state, phase: "form", notice: `${outcome.message} The change was made and waits in Changes.`, changeId: outcome.changeId }
+      if (outcome.status === "busy") return { ...state, phase: "form", notice: `${outcome.message} The change was made and waits in 待确认.`, changeId: outcome.changeId }
       return { ...state, phase: "awaiting_key", changeId: outcome.changeId, notice: null }
     }
     // The secure window ended for this dialog's Change (and only for it).
@@ -80,7 +80,7 @@ export function addModelReducer(state: AddModelState, action: AddModelAction): A
       if (state.changeId === null || action.ended.changeId !== state.changeId) return state
       const { ended } = action
       if (ended.status === "applied") return { ...state, phase: "done", model: ended.model ?? null, notice: ended.message }
-      return { ...state, phase: "form", changeId: null, notice: ended.status === "cancelled" ? "No key was entered, so no model was added. The earlier request stays in Changes until it expires. Press Add model to try again." : ended.message }
+      return { ...state, phase: "form", changeId: null, notice: ended.status === "cancelled" ? "No key was entered, so no model was added. The earlier request stays in 待确认 until it expires. Press Add model to try again." : ended.message }
     }
   }
 }

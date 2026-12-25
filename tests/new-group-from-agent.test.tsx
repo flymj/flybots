@@ -88,18 +88,18 @@ describe("the dialog with a pre-picked Agent", () => {
 describe("the buttons", () => {
   test("the header button is named after the Agent; enabled, or disabled with the reason as its title", () => {
     const on = renderToStaticMarkup(createElement(ConversationHeader, { agentName: "Builder", newGroup: { agentName: "Builder", disabled: null, onOpen: noop } }))
-    expect(on).toContain('aria-label="New group with Builder"')
-    expect(on).not.toMatch(/aria-label="New group with Builder"[^>]*disabled/u)
+    expect(on).toContain('aria-label="和 Builder 建群聊"')
+    expect(on).not.toMatch(/aria-label="和 Builder 建群聊"[^>]*disabled/u)
     const off = renderToStaticMarkup(createElement(ConversationHeader, { agentName: "Builder", newGroup: { agentName: "Builder", disabled: "Disabled", onOpen: noop } }))
-    expect(off).toMatch(/aria-label="New group with Builder" disabled="" title="Disabled"/u)
+    expect(off).toMatch(/aria-label="和 Builder 建群聊" disabled="" title="Disabled"/u)
     expect(renderToStaticMarkup(createElement(ConversationHeader, { agentName: "Builder" }))).not.toContain("新建群聊")
   })
 
   test("the Agent's actions menu offers 'New group with this Agent…' and shows the reason when it cannot", () => {
     const on = renderToStaticMarkup(createElement(AgentActions, { name: "Builder", newGroup: { disabled: null, onOpen: noop } }))
-    expect(on).toContain("New group with this Agent…")
+    expect(on).toContain("和它建群聊…")
     const off = renderToStaticMarkup(createElement(AgentActions, { name: "Builder", newGroup: { disabled: NOT_OWNER_TEXT, onOpen: noop } }))
-    expect(off).toMatch(/<button type="button" disabled=""[^>]*>New group with this Agent…/u)
+    expect(off).toMatch(/<button type="button" disabled=""[^>]*>和它建群聊…/u)
     expect(off).toContain(NOT_OWNER_TEXT.replaceAll("'", "&#x27;"))
     expect(renderToStaticMarkup(createElement(AgentActions, { name: "Builder" }))).toBe("")
   })

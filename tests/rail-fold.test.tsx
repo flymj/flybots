@@ -43,8 +43,8 @@ describe("Agents section", () => {
     expect(html).not.toContain('class="agents"><li')
     expect(html).toMatch(/aria-expanded="false"/u)
     expect(html).toMatch(/class="muted rail-count">3</u)
-    expect(html).toContain("Import Agent…")
-    expect(html).toContain('aria-label="New Agent"')
+    expect(html).toContain("导入…")
+    expect(html).toContain('aria-label="新建 Agent"')
   })
 
   test("collapsed: warnings of the bot and of saving stay visible", () => {

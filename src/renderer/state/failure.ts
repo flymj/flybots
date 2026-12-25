@@ -27,67 +27,67 @@ function describeModelFailure(failure: Failure): FailureDescription | null {
   if (/\bHTTP 401\b|\b(authentication_error|invalid_api_key|auth_failed|unauthorized)\b/i.test(combined)) {
     return {
       title: `访问模型失败：API Key 无效或认证未通过${detail}。`,
-      fix: "请打开 ⋯ → Models 检查该模型提供商的 API Key 是否正确、未过期，保存后重试。",
+      fix: "请打开 设置 → 模型 检查该模型提供商的 API Key 是否正确、未过期，保存后重试。",
     }
   }
   if (/\bHTTP 403\b|\b(permission_error|forbidden)\b/i.test(combined)) {
     return {
       title: `访问模型失败：当前账号或 API Key 无权访问该模型${detail}。`,
-      fix: "请检查该 API Key 对所选模型的权限或套餐配额，或在 ⋯ → Models 中切换其他可用模型。",
+      fix: "请检查该 API Key 对所选模型的权限或套餐配额，或在 设置 → 模型 中切换其他可用模型。",
     }
   }
   if (/\bHTTP 404\b|\b(not_found_error|model_not_found)\b/i.test(combined)) {
     return {
       title: `访问模型失败：模型 ID 或接口地址（Base URL）不存在${detail}。`,
-      fix: "请打开 ⋯ → Models 核对提供商的 Base URL 路径与模型名称是否拼写正确。",
+      fix: "请打开 设置 → 模型 核对提供商的 Base URL 路径与模型名称是否拼写正确。",
     }
   }
   if (/\bHTTP 413\b|\bcontext_length_exceeded\b/i.test(combined)) {
     return {
       title: `访问模型失败：请求或上下文长度超出模型上限${detail}。`,
-      fix: "请新建对话减少历史上下文，或在 ⋯ → Models 中核对该模型的上下文窗口设置。",
+      fix: "请新建对话减少历史上下文，或在 设置 → 模型 中核对该模型的上下文窗口设置。",
     }
   }
   if (/\bHTTP 429\b|\b(rate_limit_error|rate_limited|insufficient_quota)\b/i.test(combined)) {
     return {
       title: `访问模型失败：触发请求限流或余额/额度不足${detail}。`,
-      fix: "请稍候重试、检查模型服务商余额与配额，或在 ⋯ → Models 中切换其他模型。",
+      fix: "请稍候重试、检查模型服务商余额与配额，或在 设置 → 模型 中切换其他模型。",
     }
   }
   if (/\bHTTP (400|422)\b|\binvalid_request_error\b/i.test(combined)) {
     return {
       title: `访问模型失败：模型服务拒绝了请求参数${detail}。`,
-      fix: "请检查 ⋯ → Models 中的 API 协议格式（OpenAI / Responses / Anthropic）和模型名称是否与服务商匹配。",
+      fix: "请检查 设置 → 模型 中的 API 协议格式（OpenAI / Responses / Anthropic）和模型名称是否与服务商匹配。",
     }
   }
   if (/\bHTTP (500|502|503|504|529)\b|\b(overloaded_error|internal_server_error|server_error)\b/i.test(combined)) {
     return {
       title: `访问模型失败：上游模型服务暂时异常或过载${detail}。`,
-      fix: "上游模型服务暂时不可用，请稍候重试，或在 ⋯ → Models 中切换其他模型。",
+      fix: "上游模型服务暂时不可用，请稍候重试，或在 设置 → 模型 中切换其他模型。",
     }
   }
   if (/空闲超时|\b(ETIMEDOUT|provider_timeout|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|TimeoutError)\b/i.test(combined)) {
     return {
       title: `访问模型超时：模型服务长时间未响应${detail}。`,
-      fix: "请检查网络连通性、代理设置（⋯ → Settings → Proxy）或稍候重试。",
+      fix: "请检查网络连通性、代理设置（设置 → 分享与网络）或稍候重试。",
     }
   }
   if (/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|CERT_[A-Z0-9_]+|ERR_TLS_[A-Z0-9_]+|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i.test(combined)) {
     return {
       title: `无法连接到模型服务${detail}。`,
-      fix: "请检查 ⋯ → Models 中的 Base URL 是否可达，以及网络、TLS 证书或代理设置（⋯ → Settings → Proxy）。",
+      fix: "请检查 设置 → 模型 中的 Base URL 是否可达，以及网络、TLS 证书或代理设置（设置 → 分享与网络）。",
     }
   }
   if (line !== undefined) {
     return {
       title: `访问模型失败：${line}。`,
-      fix: "请检查 ⋯ → Models 中的 API Key、Base URL 与模型配置，或切换其他模型后重试。",
+      fix: "请检查 设置 → 模型 中的 API Key、Base URL 与模型配置，或切换其他模型后重试。",
     }
   }
   if (failure.reasonCode === "model_error" || failure.reasonCode === "provider_error" || failure.reasonCode === "provider_http_error") {
     return {
       title: `访问模型失败（${failure.reasonCode}）。`,
-      fix: "请检查 ⋯ → Models 中的 API Key、Base URL 与模型名称，或切换其他模型后重试。",
+      fix: "请检查 设置 → 模型 中的 API Key、Base URL 与模型名称，或切换其他模型后重试。",
     }
   }
   return null
@@ -106,7 +106,7 @@ const ACP_FAILURES: Readonly<Record<string, FailureDescription>> = {
   acp_session_missing_id: { title: "编程 CLI 没有返回会话，可能与当前版本不兼容", fix: "请更新该 CLI 后重试。" },
   acp_waiting_for_person: { title: "编程 CLI 停在了一个这里无法处理的确认上", fix: "请在该 CLI 里打开这个会话处理，或重新发送并换一种做法。" },
   acp_run_incomplete: { title: "编程 CLI 只完成了部分工作就停止了", fix: "请核对已完成的部分，再回复“继续”；更新 Aerie 后会保留已写出的内容。" },
-  acp_model_auth: { title: "编程 CLI 使用的模型服务拒绝了认证", fix: `请在${ACP_HOST}上检查该 CLI 自己的 API Key 或登录状态；这里的 ⋯ → Models 不影响它。` },
+  acp_model_auth: { title: "编程 CLI 使用的模型服务拒绝了认证", fix: `请在${ACP_HOST}上检查该 CLI 自己的 API Key 或登录状态；这里的 设置 → 模型 不影响它。` },
   acp_model_rate_limited: { title: "编程 CLI 使用的模型服务触发了限流", fix: "请稍候重新发送，或在该 CLI 里换一个模型。" },
   acp_model_unreachable: { title: "编程 CLI 使用的模型服务暂时不可用", fix: "请稍候重新发送，或检查那台电脑的网络和代理，也可以在该 CLI 里换一个模型。" },
   acp_model_rejected: { title: "编程 CLI 使用的模型服务拒绝了请求", fix: "请在该 CLI 里检查所选模型是否存在、是否支持工具调用。" },
@@ -136,7 +136,7 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
       return { title: "The outcome of this earlier run is unavailable." }
     case "personal_model_unavailable":
       // A terminal command would run whatever `voxloom` is on PATH; for an engine this app runs, the model is added in the app.
-      if (engine !== "system") return { title: "This Agent has no usable model yet.", fix: "Add a model provider under Models (⋯ → Models), then send again. If this Agent uses a coding CLI such as Aerie, install that CLI on the computer that runs it." }
+      if (engine !== "system") return { title: "This Agent has no usable model yet.", fix: "Add a model provider (设置 → 模型), then send again. If this Agent uses a coding CLI such as Aerie, install that CLI on the computer that runs it." }
       return { title: "This Agent has no usable model yet.", fix: `Add one with:\n${modelFixCommand(dataDir)}\nthen restart VoxLoom (quit and reopen this app).` }
     case "executor_unavailable":
     case "personal_executor_unavailable":
@@ -154,12 +154,12 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
           title: `执行服务运行失败：${detail.slice(0, 200)}。`,
           fix: storageIssue
             ? "请检查数据目录所在磁盘的读写权限、剩余空间或共享盘挂载状态后重试；如问题持续，请重启应用。"
-            : "请稍候重新发送；如刚修改模型配置或数据目录，请检查 ⋯ → Models 配置，必要时重启应用。",
+            : "请稍候重新发送；如刚修改模型配置或数据目录，请检查 设置 → 模型 配置，必要时重启应用。",
         }
       }
       return {
         title: "执行服务运行失败（executor_run_failed）。",
-        fix: "请稍候重新发送；如数据目录位于共享盘或刚修改模型配置，请检查目录权限与 ⋯ → Models 配置，必要时重启应用。",
+        fix: "请稍候重新发送；如数据目录位于共享盘或刚修改模型配置，请检查目录权限与 设置 → 模型 配置，必要时重启应用。",
       }
     }
     // The executor has not read the new model configuration yet and its running work has not finished: nothing started, nothing is lost.
@@ -168,7 +168,7 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
     case "model_refusal":
       return {
         title: "The model refused this request (the provider's safety review blocked it).",
-        fix: "Rephrase the message or leave out sensitive details and send again. If it keeps happening, choose another model under Models (⋯ → Models).",
+        fix: "Rephrase the message or leave out sensitive details and send again. If it keeps happening, choose another model (设置 → 模型).",
       }
     case "termination_goal_unconfirmed":
       return {

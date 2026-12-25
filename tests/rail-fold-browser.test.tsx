@@ -29,7 +29,7 @@ async function withBundledPage(entrySource: string, scenario: (page: import("pla
     page.setDefaultTimeout(2500)
     await page.route("http://localhost/**", (route) => route.request().url().endsWith("/app.js")
       ? route.fulfill({ contentType: "text/javascript", body: script })
-      : route.fulfill({ contentType: "text/html", body: `<!doctype html><html><head><style>${readFileSync(new URL("../src/renderer/styles.css", import.meta.url), "utf8")}</style></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>` }))
+      : route.fulfill({ contentType: "text/html", body: `<!doctype html><html><head><style>${["styles.css", "navigation.css"].map((file) => readFileSync(new URL(`../src/renderer/${file}`, import.meta.url), "utf8")).join("\n")}</style></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>` }))
     await page.goto("http://localhost/")
     await scenario(page)
   } finally {
@@ -68,12 +68,12 @@ const browserTest = existsSync(executablePath) ? test : test.skip
 for (const legacyNoPopover of [false, true]) browserTest(`an Agent's actions open anchored near the button, toggle closed, close with Escape or outside, and a drag does not open them${legacyNoPopover ? " without native popovers (CentOS 7 / legacy Chromium)" : ""}`, async () => {
   await withBundledPage(basicRailSource, async (page) => {
     await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
-    const more = page.getByRole("button", { name: "Actions for Builder" })
+    const more = page.getByRole("button", { name: "Builder 的操作" })
     const menu = page.locator(".agent-actions")
     await more.click()
     await menu.waitFor({ state: "visible" })
     expect(await more.getAttribute("aria-expanded")).toBe("true")
-    expect(await menu.getByRole("button", { name: "Share over A2A…" }).isVisible()).toBe(true)
+    expect(await menu.getByRole("button", { name: "分享给别人…" }).isVisible()).toBe(true)
 
     // Verify the menu is actually anchored near the trigger button, never detached at (0, 4).
     const btnBox = await more.boundingBox()
@@ -128,7 +128,7 @@ browserTest("a rail section folds, shows its count and unread, keeps + working a
     await page.getByRole("button", { name: "Agents", exact: true }).click()
     expect(JSON.parse(await page.evaluate("localStorage.getItem('flybots.rail-collapsed')") as string)).toEqual({ groups: true, agents: true })
     expect(await page.getByRole("button", { name: "Builder" }).count()).toBe(0)
-    await page.getByRole("button", { name: "Import Agent…" }).waitFor()
+    await page.getByRole("button", { name: "导入…" }).waitFor()
     await page.reload()
     await page.getByRole("button", { name: /^群聊/u }).waitFor()
     expect(await page.getByRole("button", { name: "Crew" }).count()).toBe(0)
@@ -205,18 +205,15 @@ const fullAppLayoutSource = `
     return (
       <div className="app">
         <aside className="sidebar">
-          <div className="sidebar-navigation"><button type="button" className="qca-back">← QCA workspace</button></div>
+          <nav className="sidebar-menu" aria-label="工作区">
+            <button type="button" className="row" aria-current="page">会话</button>
+            <button type="button" className="row">联系人</button>
+            <button type="button" className="row">待确认</button>
+          </nav>
           <BotRail bots={[bot]} selectedBotId="voxloom" groups={{ voxloom: { agents, error: null } }} selectedRef="o/a1" status={null}
             onSelectBot={noop} onReadGroup={async () => {}} onSelect={noop} onExport={noop} onPublish={noop} onDelete={noop} sharing={null} onImport={noop} onNewAgent={noop} />
           <GroupRail bots={[bot]} list={{ status: "ok", rows: groups, error: null }} selectedGroupId={null} onSelect={noop} onNew={noop} />
-          <details className="views-menu">
-            <summary aria-label="Navigation">⋯</summary>
-            <nav className="views" aria-label="Views">
-              <button type="button" className="row selected">Chat</button>
-              <button type="button" className="row">Network</button>
-              <button type="button" className="row">Settings</button>
-            </nav>
-          </details>
+          <div className="sidebar-menu sidebar-foot"><button type="button" className="row">设置</button></div>
         </aside>
         <main className="main">
           <div className="conversation-layout">
@@ -322,7 +319,7 @@ browserTest("fullscreen & compact layouts strictly lock viewport height, bound A
           agentsList: rect(".rail-agents > .agents"),
           groupsRail: rect(".rail-groups"),
           groupsList: rect(".rail-groups > .group-list"),
-          viewsMenu: rect(".views-menu"),
+          foot: rect(".sidebar-foot"),
           status: rect(".status"),
         }
       })
@@ -336,8 +333,8 @@ browserTest("fullscreen & compact layouts strictly lock viewport height, bound A
       expect(metrics.groupsList!.sh).toBeGreaterThan(metrics.groupsList!.ch)
       expect(metrics.groupsRail!.top).toBeGreaterThanOrEqual(metrics.agentsRail!.bottom - 1)
       // 3. Bottom navigation menu and status bar remain strictly inside the viewport and non-overlapping.
-      expect(metrics.viewsMenu!.bottom).toBeLessThanOrEqual(metrics.sidebar!.bottom)
-      expect(metrics.viewsMenu!.top).toBeGreaterThanOrEqual(metrics.groupsRail!.bottom - 1)
+      expect(metrics.foot!.bottom).toBeLessThanOrEqual(metrics.sidebar!.bottom)
+      expect(metrics.foot!.top).toBeGreaterThanOrEqual(metrics.groupsRail!.bottom - 1)
       expect(metrics.status!.bottom).toBeLessThanOrEqual(metrics.innerH + 1)
     }
 
@@ -372,7 +369,7 @@ browserTest("fullscreen & compact layouts strictly lock viewport height, bound A
     await expect(memHead.count()).resolves.toBe(0)
 
     // 6. AgentActions menu inside scrollable Agents list opens unclipped, ignores unrelated chat scrolling, and closes when Agents list scrolls.
-    const agentMore = page.getByRole("button", { name: "Actions for Agent 1", exact: true })
+    const agentMore = page.getByRole("button", { name: "Agent 1 的操作", exact: true })
     const actionMenu = page.locator(".agent-actions")
     await agentMore.click()
     await actionMenu.waitFor({ state: "visible" })
@@ -381,11 +378,9 @@ browserTest("fullscreen & compact layouts strictly lock viewport height, bound A
     await page.locator(".rail-agents > .agents").evaluate((el) => { el.scrollTop = 120 })
     await actionMenu.waitFor({ state: "hidden" })
 
-    // 7. Bottom Navigation menu opens upward cleanly inside the locked sidebar.
-    await page.locator("details.views-menu > summary").click()
-    const navBox = await page.locator("nav.views").boundingBox()
-    expect(navBox).not.toBeNull()
-    expect(navBox!.y).toBeGreaterThanOrEqual(0)
-    expect(navBox!.y + navBox!.height).toBeLessThanOrEqual(900)
+    // 7. The settings entry stays at the bottom of the locked sidebar.
+    const foot = (await page.locator(".sidebar-foot").boundingBox())!
+    const sidebar = (await page.locator(".sidebar").boundingBox())!
+    expect(Math.abs(foot.y + foot.height - sidebar.y - sidebar.height)).toBeLessThanOrEqual(1)
   }, { viewport: { width: 1440, height: 900 } })
 }, 25000)

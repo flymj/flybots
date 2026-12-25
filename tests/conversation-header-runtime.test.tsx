@@ -6,8 +6,8 @@ import { AgentActions } from "../src/renderer/components/AgentActions.tsx"
 
 const noop = () => undefined
 
-describe("ConversationHeader 军机处 and ConversationSidebar actions", () => {
-  test("ConversationHeader merges model and effort into a single 军机处 trigger pill", () => {
+describe("ConversationHeader 模型 and ConversationSidebar actions", () => {
+  test("ConversationHeader merges model and effort into a single 模型 trigger pill", () => {
     const html = renderToStaticMarkup(createElement(ConversationHeader, {
       agentName: "flyclaw",
       agentRef: "o/a1",
@@ -33,15 +33,15 @@ describe("ConversationHeader 军机处 and ConversationSidebar actions", () => {
         ],
       },
     }))
-    expect(html).toContain('aria-label="军机处"')
-    expect(html).toContain("军机处")
+    expect(html).toContain('aria-label="模型"')
+    expect(html).toContain("模型")
     expect(html).toContain("Bailian-MU ptg-qwen4-max")
     expect(html).toContain("· High")
     // Collapsed by default: no wide inline <select> controls crowding the header bar.
     expect(html).not.toContain("<select")
   })
 
-  test("ConversationHeader shows ACP model seamlessly in the same 军机处 trigger", () => {
+  test("ConversationHeader shows ACP model seamlessly in the same 模型 trigger", () => {
     const html = renderToStaticMarkup(createElement(ConversationHeader, {
       agentName: "flyclaw",
       agentRef: "o/a1",
@@ -56,7 +56,7 @@ describe("ConversationHeader 军机处 and ConversationSidebar actions", () => {
         ],
       },
     }))
-    expect(html).toContain('aria-label="军机处"')
+    expect(html).toContain('aria-label="模型"')
     expect(html).toContain("Qoder CLI (ACP)")
   })
 
@@ -74,9 +74,9 @@ describe("ConversationHeader 军机处 and ConversationSidebar actions", () => {
       schedulesSupported: true,
       schedulesError: null,
     }))
-    expect(html).toContain('aria-label="New group with flyclaw"')
-    expect(html).toContain("New group…")
-    expect(html).toContain("Agent settings")
+    expect(html).toContain('aria-label="和 flyclaw 建群聊"')
+    expect(html).toContain("建群聊…")
+    expect(html).toContain("Agent 设置")
     expect(html).toContain("助手名片")
     expect(html).toContain("Personal coding assistant.")
     expect(html).toContain("Code Review")
@@ -84,7 +84,7 @@ describe("ConversationHeader 军机处 and ConversationSidebar actions", () => {
 
   test("AgentActions renders Delete Agent… in the actions popover when onDelete is given", () => {
     const html = renderToStaticMarkup(createElement(AgentActions, { name: "qoder大屎", onDelete: noop }))
-    expect(html).toContain("Delete Agent…")
+    expect(html).toContain("删除 Agent…")
     expect(html).toContain("agent-action-danger")
   })
 })

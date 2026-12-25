@@ -43,7 +43,7 @@ setting, `FLYBOTS_VOXLOOM_BIN`, the bundled one (checksum verified), `voxloom` o
 The packaged app always runs the VoxLoom it was shipped with, whether or not another VoxLoom (a service, one in a
 terminal) already runs on the system: it keeps its bots and models in its own directory (`voxloom/` under the user-data
 directory, unless a data directory is set) and leaves VoxLoom's default `~/.voxloom` alone. A package from before this
-kept them in `~/.voxloom`; to keep using those, set *Data directory* in Settings to `~/.voxloom` (nothing else may be
+kept them in `~/.voxloom`; to keep using those, set *数据目录* under *设置 → 引擎与备份 → 自定义路径* to `~/.voxloom` (nothing else may be
 running VoxLoom there). Only without a bundled VoxLoom (running from source, or with `voxloomBin` set) does the app
 attach to a VoxLoom that already runs on the data directory.
 
@@ -65,7 +65,7 @@ It needs git signed in to GitHub, Node 22.6+ with npm and `xcode-select --instal
 
 A newer Flybots opens the data of an older one as it is; there is nothing to export. Quit the old one, replace the app and start it. Before the
 new engine opens the data for the first time it copies Agents, conversations, memory, schedules, groups, contacts and keys, and Flybots copies its own
-settings and encrypted keys to `upgrade-backups/` in the profile. *Settings → Engine → 升级备份* lists the engine's copies and puts one back; what
+settings and encrypted keys to `upgrade-backups/` in the profile. *设置 → 引擎与备份 → 升级备份* lists the engine's copies and puts one back; what
 that replaces is kept as another copy. To go back to an older Flybots, quit this one and start the old one: it reads the data as this version leaves
 it. Restore a backup first only when the data itself must be as it was before. Backups hold keys and deleted conversations too; *删除* removes one.
 Files that Agents made are not part of a backup and are not changed.
@@ -111,7 +111,7 @@ Schedules, groups, model keys and files stay in Preview's folder. Once nothing t
 
 - **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
-  The *Navigation* menu changes views. A failed queued message can be retried or removed in its original conversation.
+  The left sidebar has one entry per place (会话, 联系人, 待确认, then Agents and 群聊); *设置* at its foot opens a menu on the left with the chosen page on the right. A failed queued message can be retried or removed in its original conversation.
 - **Friends (desktop).** *Local agents → 联系人 → 好友 → 加好友*, with the other person's username. Usernames are those of one account server: the one you
   joined a team on, or your own computer once it takes sign-ins (*One set of Agents on several computers*). The member list of a team has *加好友* too. After
   they accept, you can chat (*私聊*) and each of you can pick the other under *好友* in *新建群聊*; they are in at once, see what is written from then on, and
@@ -194,7 +194,7 @@ work=$(mktemp -d) &&
 
 Quit the old app, including its tray icon, and start **Flybots** from the application menu or `~/.local/bin/flybots`.
 Once the installed version opens, you can remove the temporary extraction directory (`$work`).
-For subsequent releases open **Local agents → Settings → General → Check for updates…**, or choose
+For subsequent releases open **Local agents → 设置 → 通用 → 检查更新**, or choose
 **About Flybots → Check for updates…** from the tray. When a newer version is available, finish active tasks and
 confirm **Install and restart** in the native dialog. You can also check and install from a terminal.
 
@@ -221,7 +221,7 @@ before it ever starts it and refuses one that does not match (the status line sa
 `VoxLoom (bundled <version>) is running`. A `FLYBOTS_VOXLOOM_BIN` or `voxloomBin` setting overrides the bundled one.
 
 If a legacy package was run directly from a different extraction directory and registered at login, open the newly
-installed app once and enable **Start Flybots when I log in** in Settings. This replaces the old login entry.
+installed app once and enable **登录电脑后自动启动 Flybots** in 设置 → 通用. This replaces the old login entry.
 
 ## Build a package
 
@@ -403,7 +403,7 @@ can reset that trust step. See `docs/release.md` for what is verified and what a
 
 ## Launch at login
 
-Settings has a *Start Flybots when I log in* switch, off by default. It reflects the system's own state, read when the page
+设置 → 通用 has a *登录电脑后自动启动 Flybots* switch, off by default. It reflects the system's own state, read when the page
 asks (nothing is stored by the app). On Linux it writes `$XDG_CONFIG_HOME/autostart/flybots.desktop` (default
 `~/.config/autostart`) that runs the installed launcher with `--hidden`; on macOS it uses Electron's login item. `--hidden`
 starts in the tray with no window (and is ignored when no tray can be created, so the app is never invisible and

@@ -33,7 +33,7 @@ export function AccountAwayBanner({ status, selected, onOpen, onChanged }: Banne
       <div className="update-banner-body">
         {notice.kind === "lost" && <>
           <strong>{notice.signedOut ? `${notice.server} 上的登录已失效` : `连不上 ${notice.server}`}</strong>
-          <span>{notice.signedOut ? "，请在“连接 → 电脑”里重新登录。" : "，正在自动重试。"}{notice.here !== undefined
+          <span>{notice.signedOut ? "，请在“设置 → 我的电脑”里重新登录。" : "，正在自动重试。"}{notice.here !== undefined
             ? `这台电脑上有这个 Agent 的备份${notice.at === undefined ? "" : `（${time(notice.at)}）`}，可以先用它接着聊。`
             : notice.any ? "左侧标着“本机备份”或“已并入账号”的 Agent 现在可以用。" : "账号的 Agent 还没有备份到这台电脑，现在只能用本机自己的 Agent。"}</span>
         </>}

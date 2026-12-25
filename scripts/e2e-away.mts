@@ -4,6 +4,7 @@
 import type { Page } from "playwright-core"
 import type { FlybotsApi } from "../src/shared/ipc.ts"
 import type { AppStatus } from "../src/shared/model.ts"
+import { openPage } from "./e2e-local.mts"
 import { asks, check, enterPassword, person, play, refs, REPLY } from "./e2e-people.mts"
 
 type Win = { flybots: FlybotsApi }
@@ -49,12 +50,11 @@ await play(async () => {
   const ready = await until("the account's Agent is copied by itself", page, (status) => status.accountBackup?.at !== undefined && status.accountBackup.copies.length === 1)
   const { there, here } = ready.accountBackup!.copies[0]!, home = ready.account!.botId
   check(JSON.stringify(await inputs(page, "voxloom", here)) === JSON.stringify(["今天的暗号是蓝鲸七十七"]), "with its conversation")
-  await page.getByRole("button", { name: "连接", exact: true }).click()
-  await page.getByRole("button", { name: /^电脑/ }).first().click()
+  await openPage(page, "我的电脑")
   await page.getByText("已备份 1 个 Agent").waitFor({ timeout: 15_000 })
   await page.getByText("在这台电脑上保留账号的备份").scrollIntoViewIfNeeded()
   await laptop.shot("1-backup")
-  await page.getByRole("button", { name: "会话", exact: true }).click()
+  await openPage(page, "会话")
   const line = page.locator(".agent-line button.agent", { has: page.locator(".agent-server") })
   await line.first().click({ timeout: 30_000 })
   await page.getByText("今天的暗号是蓝鲸七十七").waitFor()

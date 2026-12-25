@@ -342,7 +342,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     } catch (error) {
       const current = await backend.getChange(raw.changeId).catch(() => raw)
       const why = error instanceof AgentApiError ? error.message : "Something went wrong inside the app."
-      return { status: "placed", placed: { botId: made.botId, machine: made.machine, agent: made.agent, rejected: false, message: `The Agent was created on ${made.machine}, but the request here could not be rejected: ${why} Reject it in Changes so it does not wait.` }, change: changeViewOf(current, reading) }
+      return { status: "placed", placed: { botId: made.botId, machine: made.machine, agent: made.agent, rejected: false, message: `The Agent was created on ${made.machine}, but the request here could not be rejected: ${why} Reject it in 待确认 so it does not wait.` }, change: changeViewOf(current, reading) }
     }
   }
 

@@ -796,7 +796,7 @@ describe("app state", () => {
     const network = appReducer(withAgent(), { type: "show_view", view: "network" })
     const opened = appReducer(network, { type: "show_view", view: "settings" })
     expect(opened).toMatchObject({ view: "network", settingsOpen: true })
-    expect(appReducer(opened, { type: "close_settings" })).toMatchObject({ view: "network", settingsOpen: false })
+    expect(appReducer(opened, { type: "show_view", view: "network" })).toMatchObject({ view: "network", settingsOpen: false })
     const target = { botId: loom.id, agent: { ownerAccountId: "o", agentId: "a" }, conversationId: "earlier" }
     expect(appReducer(opened, { type: "open_target", target, now: 20 })).toMatchObject({ view: "chat", settingsOpen: false })
   })
@@ -853,10 +853,10 @@ describe("app state", () => {
     }))
     const row = (name: string) => html.split("</button>").find(button => button.includes(`>${name}</span>`))
     expect(row("Flyclaw")).toBeDefined()
-    expect(row("Flyclaw")).not.toMatch(/unread|New activity/u)
-    expect(row("Local Agent")).not.toMatch(/unread|New activity/u)
-    expect(row("SLA")).toContain('aria-label="New activity"')
-    expect(html.match(/aria-label="New activity"/gu)).toHaveLength(1)
+    expect(row("Flyclaw")).not.toMatch(/unread|有新动态/u)
+    expect(row("Local Agent")).not.toMatch(/unread|有新动态/u)
+    expect(row("SLA")).toContain('aria-label="有新动态"')
+    expect(html.match(/aria-label="有新动态"/gu)).toHaveLength(1)
   })
 })
 

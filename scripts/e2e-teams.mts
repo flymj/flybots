@@ -4,6 +4,7 @@
 // Run with NODE after `bun run build` (see scripts/e2e-smoke.mts): node scripts/e2e-teams.mts. FLYBOTS_E2E_SHOTS=<dir> keeps screenshots.
 import type { Page } from "playwright-core"
 import type { FlybotsApi } from "../src/shared/ipc.ts"
+import { openPage } from "./e2e-local.mts"
 import { asks, check, enterPassword, person, play, refs, REPLY } from "./e2e-people.mts"
 
 const groupTurns = () => asks.filter((turn) => turn.text.includes("a member of the group chat"))
@@ -16,7 +17,7 @@ await play(async () => {
   // Her engine starts again for that and wants its port back, so his starts after it.
   const bo = await person("bo")
 
-  const teams = async (page: Page) => { await page.getByRole("button", { name: "联系人", exact: true }).click(); await page.getByRole("button", { name: "Team", exact: true }).click() }
+  const teams = async (page: Page) => { await openPage(page, "联系人"); await page.getByRole("button", { name: "Team", exact: true }).click() }
   await teams(ann.page)
   await ann.page.getByRole("heading", { name: "还没有 team" }).waitFor({ timeout: 30_000 })
   await ann.shot("1-empty")

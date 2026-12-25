@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { AgentView, AppStatus, BotView } from "../src/shared/model.ts"
 import type { GroupSummaryView } from "../src/shared/groups.ts"
-import { jumpItems, matchingItems, navigationPages, type JumpSource } from "../src/renderer/state/navigation.ts"
+import { isSettingsView, jumpItems, matchingItems, navigationPages, settingsMenu, type JumpSource } from "../src/renderer/state/navigation.ts"
+import { SettingsMenu } from "../src/renderer/components/SettingsMenu.tsx"
 import { QuickSwitch } from "../src/renderer/components/QuickSwitch.tsx"
 import { WorkspacePlaceholder } from "../src/renderer/components/WorkspacePlaceholder.tsx"
 import { WelcomeCard } from "../src/renderer/components/Welcome.tsx"
@@ -59,7 +60,7 @@ describe("quick switch", () => {
     for (const term of ["联系人", "Contacts", "名片"]) expect(match(term)[0]?.target).toEqual({ kind: "page", view: "contacts" })
     expect(match("连接与分享")[0]?.target).toEqual({ kind: "page", view: "network" })
     expect(match("MCP")[0]?.target).toEqual({ kind: "page", view: "extensions" })
-    expect(navigationPages(peer).map(item => item.view)).toEqual(["chat", "contacts", "network", "settings"])
+    expect(navigationPages(peer).map(item => item.view)).toEqual(["chat", "contacts", "settings", "settings", "settings", "computers", "network", "settings"])
     expect(renderToStaticMarkup(<QuickSwitch source={source} onPick={noop} />)).toContain("aria-keyshortcuts")
   })
 })
@@ -77,12 +78,12 @@ describe("workspace setup and recovery", () => {
     expect(failed).toContain("Backend timed out.")
     expect(failed).toContain("Try again")
     expect(failed).not.toContain("Create an Agent")
-    expect(render({ bot: peer, catalog: { agents: [], error: null } })).toContain("Open Network")
+    expect(render({ bot: peer, catalog: { agents: [], error: null } })).toContain("打开“分享与网络”")
   })
   test("failed startup explains the problem and links to settings", () => {
     const html = render({ status: { ...status, sidecar: { state: "failed", reason: "Missing binary" } } })
     expect(html).toContain("Missing binary")
-    expect(html).toContain("Open settings")
+    expect(html).toContain("打开设置")
   })
   test("bundled setup offers secure providers and local discovery without a system installation command", () => {
     const descriptor = welcome({ ...status, sidecar: { ...status.sidecar, bundled: { version: "1" }, ready: { model: "missing", executor: "connected", agent: null } } }, local, { canAddModel: true })
@@ -92,5 +93,33 @@ describe("workspace setup and recovery", () => {
     expect(html).toContain("Ollama")
     expect(html).not.toContain("provisions add-provider")
     expect(html).not.toContain("terminal")
+  })
+})
+
+describe("the settings menu", () => {
+  const menu = (bot: BotView, view: "settings" | "models" | "computers", tab: "general" | "engine" = "general") => renderToStaticMarkup(
+    <SettingsMenu pages={navigationPages(bot)} view={view} tab={tab} updateAvailable onPick={noop} onBack={noop} />)
+  test("every page has one name and stands in one place", () => {
+    const pages = navigationPages(local)
+    expect(new Set(pages.map(page => page.label)).size).toBe(pages.length)
+    expect(pages.filter(page => page.group === undefined).map(page => page.label)).toEqual(["会话", "联系人", "待确认"])
+    expect(settingsMenu(pages).map(({ group, pages: items }) => [group, items.map(page => page.label)])).toEqual([
+      ["应用", ["通用", "输入与快捷键", "隐私与授权"]], ["Agent", ["模型", "技能与工具"]],
+      ["设备与连接", ["我的电脑", "分享与网络"]], ["高级", ["引擎与备份"]],
+    ])
+    expect(isSettingsView("computers")).toBe(true)
+    expect(isSettingsView("changes")).toBe(false)
+  })
+  test("marks exactly the page that is open, and leaves out what this backend has not", () => {
+    const current = (html: string) => [...html.matchAll(/aria-current="page"[^>]*>.*?<\/svg>([^<]+)/gu)].map(found => found[1])
+    expect(current(menu(local, "settings", "engine"))).toEqual(["引擎与备份"])
+    expect(current(menu(local, "models"))).toEqual(["模型"])
+    expect(current(menu(local, "computers"))).toEqual(["我的电脑"])
+    expect(menu(peer, "settings")).not.toContain("技能与工具")
+  })
+  test("the switcher finds a settings page by its name or its English word", () => {
+    const first = (query: string) => matchingItems(jumpItems(source), query)[0]?.target
+    expect(first("我的电脑")).toEqual({ kind: "page", view: "computers" })
+    expect(first("Engine")).toEqual({ kind: "page", view: "settings", tab: "engine" })
   })
 })

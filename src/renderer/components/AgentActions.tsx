@@ -70,12 +70,12 @@ export function AgentActions({ name, newGroup, onShare, onExport, onDelete, onMo
 
   const items = (
     <>
-      {onMoveUp !== undefined && <button type="button" onClick={() => act(onMoveUp)}>Move up</button>}
-      {onMoveDown !== undefined && <button type="button" onClick={() => act(onMoveDown)}>Move down</button>}
-      {newGroup !== undefined && <button type="button" disabled={newGroup.disabled !== null} title={newGroup.disabled ?? undefined} onClick={() => act(newGroup.onOpen)}>New group with this Agent…</button>}
-      {onShare !== undefined && <button type="button" onClick={() => act(onShare)}>Share over A2A…</button>}
-      {onExport !== undefined && <button type="button" onClick={() => act(onExport)}>Export .vxagent…</button>}
-      {onDelete !== undefined && <button type="button" className="agent-action-danger" onClick={() => act(onDelete)}>Delete Agent…</button>}
+      {onMoveUp !== undefined && <button type="button" onClick={() => act(onMoveUp)}>上移</button>}
+      {onMoveDown !== undefined && <button type="button" onClick={() => act(onMoveDown)}>下移</button>}
+      {newGroup !== undefined && <button type="button" disabled={newGroup.disabled !== null} title={newGroup.disabled ?? undefined} onClick={() => act(newGroup.onOpen)}>和它建群聊…</button>}
+      {onShare !== undefined && <button type="button" onClick={() => act(onShare)}>分享给别人…</button>}
+      {onExport !== undefined && <button type="button" onClick={() => act(onExport)}>导出成文件…</button>}
+      {onDelete !== undefined && <button type="button" className="agent-action-danger" onClick={() => act(onDelete)}>删除 Agent…</button>}
     </>
   )
 
@@ -88,15 +88,15 @@ export function AgentActions({ name, newGroup, onShare, onExport, onDelete, onMo
         aria-controls={id}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Actions for ${name}`}
+        aria-label={`${name} 的操作`}
         onClick={() => setOpen((value) => !value)}
         data-reorder={reorder || undefined}
-        title={reorder ? "Drag to reorder or click for actions" : "Agent actions"}
+        title={reorder ? "拖动排序，点击看更多操作" : "更多操作"}
       >⋯</button>
       {typeof document === "undefined"
-        ? <div id={id} hidden role="dialog" aria-label={`Actions for ${name}`} className="agent-actions">{items}</div>
+        ? <div id={id} hidden role="dialog" aria-label={`${name} 的操作`} className="agent-actions">{items}</div>
         : open && createPortal(
-          <div id={id} ref={menu} role="dialog" aria-label={`Actions for ${name}`} className="agent-actions">{items}</div>,
+          <div id={id} ref={menu} role="dialog" aria-label={`${name} 的操作`} className="agent-actions">{items}</div>,
           document.body,
         )}
     </>

@@ -12,6 +12,8 @@ import { Icon } from "../../shared/Icon.tsx"
 const CUSTOM_HOST = "__custom__"
 
 interface Props {
+  /** The "我的电脑" page: only the computers. The rest of this component is "分享与网络". */
+  computers?: boolean
   initialSection?: Section
   status: AppStatus | null
   bots: readonly BotView[]
@@ -28,13 +30,13 @@ interface Props {
 }
 
 const sections = [
-  ["mine", "我的分享"], ["external", "已添加"], ["servers", "电脑"], ["settings", "网络设置"],
+  ["mine", "我的分享"], ["external", "已添加"], ["settings", "网络设置"],
 ] as const
-type Section = typeof sections[number][0]
+type Section = typeof sections[number][0] | "servers"
 
-export function NetworkPage({ initialSection = "mine", status, bots, agents = [], invitesRefreshKey = 0, readBots, onAgentsChanged,
+export function NetworkPage({ computers = false, initialSection = "mine", status, bots, agents = [], invitesRefreshKey = 0, readBots, onAgentsChanged,
   onShareAgent, onOpenContacts, onOpenBot, onImport, onCreateAgent, sharingNotice }: Props) {
-  const [section, setSection] = useState<Section>(initialSection)
+  const [section, setSection] = useState<Section>(computers ? "servers" : initialSection)
   const [selectedRef, setSelectedRef] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const [pendingRevoke, setPendingRevoke] = useState<string | null>(null)
@@ -444,29 +446,27 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
     <div className="network-page">
       <header className="network-header">
         <div className="network-header-title">
-          <h1>连接与分享</h1>
-          <button type="button" className="network-status" onClick={() => chooseSection("settings")} aria-label="查看局域网状态">
+          <h1>{computers ? "我的电脑" : "分享与网络"}</h1>
+          {!computers && <button type="button" className="network-status" onClick={() => chooseSection("settings")} aria-label="查看局域网状态">
             <span className={discovery === "active" && !settingsError ? "is-active" : ""} />
             局域网 · {activeEndpointText}
-          </button>
-          {settings?.p2pRelay?.enabled && <span className="muted">中继 · {relayStatusText}</span>}
+          </button>}
+          {!computers && settings?.p2pRelay?.enabled && <span className="muted">中继 · {relayStatusText}</span>}
         </div>
         <div className="network-header-actions">
-          {onOpenContacts && <button type="button" onClick={onOpenContacts}><Icon name="users" size={15} /> 联系人</button>}
           {(restartNeeded || section === "settings") && <button type="button" className={restartNeeded ? "primary" : ""} disabled={busy || restarting || !settings} onClick={() => { void restartEngine() }}>
             {restarting ? "正在重启…" : restartNeeded ? "重启 VoxLoom 生效" : "重启 VoxLoom"}
           </button>}
         </div>
       </header>
-      <nav className="network-sections" aria-label="连接管理">
+      {!computers && <nav className="network-sections" aria-label="连接管理">
         {sections.map(([id, label]) => (
           <button type="button" key={id} aria-current={section === id ? "page" : undefined} onClick={() => chooseSection(id)}>
             {label}
             {id === "external" && connectionCount > 0 && <span>{connectionCount}</span>}
-            {id === "servers" && remoteServers.length > 0 && <span>{remoteServers.length}</span>}
           </button>
         ))}
-      </nav>
+      </nav>}
       {settingsError && <p role="alert" className="note warn">{settingsError} <button onClick={() => void refreshSettings()}>重试</button></p>}
       {listError && <p role="alert" className="note warn">{listError.message} <button onClick={() => void refreshBots()}>刷新列表</button></p>}
       {policyError && <p role="alert" className="note warn">{policyError} <button onClick={() => void refreshInboundPolicy()}>重新读取策略</button></p>}
@@ -600,7 +600,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
                           {entry.effectiveMode === "thread" ? (
                             <span className="chip network-chip-wake" title="外部消息直接进入主对话并自动汇报">直入对话</span>
                           ) : entry.effectiveMode === "inbox_only" ? (
-                            <span className="chip network-chip-isolated" title="仅记录在外部动态，不进入主对话">仅动态</span>
+                            <span className="chip network-chip-isolated" title="仅记录在外部消息，不进入主对话">仅动态</span>
                           ) : entry.wakeCount > 0 ? (
                             <span className="chip network-chip-wake" title={`${entry.wakeCount} 条邀请已单独开启自动唤醒`}>唤醒</span>
                           ) : null}
@@ -637,7 +637,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
                       <h2>{selectedAgent.name}</h2>
                       <span className="chip">活跃邀请 {selectedAgent.activeCount}</span>
                       {selectedAgent.effectiveMode === "thread" && <span className="chip network-chip-wake">直接进入主对话</span>}
-                      {selectedAgent.effectiveMode === "inbox_only" && <span className="chip network-chip-isolated">仅外部动态</span>}
+                      {selectedAgent.effectiveMode === "inbox_only" && <span className="chip network-chip-isolated">仅外部消息</span>}
                       {selectedAgent.effectiveMode === "context" && selectedAgent.wakeCount > 0 && <span className="chip network-chip-wake">单条唤醒 {selectedAgent.wakeCount}</span>}
                     </div>
                     <p className="muted network-detail-sub">{selectedAgent.agent === undefined ? "仅保留历史邀请" : selectedAgent.agent.enabled ? "本机 Agent" : "已停用，请先启用 Agent"}</p>
@@ -718,7 +718,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
                   {selectedAgent.effectiveMode === "thread"
                     ? "已由上方统一开启「直接进入主对话」（包含未来新签发邀请）"
                     : selectedAgent.effectiveMode === "inbox_only"
-                      ? "当前仅记录在「外部动态」，不会进入主对话"
+                      ? "当前仅记录在「外部消息」，不会进入主对话"
                       : "按最近使用排序 · 如只想放行个别调用方实时唤醒，可在下方单条勾选"}
                 </span>
               </div>
@@ -784,7 +784,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
                                 title={selectedAgent.effectiveMode === "thread"
                                   ? "已由上方「直接进入主对话」统一开启，无需逐条勾选。"
                                   : selectedAgent.effectiveMode === "inbox_only"
-                                    ? "当前为「仅记录在外部动态」，不会触发主对话唤醒。"
+                                    ? "当前为「仅记录在外部消息」，不会触发主对话唤醒。"
                                     : "开启后，该调用方每次 A2A 调用结束时会自动在主对话里唤醒本 Agent 汇报与消化（默认关闭）。"}
                               >
                                 <input
@@ -912,7 +912,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
               {acpBots.length > 0 && (
                 <section className="card" aria-label="Legacy standalone ACP agents">
                   <p className="card-title">旧版独立 ACP 连接</p>
-                  <p className="muted">本地 ACP CLI 已集成到 VoxLoom 推理层：可在任意 VoxLoom Agent 的「军机处」里随时切换 LLM 模型或 ACP CLI，同时保留记忆、群聊、定时任务与完整设置。下方为旧版独立 ACP 连接，建议移除后统一使用 VoxLoom Agent。</p>
+                  <p className="muted">本地 ACP CLI 已集成到 VoxLoom 推理层：可在任意 VoxLoom Agent 的「模型」里随时切换 LLM 模型或 ACP CLI，同时保留记忆、群聊、定时任务与完整设置。下方为旧版独立 ACP 连接，建议移除后统一使用 VoxLoom Agent。</p>
                   <ul className="bot-list" aria-label="Connected ACP agents">
                     {acpBots.map((bot) => {
                       const test = tests[bot.id]

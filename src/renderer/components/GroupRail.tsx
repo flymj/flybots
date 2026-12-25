@@ -71,7 +71,7 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
                 <span className="agent-name">{chats.get(row.groupId) ?? row.name}</span>
                 {machine !== null && !chats.has(row.groupId) && <span className="chip group-machine">{machine}</span>}
                 {row.place.away && <span className="chip group-away" aria-label="建群的电脑不在线">不在线</span>}
-                {hasDraft?.(row.groupId) && <span className="draft-mark" title="Your unsent message">Draft</span>}
+                {hasDraft?.(row.groupId) && <span className="draft-mark" title="有没发出的消息">草稿</span>}
                 {!selected && (held[row.groupId] ?? 0) > 0 && <span className="badge group-draft-badge" aria-label={`${held[row.groupId]} drafted ${held[row.groupId] === 1 ? "reply" : "replies"} waiting for you`} title="A reply of your Agent is waiting for your approval">draft</span>}
                 {unread > 0 && <span className="badge group-unread" aria-label={`${unread} unread`}>{countLabel(unread)}</span>}
               </button>

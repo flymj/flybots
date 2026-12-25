@@ -195,11 +195,11 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
   const draggedIndex = rows.findIndex(row => row.key === preview?.key)
   return <section className="rail rail-agents" aria-label="Agents">
     <RailHeading label="Agents" listId={listId} collapsed={collapsed} onToggle={toggleFold} count={rows.length}
-      hint={hiddenUnread && <span className="unread-dot" aria-label="New activity" />}>
+      hint={hiddenUnread && <span className="unread-dot" aria-label="有新动态" />}>
       {host && <div>
-        <button type="button" className="rail-import" onClick={() => onImport(host)}>Import Agent…</button>
-        <button type="button" className="rail-add" aria-label="New Agent" disabled={availability.kind !== "enabled"}
-          title={availability.kind === "disabled" ? availability.reason : "New Agent"} onClick={() => onNewAgent(host)}>+</button>
+        <button type="button" className="rail-import" onClick={() => onImport(host)}>导入…</button>
+        <button type="button" className="rail-add" aria-label="新建 Agent" disabled={availability.kind !== "enabled"}
+          title={availability.kind === "disabled" ? availability.reason : "新建 Agent"} onClick={() => onNewAgent(host)}>+</button>
       </div>}
     </RailHeading>
     <ul id={listId} ref={listRef} className="agents" onPointerDown={startDrag}
@@ -212,7 +212,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
       {(collapsed ? [] : rows).map(({ bot, agent, key }, index) => {
         const selected = showSelection && bot.id === selectedBotId
         const unreadDot = unreadOf(bot, agent) &&
-          <span className="unread-dot" aria-label="New activity" />
+          <span className="unread-dot" aria-label="有新动态" />
         const standalone = bot.kind === "a2a"
         const name = standalone ? bot.name : agent?.name ?? bot.name
         const external = standalone || agent?.kind === "a2a"
@@ -221,7 +221,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
         const avatar = external
           ? <span className={`rail-origin-avatar ${qoder ? "qoder" : "a2a"}`} role="img" aria-label={originLabel} title={originLabel}>{qoder ? "Q" : "A"}</span>
           : <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
-        const draft = agent && hasDraft?.(bot.id, agent) && <span className="draft-mark" title="Unsent draft">Draft</span>
+        const draft = agent && hasDraft?.(bot.id, agent) && <span className="draft-mark" title="有没发出的草稿">草稿</span>
         const canManage = bot.id === selectedBotId && agent?.owned && agent.kind !== "a2a" && !standalone
         const drop = draggedIndex >= 0 && preview?.target === key && draggedIndex !== index
           ? (index < draggedIndex ? "before" : "after") : undefined
@@ -273,15 +273,15 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           {poll && bot.capabilities?.conversations === true && (group?.agents.length ?? 0) > 0 && onReadThreads &&
             <LoadGroup id={bot.id} read={onReadThreads} everyMs={agentPollMs(bot.capabilities)} />}
           {(bot.problem || group?.error) && <li className="note warn">{bot.kind === "a2a" ? group?.error?.message ?? bot.problem : bot.problem ?? group?.error?.message}
-            {group?.error && <button type="button" className="quiet" onClick={() => { void onReadGroup(bot.id, true) }}>Refresh Agents</button>}
+            {group?.error && <button type="button" className="quiet" onClick={() => { void onReadGroup(bot.id, true) }}>刷新</button>}
           </li>}
           {!collapsed && bot.kind !== "a2a" && group && !group.agents.length && !group.error && !bot.problem && <li className="note">
-            {bot.server ? <button onClick={() => onSelectBot(bot.id)}>{bot.name} · No agents yet</button> : "No agents yet."}
+            {bot.server ? <button onClick={() => onSelectBot(bot.id)}>{bot.name} · 还没有 Agent</button> : "还没有 Agent。"}
           </li>}
         </Fragment>
       })}
     </ul>
-    {orderError && <p className="note warn" role="status">Could not save the Agent order. Move an Agent again to retry.</p>}
+    {orderError && <p className="note warn" role="status">Agent 的顺序没有保存成功，再移动一次试试。</p>}
     {selectedBot?.kind === "voxloom" && sharing && <p className={`note ${sharing.error ? "warn" : ""}`} role="status">{sharing.message}</p>}
   </section>
 }

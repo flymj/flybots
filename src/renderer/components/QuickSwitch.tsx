@@ -21,9 +21,9 @@ export function QuickSwitch({ source, onPick }: Props) {
   }, [mac])
 
   return <>
-    <button className="quick-switch" type="button" onClick={() => setOpen(true)} aria-label="Quick switch"
-      aria-haspopup="dialog" aria-keyshortcuts={mac ? "Meta+k" : "Control+k"} title="Find an Agent, group or page">
-      <Icon name="search" size={16} /> Quick switch <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
+    <button className="quick-switch" type="button" onClick={() => setOpen(true)} aria-label="搜索"
+      aria-haspopup="dialog" aria-keyshortcuts={mac ? "Meta+k" : "Control+k"} title="查找 Agent、群聊或设置">
+      <Icon name="search" size={16} /> 搜索 <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
     </button>
     {open && createPortal(<Switcher source={source} onClose={() => setOpen(false)} onPick={onPick} />, document.body)}
   </>
@@ -70,10 +70,10 @@ function Switcher({ source, onClose, onPick }: Props & { onClose(): void }) {
         else input.current?.focus()
       }
     }}>
-    <section className="switch-dialog" role="dialog" aria-modal="true" aria-label="Quick switch">
+    <section className="switch-dialog" role="dialog" aria-modal="true" aria-label="搜索">
       <div className="switch-field">
         <Icon name="search" size={20} />
-        <input type="text" ref={input} role="combobox" aria-label="Find an Agent, group or page" placeholder="Find an Agent, group or page"
+        <input type="text" ref={input} role="combobox" aria-label="查找 Agent、群聊或设置" placeholder="查找 Agent、群聊或设置"
           autoComplete="off" spellCheck={false} aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
           aria-activedescendant={active ? listId + "-active" : undefined}
           value={value} onChange={event => { setValue(event.target.value); setKey(null) }}
@@ -88,22 +88,22 @@ function Switcher({ source, onClose, onPick }: Props & { onClose(): void }) {
               setKey(available[(available.indexOf(active) + step + available.length) % available.length]!.key)
             }
           }} />
-        <button type="button" onClick={onClose} aria-label="Close quick switch"><Icon name="close" size={17} /></button>
+        <button type="button" onClick={onClose} aria-label="关闭搜索"><Icon name="close" size={17} /></button>
       </div>
-      <ul className="switch-results" id={listId} ref={list} role="listbox" aria-label="Matches">
+      <ul className="switch-results" id={listId} ref={list} role="listbox" aria-label="搜索结果">
         {results.map(item => <li key={item.key} role="option" id={item === active ? listId + "-active" : undefined}
           aria-selected={item === active} aria-disabled={item.disabled !== undefined} onMouseDown={event => event.preventDefault()}
           onClick={() => { if (item.disabled === undefined) select(item.target) }}>
           <Icon name={item.icon} size={18} />
           <span className="switch-label">{item.label}</span>
-          {item.draft && <span className="draft-mark">Draft</span>}
-          {item.unread && <span className="unread-dot" aria-label="New activity" />}
+          {item.draft && <span className="draft-mark">草稿</span>}
+          {item.unread && <span className="unread-dot" aria-label="有新动态" />}
           <span className="switch-detail">{item.detail}</span>
           {item.disabled && <span className="switch-disabled">{item.disabled}</span>}
         </li>)}
       </ul>
-      {results.length === 0 && <p role="status">No matches. Try a shorter name or a machine name.</p>}
-      <div className="switch-hint">Try “unread” or “draft” · ↑ ↓ to move · Enter to open · Esc to close</div>
+      {results.length === 0 && <p role="status">没有找到。换个短一点的名字，或者试试电脑名。</p>}
+      <div className="switch-hint">输入“未读”或“草稿”可以筛选 · ↑ ↓ 选择 · Enter 打开 · Esc 关闭</div>
     </section>
   </div>
 }

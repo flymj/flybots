@@ -144,13 +144,13 @@ export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon
           <button
             type="button"
             className={`header-cap-toggle header-runtime-trigger${openRuntime ? " is-open" : ""}`}
-            aria-label="军机处"
+            aria-label="模型"
             aria-haspopup="dialog"
             aria-expanded={openRuntime}
-            title="军机处：切换推理模型 / ACP CLI 与思考深度"
+            title="换模型和思考深度"
             onClick={() => { setPicking(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false); setOpenRuntime((open) => !open) }}
           >
-            <span className="header-runtime-tag">军机处</span>
+            <span className="header-runtime-tag">模型</span>
             {runtimeModelText !== null && <span className="header-runtime-summary">{runtimeModelText}</span>}
             {runtimeEffortText !== null && <span className="header-runtime-effort">· {runtimeEffortText}</span>}
             {runtimeBusy && <span className="muted" role="status">切换中…</span>}
@@ -159,14 +159,14 @@ export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon
             </svg>
           </button>
           {openRuntime && (
-            <section className="header-runtime-popover card" role="dialog" aria-label="军机处">
+            <section className="header-runtime-popover card" role="dialog" aria-label="模型">
               <div className="header-runtime-head">
-                <strong>军机处</strong>
-                <span className="muted">模型、ACP CLI 与思考深度</span>
+                <strong>模型</strong>
+                <span className="muted">这个 Agent 用什么模型、想多深</span>
               </div>
               {model !== undefined && (
                 <label className="field header-runtime-field" title="The model or local ACP CLI this Agent runs on. Default follows your default model.">
-                  <span>推理引擎（Model / ACP）</span>
+                  <span>模型或编程 CLI</span>
                   <select aria-label="Model" value={model.value} disabled={model.busy} onChange={(event) => model.onPick(event.target.value)}>
                     {renderModelOptions(model.options)}
                   </select>
@@ -246,7 +246,7 @@ export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon
             if (next) void a2aInbox.refresh()
           }}
         >
-          外部动态{inboxCount === null || inboxCount === 0 ? "" : ` ${inboxCount}`}
+          外部消息{inboxCount === null || inboxCount === 0 ? "" : ` ${inboxCount}`}
         </button>
       )}
       {publicProfile && <details className="agent-public-profile" key={agentRef}>
@@ -264,14 +264,14 @@ export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon
       </details>}
       {remoteA2a !== undefined && (
         <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
-          Remote A2A · {remoteA2a.summary.host}
+          远端 · {remoteA2a.summary.host}
         </button>
       )}
-      {newGroup !== undefined && <button type="button" className="header-cap-toggle" aria-label={`New group with ${newGroup.agentName}`} disabled={newGroup.disabled !== null}
-        title={newGroup.disabled === null ? `Start a group with ${newGroup.agentName} in it` : engineWords(newGroup.disabled)} onClick={newGroup.onOpen}>New group…</button>}
-      {onOpenSettings !== undefined && <button type="button" className="header-cap-toggle" aria-haspopup="dialog" onClick={onOpenSettings}>Agent settings</button>}
+      {newGroup !== undefined && <button type="button" className="header-cap-toggle" aria-label={`和 ${newGroup.agentName} 建群聊`} disabled={newGroup.disabled !== null}
+        title={newGroup.disabled === null ? `新建一个有 ${newGroup.agentName} 的群聊` : engineWords(newGroup.disabled)} onClick={newGroup.onOpen}>建群聊…</button>}
+      {onOpenSettings !== undefined && <button type="button" className="header-cap-toggle" aria-haspopup="dialog" onClick={onOpenSettings}>Agent 设置</button>}
       {onToggleSidebar !== undefined && (
-        <button type="button" className="header-sidebar-toggle" aria-label="Details" title="Agent details and routines" aria-expanded={sidebarOpen} onClick={onToggleSidebar}>
+        <button type="button" className="header-sidebar-toggle" aria-label="详情" title="Agent 详情和定时任务" aria-expanded={sidebarOpen} onClick={onToggleSidebar}>
           <Icon name="panel" size={19} />
         </button>
       )}
@@ -357,24 +357,24 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
             <button
               type="button"
               className="sidebar-quick-btn"
-              aria-label={`New group with ${capabilities.newGroup.agentName}`}
+              aria-label={`和 ${capabilities.newGroup.agentName} 建群聊`}
               disabled={capabilities.newGroup.disabled !== null}
-              title={capabilities.newGroup.disabled === null ? `Start a group with ${capabilities.newGroup.agentName} in it` : engineWords(capabilities.newGroup.disabled)}
+              title={capabilities.newGroup.disabled === null ? `新建一个有 ${capabilities.newGroup.agentName} 的群聊` : engineWords(capabilities.newGroup.disabled)}
               onClick={capabilities.newGroup.onOpen}
             >
-              New group…
+              建群聊…
             </button>
           )}
           {capabilities.onOpenSettings !== undefined && (
             <button type="button" className="sidebar-quick-btn" aria-haspopup="dialog" onClick={capabilities.onOpenSettings}>
-              Agent settings
+              Agent 设置
             </button>
           )}
         </div>
       )}
-      <div className="sidebar-tabs" role="tablist" aria-label="Agent panel sections">
-        <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "details"} onClick={() => setTab("details")}>Details</button>
-        <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "library"} onClick={() => setTab("library")}>Library</button>
+      <div className="sidebar-tabs" role="tablist" aria-label="Agent 面板">
+        <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "details"} onClick={() => setTab("details")}>详情</button>
+        <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "library"} onClick={() => setTab("library")}>技能与工具</button>
       </div>
 
       {tab === "details" && capabilities.publicProfile !== undefined && (
@@ -454,7 +454,7 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
             <h3 className="sidebar-section-title">Skills</h3>
             <div className="inspector-card">
               {skillList === undefined ? (
-                <div className="sidebar-empty"><span className="muted">This engine does not report an Agent's skills (see Settings → Engine)</span></div>
+                <div className="sidebar-empty"><span className="muted">This engine does not report an Agent's skills (见 设置 → 引擎与备份)</span></div>
               ) : skillList.length === 0 ? (
                 <div className="sidebar-empty"><span className="muted">None attached</span></div>
               ) : (
@@ -475,7 +475,7 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
             <h3 className="sidebar-section-title">MCP servers</h3>
             <div className="inspector-card">
               {mcpList === undefined ? (
-                <div className="sidebar-empty"><span className="muted">This engine does not report an Agent's MCP servers (see Settings → Engine)</span></div>
+                <div className="sidebar-empty"><span className="muted">This engine does not report an Agent's MCP servers (见 设置 → 引擎与备份)</span></div>
               ) : mcpList.length === 0 ? (
                 <div className="sidebar-empty"><span className="muted">None connected</span></div>
               ) : (

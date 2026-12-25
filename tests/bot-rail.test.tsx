@@ -16,13 +16,13 @@ const rail = (b: BotView, entry = agent) => renderToStaticMarkup(createElement(B
 describe("BotRail Agent actions", () => {
   test("a local Agent offers Share over A2A and Export", () => {
     const html = rail(bot())
-    expect(html).toContain("Share over A2A")
-    expect(html).toContain("Export .vxagent")
+    expect(html).toContain("分享给别人")
+    expect(html).toContain("导出成文件")
   })
   test("an Agent on a server offers Export only: sharing it is not built", () => {
     const html = rail(bot({ id: "srv-1", name: "devbox", server: "devbox" }))
-    expect(html).not.toContain("Share over A2A")
-    expect(html).toContain("Export .vxagent")
+    expect(html).not.toContain("分享给别人")
+    expect(html).toContain("导出成文件")
   })
 })
 

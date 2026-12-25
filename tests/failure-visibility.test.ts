@@ -68,15 +68,15 @@ describe("failure visibility across history reloads and model/executor errors", 
     const auth = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 401（未重试）" }, null)
     expect(auth.title).toContain("API Key")
     expect(auth.title).toContain("HTTP 401")
-    expect(auth.fix).toContain("Models")
+    expect(auth.fix).toContain("设置 → 模型")
 
     const forbidden = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 403（未重试）" }, null)
     expect(forbidden.title).toContain("无权访问")
-    expect(forbidden.fix).toContain("Models")
+    expect(forbidden.fix).toContain("设置 → 模型")
 
     const notFound = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 404（未重试）" }, null)
     expect(notFound.title).toContain("Base URL")
-    expect(notFound.fix).toContain("Models")
+    expect(notFound.fix).toContain("设置 → 模型")
 
     const rateLimited = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 429（rate_limit_error；已重试 1 次）" }, null)
     expect(rateLimited.title).toContain("限流")
@@ -88,11 +88,11 @@ describe("failure visibility across history reloads and model/executor errors", 
 
     const timeout = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型连接中断：本地代理空闲超时（已重试 2 次）" }, null)
     expect(timeout.title).toContain("超时")
-    expect(timeout.fix).toContain("Proxy")
+    expect(timeout.fix).toContain("设置 → 分享与网络")
 
     const net = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型流中断：本地代理 ECONNREFUSED @0.2s，0 token（未重试）" }, null)
     expect(net.title).toContain("无法连接到模型服务")
-    expect(net.fix).toContain("Proxy")
+    expect(net.fix).toContain("设置 → 分享与网络")
 
     const execStorage = describeFailure({
       code: "failed",
@@ -104,7 +104,7 @@ describe("failure visibility across history reloads and model/executor errors", 
 
     const execBare = describeFailure({ code: "failed", reasonCode: "executor_run_failed" }, null)
     expect(execBare.title).toContain("executor_run_failed")
-    expect(execBare.fix).toContain("Models")
+    expect(execBare.fix).toContain("设置 → 模型")
 
     const execDisc = describeFailure({ code: "failed", reasonCode: "executor_disconnected" }, null)
     expect(execDisc.title).toContain("executor_disconnected")

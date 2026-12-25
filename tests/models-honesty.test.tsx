@@ -79,7 +79,7 @@ describe("what the page says", () => {
   test("a refused run names the provider's safety review and says what to do", () => {
     const d = describeFailure({ code: "failed", reasonCode: "model_refusal" }, null)
     expect(d.title).toContain("refused")
-    expect(d.fix).toContain("Models")
+    expect(d.fix).toContain("设置 → 模型")
     expect(d.title).not.toContain("did not finish")
   })
   test("a hand-typed model id joins the selection once; blanks and duplicates only clear the box", () => {

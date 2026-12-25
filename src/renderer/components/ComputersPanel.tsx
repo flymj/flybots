@@ -137,8 +137,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
 
   return (
     <div className="network-detail-stack computers">
-      <section aria-labelledby="computers-title">
-        <h2 id="computers-title">我的电脑</h2>
+      <section aria-label="我的电脑">
         <p className="muted">你的 Agent、对话和记忆保存在主电脑上。每台电脑都登录到同一台主电脑，看到的就是同一套内容。</p>
         <ul className="computer-list">
           {row(THIS_COMPUTER, "这台电脑", "Flybots 正在这里运行")}

@@ -43,7 +43,7 @@ describe("L0 Activity elsewhere — renderer drawer & wake label", () => {
     const html = renderToStaticMarkup(
       <A2aInboxDrawer api={api} agentName="SLA大屎" onClose={() => undefined} onQuickFill={() => undefined} />,
     )
-    expect(html).toContain("外部动态 · SLA大屎")
+    expect(html).toContain("外部消息 · SLA大屎")
     expect(html).toContain("QwenWork")
     expect(html).toContain("3471 字")
     expect(html).toContain("展开全文")

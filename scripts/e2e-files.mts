@@ -12,7 +12,7 @@ import { deflateSync } from "node:zlib"
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
 
-import { openLocalAgents } from "./e2e-local.mts"
+import { openLocalAgents, openPage } from "./e2e-local.mts"
 
 const root = resolve(import.meta.dirname, "..")
 if (process.platform === "linux" && process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
@@ -291,11 +291,7 @@ async function main(): Promise<void> {
     await win.waitForSelector(".staged-chip", { timeout: 15_000 })
     check((await win.locator(".staged-chip input[type=checkbox]").count()) === 0, "no private choice in an ordinary conversation")
     // An auxiliary view preserves the current draft without accepting drops into it.
-    const showView = async (name: string): Promise<void> => {
-      await win.locator("details.views-menu summary").click()
-      await win.getByRole("navigation", { name: "Views" }).getByRole("button", { name }).click()
-    }
-    await showView("Changes")
+    await openPage(win, "待确认")
     const aux = (await win.locator("main.main").boundingBox())!
     const auxAt = { x: aux.x + aux.width / 2, y: aux.y + aux.height / 2 }
     const auxDrag = { items: [], files: [lone], dragOperationsMask: 1 }
@@ -304,7 +300,7 @@ async function main(): Promise<void> {
     await cdp.send("Input.dispatchDragEvent", { type: "drop", ...auxAt, data: auxDrag })
     const dropRefusal = win.getByRole("alert").filter({ hasText: "Drop files into a conversation to attach them." })
     await dropRefusal.waitFor({ timeout: 10_000 })
-    await showView("Chat")
+    await openPage(win, "会话")
     check(await dropRefusal.count() === 0 && await win.locator(".composer .staged-chip").count() === 1
       && await win.locator(".composer .staged-chip", { hasText: "harbour.png" }).count() === 1, "drops outside Chat leave only the original staged file and no stale notice")
     await win.fill("textarea[aria-label='Message']", "What is in this picture?")

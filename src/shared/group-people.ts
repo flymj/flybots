@@ -25,7 +25,7 @@ export const INVITATION_REFUSALS: Readonly<Record<string, string>> = {
   invitation_used: "This invitation was already used. Each one works once; ask for another.",
   invitation_revoked: "The person who invited you took this invitation back. Ask them for a new one.",
   invitation_declined: "This invitation was declined already. Ask for a new one if you changed your mind.",
-  no_public_origin: "The group's home has no public address, so it cannot take new people. Ask its administrator to turn on A2A sharing in Network.",
+  no_public_origin: "The group's home has no public address, so it cannot take new people. Ask its administrator to turn on A2A sharing in 设置 → 分享与网络.",
   home_unreachable: "The computer that holds the group could not be reached from here. Check your connection and that its owner's Flybots is running, then try again.",
   home_key_mismatch: "The computer that answered is not the one the invitation names. Nothing was joined. Ask for a new invitation.",
   already_member: "You are already in this group.",
