@@ -41,6 +41,7 @@ import type { GroupSink } from "./groups.ts"
 import type { RunSink } from "./runs.ts"
 import type { GroupStreamView } from "../shared/groups.ts"
 import type { RunStreamMessage } from "../shared/model.ts"
+import { electronVoiceTransport } from "./voice-electron.ts"
 import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
 import { DEFAULT_THEME, nativeThemeSource, themeArgument, themeBackground, type Theme, type ThemeSurface } from "../shared/theme.ts"
 import { effectiveShortcut, fileCacheIo, fileSettingsIo, readSettings, rememberA2aPort, resolveDataDir, SettingsStore } from "./settings.ts"
@@ -647,6 +648,7 @@ const core: Core = createCore({
   imageCodec,
   attachmentsTempDir: join(app.getPath("temp"), `flybots-open-${process.getuid?.() ?? "user"}`),
   a2aFiles,
+  voice: electronVoiceTransport(() => settingsStore.read().proxy),
   a2a: { lookup: lookupA2aLan },
   imeAssetsDir: paths.imeAssets,
   account: { defaultServer: process.env.FLYBOTS_SERVER?.trim() || readCurrentBuildInfo()?.accountServer },
@@ -729,8 +731,8 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   contents.on("before-input-event", () => core.presence.used())
   // A closed or reloaded renderer stops the streams it was listening to (runs, groups, QCA sessions and A2A runs).
   // A window that closes or reloads also drops its staged files and every file handle it was given.
-  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.a2aShell.detach(sink); core.attachments.windowClosed(sink) } })
-  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.a2aShell.detach(sink); core.attachments.windowClosed(sink) })
+  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.a2aShell.detach(sink); core.voice.detach(sink); core.attachments.windowClosed(sink) } })
+  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.a2aShell.detach(sink); core.voice.detach(sink); core.attachments.windowClosed(sink) })
 
   void win.loadFile(page)
   return win
@@ -1059,9 +1061,13 @@ if (singleInstance) {
   void app.whenReady().then(async () => {
     // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
     powerMonitor.on("resume", () => lanPublisher.refresh(true))
-    // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused.
-    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-    session.defaultSession.setPermissionCheckHandler(() => false)
+    // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. The one exception is the microphone, for the chat window, while its voice call is open.
+    const mayListen = (contents: WebContents | null): boolean => core.voice.active && contents !== null && contents === mainWindow?.webContents && contents.getURL().split("#")[0] === paths.rendererUrl
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      const media = permission === "media" && "mediaTypes" in details ? details.mediaTypes ?? [] : []
+      callback(media.length > 0 && media.every((type) => type === "audio") && mayListen(contents))
+    })
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => permission === "media" && details.mediaType === "audio" && mayListen(contents))
     registerIpc()
     // `flybots-blob://<handle>`: pictures of a group, by a handle this process minted for the window. Read only, pictures only, nothing that is a path.
     protocol.handle(BLOB_SCHEME, (request) => serveBlob({ url: request.url, method: request.method }, {

@@ -12,7 +12,7 @@ import type { Friends } from "./friends.ts"
 import { isIPv4, isIPv6 } from "node:net"
 import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsTwinDrafts, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
-import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
+import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, EVENT_VOICE, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE, MACHINES_LABEL, machinesNote, type MachineNoteInput } from "../shared/house-rules.ts"
 import { DESKTOP_TOOLS_LABEL, DESKTOP_TOOLS_NOTE } from "../shared/desktop-tools.ts"
@@ -62,6 +62,7 @@ import { discoverStoredProvider, listProviders, removeProvider, ROTATE_PROVIDER_
 import { addImagegenProvider, listImagegenProviders, removeImagegenProvider, rotateImagegenProviderKey, setDefaultImagegen, updateImagegenProvider } from "./imagegen-admin.ts"
 import { ModelCatalog, setAgentEffort, setAgentModel, setDefaultModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
+import type { VoiceService } from "./voice.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -127,6 +128,8 @@ export interface HandlerDeps {
   /** Absent in tests that have no servers. */
   servers?: ServersService
   computers?: ComputersService
+  /** Realtime voice; absent in tests that have none. */
+  voice?: VoiceService
   /** Absent where there is no desktop app. */
   desktopTools?: DesktopToolsService
   account?: AccountService
@@ -217,6 +220,10 @@ const need = <T>(service: T | undefined): T => {
 export function createHandlers(deps: HandlerDeps): Handlers {
   const { registry, runs, sidecar } = deps
   const desktop = deps.desktop ?? noDesktop
+  const needVoice = (): VoiceService => {
+    if (deps.voice === undefined) throw new AgentApiError("unavailable", "语音通话需要桌面应用。", 0)
+    return deps.voice
+  }
   const plaza = new PlazaService({
     registry, env: deps.hostEnv ?? {}, keys: deps.botKeys, owner: () => deps.keys.current()?.account.accountId,
     files: desktop.plazaFiles, confirm: desktop.confirmCloud,
@@ -1056,6 +1063,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.providersUpdate]: handler(CHANNELS.providersUpdate, (input) => updateProvider(registry, deps.models, input)),
     [CHANNELS.providersRotateKey]: handler(CHANNELS.providersRotateKey, ({ botId, providerId, revision }) => rotateProviderKey(registry, deps.secure, botId, providerId, revision)),
     [CHANNELS.providersRemove]: handler(CHANNELS.providersRemove, ({ botId, providerId, revision }) => removeProvider(registry, deps.models, botId, providerId, revision)),
+    [CHANNELS.voiceList]: handler(CHANNELS.voiceList, async () => needVoice().list()),
+    [CHANNELS.voiceSave]: handler(CHANNELS.voiceSave, async (input) => needVoice().save(input)),
+    [CHANNELS.voiceKey]: handler(CHANNELS.voiceKey, async ({ id }) => needVoice().rotateKey(id)),
+    [CHANNELS.voiceRemove]: handler(CHANNELS.voiceRemove, async ({ id }) => needVoice().remove(id)),
+    [CHANNELS.voiceDefault]: handler(CHANNELS.voiceDefault, async (current) => needVoice().setDefault(current)),
+    [CHANNELS.voiceStart]: handler(CHANNELS.voiceStart, (input, { sink }) => needVoice().start(sink, { send: (event) => sink.send(EVENT_VOICE, event as never) }, input)),
+    [CHANNELS.voiceAudio]: handler(CHANNELS.voiceAudio, async ({ callId, pcm }, { sink }) => { needVoice().audio(sink, callId, pcm); return null }),
+    [CHANNELS.voicePlayed]: handler(CHANNELS.voicePlayed, async ({ callId, itemId, ms }, { sink }) => { needVoice().played(sink, callId, itemId, ms); return null }),
+    [CHANNELS.voiceAnswer]: handler(CHANNELS.voiceAnswer, async ({ callId, askId, text }, { sink }) => { needVoice().answer(sink, callId, askId, text); return null }),
+    [CHANNELS.voiceStop]: handler(CHANNELS.voiceStop, async ({ callId }, { sink }) => { needVoice().stop(sink, callId); return null }),
     [CHANNELS.imagegenList]: handler(CHANNELS.imagegenList, ({ botId }) => listImagegenProviders(registry, botId)),
     [CHANNELS.imagegenAdd]: handler(CHANNELS.imagegenAdd, (input) => addImagegenProvider(registry, deps.secure, input)),
     [CHANNELS.imagegenUpdate]: handler(CHANNELS.imagegenUpdate, (input) => updateImagegenProvider(registry, input)),

@@ -103,6 +103,9 @@ Schedules, groups, model keys and files stay in Preview's folder. Once nothing t
 - **Quick switch.** Press ⌘K on Mac or Ctrl+K on Windows and Linux. In QCA this focuses search. In the local app it
   finds Agents, groups, recent conversations and pages across machines. Try `draft` or `unread`, then use ↑, ↓ and Return.
   Text drafts live in this window. They are cleared on a page switch or window close.
+- **Realtime voice.** Add a realtime voice model in *设置 → 模型 → 实时语音* (Alibaba Cloud Qwen-Omni-Realtime, OpenAI Realtime, or a
+  server with the OpenAI API), and a phone button appears beside the message box. Speak with the Agent of that conversation; what you ask it to do runs as an ordinary
+  message there. The provider and its key belong to this computer. See [realtime voice](docs/voice.md).
 - **Agent settings.** Open *Agent settings* in a QCA Bot’s details or in the conversation header of an owned VoxLoom Agent.
   Both show model and thinking effort, skills, MCP servers, WebFetch, and connections. The controls follow the selected
   backend’s capabilities. QCA Bot defaults apply to new conversations for its runtime identity. *New conversation*
@@ -475,6 +478,7 @@ bun run dev                     # build, start, rebuild on change (reload the wi
 bun run e2e:teams               # two copies of the app with the sibling voxloom, as two people in a team who become friends
 bun run e2e:server              # linux-server.sh's server on this Linux machine, and two people who sign in at its LAN address
 bun run e2e:merge               # one person's two computers: sign in to the account and merge the Agents of the second into it
+bun run e2e:voice               # a spoken conversation, with a fake microphone and a scripted server of each voice API
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
 bun run smoke:qca-ui            # loads the built QCA workspace in headless Chromium with a deterministic gateway fixture

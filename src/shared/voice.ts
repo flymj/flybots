@@ -1,0 +1,80 @@
+// Realtime voice: what the main process and the pages both know about it. A realtime model hears and speaks; the Agent of the
+// conversation does the work (`ask_agent` in src/main/voice-protocol.ts). No key is ever part of these shapes.
+
+/** `openai`: the Realtime API and servers that speak it. `qwen`: Alibaba Cloud Model Studio (百炼), Qwen-Omni-Realtime. */
+export type VoiceProtocol = "openai" | "qwen"
+export const VOICE_PROTOCOLS: readonly VoiceProtocol[] = ["qwen", "openai"]
+
+export interface VoiceProviderView {
+  id: string
+  label: string
+  protocol: VoiceProtocol
+  url: string
+  models: string[]
+  voice: string
+  hasKey: boolean
+}
+export interface VoiceDefault { id: string; model: string }
+export interface VoiceSettingsView { providers: VoiceProviderView[]; current: VoiceDefault | null }
+
+export interface VoiceProviderInput { /** Absent: a new one. */ id?: string; label: string; protocol: VoiceProtocol; url: string; models: string[]; voice: string }
+/** `awaiting_key`: nothing is saved until the key is typed in the secure-input window; it ends with `changeId`. */
+export type VoiceSaveOutcome = { status: "saved"; settings: VoiceSettingsView } | { status: "awaiting_key"; changeId: string } | { status: "busy"; message: string }
+
+export interface VoiceStarted { callId: string; model: string; provider: string; /** What the model takes: 16-bit mono PCM at this rate. */ inputRate: number; outputRate: number }
+
+/** Main to the chat window, for the one call it has open. */
+export type VoiceEvent = { callId: string } & (
+  | { type: "live" }
+  /** The person's words. Sent empty when they begin to speak, so that what they say keeps its place, and again once it is written down. */
+  | { type: "heard"; id: string; text: string; final: boolean }
+  | { type: "spoken"; id: string; delta: string }
+  | { type: "audio"; id: string; pcm: string }
+  /** The person began to speak: stop playing. */
+  | { type: "interrupt" }
+  | { type: "ask"; askId: string; text: string }
+  | { type: "notice"; message: string }
+  | { type: "ended"; reason: string | null })
+
+export const VOICE_LIMITS = { providers: 8, models: 32, label: 80, model: 200, voice: 80, url: 2_000, recap: 8_000, answer: 12_000, /** About four seconds of 24 kHz audio in one message. */ pcm: 262_144 } as const
+export const VOICE_ID = /^[A-Za-z0-9_-]{1,128}$/u
+/** Ids a provider gives to items and calls: only ever sent back to that provider. */
+export const VOICE_ITEM_ID = /^[\w.:-]{1,200}$/u
+export const VOICE_PCM = /^[A-Za-z0-9+/]+={0,2}$/u
+
+export interface VoicePreset { protocol: VoiceProtocol; name: string; label: string; url: string; models: readonly string[]; voice: string; voices: readonly string[]; urlHint: string }
+export const VOICE_PRESETS: Readonly<Record<VoiceProtocol, VoicePreset>> = {
+  qwen: {
+    protocol: "qwen", name: "阿里云百炼", label: "阿里云百炼", url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+    models: ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"], voice: "Tina", voices: ["Tina", "Ethan", "longanlingxin"],
+    urlHint: "用 qwen3.8-omni-flash-realtime 时，要换成业务空间的专属域名：wss://<业务空间 ID>.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
+  },
+  openai: {
+    protocol: "openai", name: "OpenAI", label: "OpenAI", url: "wss://api.openai.com/v1/realtime",
+    models: ["gpt-realtime-2.1"], voice: "marin", voices: ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"],
+    urlHint: "兼容 OpenAI Realtime 接口的服务，也可以填它的地址。",
+  },
+}
+
+const loopback = (host: string): boolean => host === "localhost" || host === "127.0.0.1" || host === "[::1]"
+
+/** The address as it is stored: `wss`, no credentials, query or fragment. Plain `ws` only to this computer, because the key travels with it. */
+export function checkVoiceUrl(raw: string, protocol: VoiceProtocol): { ok: true; url: string } | { ok: false; message: string } {
+  let url: URL
+  try { url = new URL(raw.trim()) } catch { return { ok: false, message: "接口地址不对，应该像 wss://api.example.com/v1/realtime。" } }
+  const scheme = url.protocol === "https:" ? "wss:" : url.protocol === "http:" ? "ws:" : url.protocol
+  if (scheme !== "wss:" && scheme !== "ws:") return { ok: false, message: "接口地址要以 wss:// 开头。" }
+  if (scheme === "ws:" && !loopback(url.hostname)) return { ok: false, message: "只有这台电脑上的服务可以用 ws://，其他地址要用 wss://，否则密钥会明文传输。" }
+  if (url.username !== "" || url.password !== "") return { ok: false, message: "接口地址里不要带用户名或密码。" }
+  let path = url.pathname.replace(/\/+$/u, "")
+  if (path === "") path = protocol === "qwen" ? "/api-ws/v1/realtime" : "/v1/realtime"
+  else if (path === "/v1" && protocol === "openai") path = "/v1/realtime"
+  return { ok: true, url: `${scheme}//${url.host}${path}` }
+}
+
+/** A known mismatch of model and address, said before a call instead of as a refused connection. */
+export function voiceModelProblem(url: string, model: string): string | null {
+  return /^qwen3\.8-/u.test(model) && /^dashscope(?:-intl)?\.aliyuncs\.com$/u.test(new URL(url).hostname)
+    ? `${model} 只能通过业务空间的专属域名使用。请在 设置 → 模型 里把接口地址改成 wss://<业务空间 ID>.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime。`
+    : null
+}

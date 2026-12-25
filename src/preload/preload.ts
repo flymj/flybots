@@ -3,12 +3,13 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, EVENT_VOICE, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { isTheme, themeAttribute, themeFromArguments, type Theme } from "../shared/theme.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
 
 import type { AppStatus, OpenTarget, ReleaseUpdateView, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
+import type { VoiceEvent } from "../shared/voice.ts"
 import type { QcaEvent } from "../qca-ui/model.ts"
 
 // The colour theme, before the page paints: the main process names it in this window's arguments (`additionalArguments`,
@@ -200,6 +201,21 @@ const api: FlybotsApi = {
   updateProvider: (input) => call(CHANNELS.providersUpdate, input),
   rotateProviderKey: (botId, providerId, revision) => call(CHANNELS.providersRotateKey, { botId, providerId, ...(revision === undefined ? {} : { revision }) }),
   removeProvider: (botId, providerId, revision) => call(CHANNELS.providersRemove, { botId, providerId, ...(revision === undefined ? {} : { revision }) }),
+  voiceSettings: () => call(CHANNELS.voiceList),
+  saveVoiceProvider: (input) => call(CHANNELS.voiceSave, input),
+  changeVoiceKey: (id) => call(CHANNELS.voiceKey, { id }),
+  removeVoiceProvider: (id) => call(CHANNELS.voiceRemove, { id }),
+  setDefaultVoice: (current) => call(CHANNELS.voiceDefault, current),
+  startVoice: (input) => call(CHANNELS.voiceStart, input),
+  voiceAudio: (callId, pcm) => call(CHANNELS.voiceAudio, { callId, pcm }),
+  voicePlayed: (callId, itemId, ms) => call(CHANNELS.voicePlayed, { callId, itemId, ms }),
+  voiceAnswer: (callId, askId, text) => call(CHANNELS.voiceAnswer, { callId, askId, text }),
+  stopVoice: (callId) => call(CHANNELS.voiceStop, { callId }),
+  onVoice(listener) {
+    const wrapped = (_event: IpcRendererEvent, event: VoiceEvent): void => listener(event)
+    ipcRenderer.on(EVENT_VOICE, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_VOICE, wrapped) }
+  },
   listImagegenProviders: (botId) => call(CHANNELS.imagegenList, { botId }),
   addImagegenProvider: (input) => call(CHANNELS.imagegenAdd, input),
   updateImagegenProvider: (input) => call(CHANNELS.imagegenUpdate, input),

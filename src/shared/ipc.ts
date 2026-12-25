@@ -39,6 +39,7 @@ import { FRIEND_ADDRESS_MAX, FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REQUEST_ID
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { A2A_GRANT_LIMITS, isA2aCaller, type A2aGrantInputView, type A2aGrantSaveOutcome, type A2aGrantsOutcome } from "./a2a-grants.ts"
+import { VOICE_ID, VOICE_ITEM_ID, VOICE_LIMITS, VOICE_PCM, VOICE_PROTOCOLS, type VoiceDefault, type VoiceEvent, type VoiceProviderInput, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "./voice.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -274,6 +275,16 @@ export const CHANNELS = {
   imagegenRotateKey: "flybots:imagegen.rotateKey",
   imagegenRemove: "flybots:imagegen.remove",
   imagegenSetDefault: "flybots:imagegen.setDefault",
+  voiceList: "flybots:voice.list",
+  voiceSave: "flybots:voice.save",
+  voiceKey: "flybots:voice.key",
+  voiceRemove: "flybots:voice.remove",
+  voiceDefault: "flybots:voice.default",
+  voiceStart: "flybots:voice.start",
+  voiceAudio: "flybots:voice.audio",
+  voicePlayed: "flybots:voice.played",
+  voiceAnswer: "flybots:voice.answer",
+  voiceStop: "flybots:voice.stop",
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
   dingTalkDuties: "flybots:dingtalk.duties",
@@ -498,6 +509,8 @@ export const EVENT_ATTACH_PROGRESS = "flybots:attach.progress"
  */
 export const EVENT_THEME_CHANGED = "flybots:app.themeChanged"
 export const EVENT_UPDATE_CHANGED = "flybots:updates.changed"
+/** Main to the chat window that has a voice call open: what the realtime model heard, says and asks (`VoiceEvent`). */
+export const EVENT_VOICE = "flybots:voice.event"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -511,6 +524,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_ATTACH_PROGRESS]: ["main"],
   [EVENT_THEME_CHANGED]: ["main", "quick", "secure", "qca"],
   [EVENT_UPDATE_CHANGED]: ["main"],
+  [EVENT_VOICE]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -805,6 +819,17 @@ export interface Payloads {
   [CHANNELS.providersUpdate]: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; modelCapabilities?: import("./model.ts").DeclaredModelCapabilities; revision?: number }
   [CHANNELS.providersRotateKey]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.providersRemove]: { botId: string; providerId: string; revision?: number }
+  /** Realtime voice (src/main/voice.ts). The key is typed in the secure-input window; none of these calls carries one. */
+  [CHANNELS.voiceList]: undefined
+  [CHANNELS.voiceSave]: VoiceProviderInput
+  [CHANNELS.voiceKey]: { id: string }
+  [CHANNELS.voiceRemove]: { id: string }
+  [CHANNELS.voiceDefault]: VoiceDefault
+  [CHANNELS.voiceStart]: { agentName: string; recap: string }
+  [CHANNELS.voiceAudio]: { callId: string; pcm: string }
+  [CHANNELS.voicePlayed]: { callId: string; itemId: string; ms: number }
+  [CHANNELS.voiceAnswer]: { callId: string; askId: string; text: string }
+  [CHANNELS.voiceStop]: { callId: string }
   [CHANNELS.imagegenList]: { botId: string }
   [CHANNELS.imagegenAdd]: { botId: string; providerId: string; label: string; adapter: ImagegenAdapterKind; baseUrl: string; models: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean }
   [CHANNELS.imagegenUpdate]: { botId: string; providerId: string; label?: string; adapter?: ImagegenAdapterKind; baseUrl?: string; models?: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean; revision?: number }
@@ -1156,6 +1181,16 @@ export interface Responses {
   [CHANNELS.providersUpdate]: ProvidersListOutcome
   [CHANNELS.providersRotateKey]: ProviderRotateKeyOutcome
   [CHANNELS.providersRemove]: ProvidersListOutcome
+  [CHANNELS.voiceList]: VoiceSettingsView
+  [CHANNELS.voiceSave]: VoiceSaveOutcome
+  [CHANNELS.voiceKey]: VoiceSaveOutcome
+  [CHANNELS.voiceRemove]: VoiceSettingsView
+  [CHANNELS.voiceDefault]: VoiceSettingsView
+  [CHANNELS.voiceStart]: VoiceStarted
+  [CHANNELS.voiceAudio]: null
+  [CHANNELS.voicePlayed]: null
+  [CHANNELS.voiceAnswer]: null
+  [CHANNELS.voiceStop]: null
   [CHANNELS.imagegenList]: ImagegenProvidersListOutcome
   [CHANNELS.imagegenAdd]: ImagegenKeyOutcome
   [CHANNELS.imagegenUpdate]: ImagegenProvidersListOutcome
@@ -1392,6 +1427,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // A credential file is chosen in a native dialog and read by the main process; only this window can ask for it, and the page gets a name and a size back.
   [CHANNELS.secureChooseFile]: SECURE, [CHANNELS.secureClearFile]: SECURE,
+  // The microphone and the realtime model belong to a conversation of the chat window.
+  [CHANNELS.voiceList]: MAIN, [CHANNELS.voiceSave]: MAIN, [CHANNELS.voiceKey]: MAIN, [CHANNELS.voiceRemove]: MAIN, [CHANNELS.voiceDefault]: MAIN, [CHANNELS.voiceStart]: MAIN, [CHANNELS.voiceAudio]: MAIN, [CHANNELS.voicePlayed]: MAIN, [CHANNELS.voiceAnswer]: MAIN, [CHANNELS.voiceStop]: MAIN,
   // The built-in input method is not a management surface: every page that types gets its assets, the secure window does not.
   [CHANNELS.imeAsset]: ["main", "quick", "qca"],
 
@@ -2678,6 +2715,30 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
     return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim(), ...(revision === undefined ? {} : { revision }) }
   },
+  [CHANNELS.voiceList]: nothing,
+  [CHANNELS.voiceSave]: (raw) => {
+    const r = record(raw, "voice.save", ["id", "label", "protocol", "url", "models", "voice"])
+    const protocol = VOICE_PROTOCOLS.find((name) => name === r.protocol)
+    if (protocol === undefined) throw new IpcValidationError(`protocol must be one of ${VOICE_PROTOCOLS.join(", ")}`)
+    if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > VOICE_LIMITS.models) throw new IpcValidationError(`models must be a list of 1 to ${VOICE_LIMITS.models} model ids`)
+    return {
+      ...(r.id === undefined ? {} : { id: pattern(r.id, "id", VOICE_ID) }), protocol, label: text(r.label, "label", VOICE_LIMITS.label), url: text(r.url, "url", VOICE_LIMITS.url),
+      models: r.models.map((model, index) => text(model, `models[${index}]`, VOICE_LIMITS.model)), voice: text(r.voice, "voice", VOICE_LIMITS.voice),
+    }
+  },
+  [CHANNELS.voiceKey]: (raw) => ({ id: pattern(record(raw, "voice.key", ["id"]).id, "id", VOICE_ID) }),
+  [CHANNELS.voiceRemove]: (raw) => ({ id: pattern(record(raw, "voice.remove", ["id"]).id, "id", VOICE_ID) }),
+  [CHANNELS.voiceDefault]: (raw) => { const r = record(raw, "voice.default", ["id", "model"]); return { id: pattern(r.id, "id", VOICE_ID), model: text(r.model, "model", VOICE_LIMITS.model) } },
+  [CHANNELS.voiceStart]: (raw) => { const r = record(raw, "voice.start", ["agentName", "recap"]); return { agentName: text(r.agentName, "agentName", 200), recap: text(r.recap, "recap", VOICE_LIMITS.recap, { empty: true }) } },
+  [CHANNELS.voiceAudio]: (raw) => {
+    const r = record(raw, "voice.audio", ["callId", "pcm"])
+    const pcm = text(r.pcm, "pcm", VOICE_LIMITS.pcm)
+    if (!VOICE_PCM.test(pcm)) throw new IpcValidationError("pcm must be base64")
+    return { callId: pattern(r.callId, "callId", VOICE_ID), pcm }
+  },
+  [CHANNELS.voicePlayed]: (raw) => { const r = record(raw, "voice.played", ["callId", "itemId", "ms"]); return { callId: pattern(r.callId, "callId", VOICE_ID), itemId: pattern(r.itemId, "itemId", VOICE_ITEM_ID), ms: boundedInt(r.ms, "ms", 0, 3_600_000) } },
+  [CHANNELS.voiceAnswer]: (raw) => { const r = record(raw, "voice.answer", ["callId", "askId", "text"]); return { callId: pattern(r.callId, "callId", VOICE_ID), askId: pattern(r.askId, "askId", VOICE_ITEM_ID), text: text(r.text, "text", VOICE_LIMITS.answer) } },
+  [CHANNELS.voiceStop]: (raw) => ({ callId: pattern(record(raw, "voice.stop", ["callId"]).callId, "callId", VOICE_ID) }),
   [CHANNELS.imagegenList]: (raw) => ({ botId: opaque(record(raw, "imagegen.list", ["botId"]).botId, "botId") }),
   [CHANNELS.imagegenAdd]: (raw) => {
     const r = record(raw, "imagegen.add", ["botId", "providerId", "label", "adapter", "baseUrl", "models", "defaultModel", "size", "quality", "watermark", "setDefault"])
@@ -3649,6 +3710,18 @@ export interface FlybotsApi {
   updateProvider(input: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; modelCapabilities?: import("./model.ts").DeclaredModelCapabilities; revision?: number }): Promise<Result<ProvidersListOutcome>>
   rotateProviderKey(botId: string, providerId: string, revision?: number): Promise<Result<ProviderRotateKeyOutcome>>
   removeProvider(botId: string, providerId: string, revision?: number): Promise<Result<ProvidersListOutcome>>
+  voiceSettings(): Promise<Result<VoiceSettingsView>>
+  /** Saves a realtime voice provider; a new one, or one whose address moved, first asks for its key in the secure-input window. */
+  saveVoiceProvider(input: VoiceProviderInput): Promise<Result<VoiceSaveOutcome>>
+  changeVoiceKey(id: string): Promise<Result<VoiceSaveOutcome>>
+  removeVoiceProvider(id: string): Promise<Result<VoiceSettingsView>>
+  setDefaultVoice(current: VoiceDefault): Promise<Result<VoiceSettingsView>>
+  startVoice(input: { agentName: string; recap: string }): Promise<Result<VoiceStarted>>
+  voiceAudio(callId: string, pcm: string): Promise<Result<null>>
+  voicePlayed(callId: string, itemId: string, ms: number): Promise<Result<null>>
+  voiceAnswer(callId: string, askId: string, text: string): Promise<Result<null>>
+  stopVoice(callId: string): Promise<Result<null>>
+  onVoice(listener: (event: VoiceEvent) => void): () => void
   listImagegenProviders(botId: string): Promise<Result<ImagegenProvidersListOutcome>>
   addImagegenProvider(input: Payloads[typeof CHANNELS.imagegenAdd]): Promise<Result<ImagegenKeyOutcome>>
   updateImagegenProvider(input: Payloads[typeof CHANNELS.imagegenUpdate]): Promise<Result<ImagegenProvidersListOutcome>>

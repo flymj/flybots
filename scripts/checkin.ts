@@ -455,6 +455,7 @@ export function buildPlan(
   steps.push({ id: "smoke-qca-ui", label: "QCA workspace UI smoke (headless Chromium)", kind: "command", command: ["bun", "run", "smoke:qca-ui"] })
   steps.push({ id: "smoke-qca-a2a-files", label: "QCA A2A attachment UI smoke", kind: "command", command: ["bun", "run", "smoke:qca-a2a-files"] })
   steps.push({ id: "e2e-full", label: "Full Electron E2E smoke", kind: "command", command: ["bun", "run", "e2e"] })
+  steps.push({ id: "e2e-voice", label: "Electron realtime voice E2E", kind: "command", command: ["bun", "run", "e2e:voice"] })
   steps.push({
     id: "e2e-files",
     label: "Electron group files & blob CSP E2E",

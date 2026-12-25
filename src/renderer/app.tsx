@@ -10,6 +10,10 @@ import { isSettingsView, navigationPages, type Destination, type SettingsTab } f
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
+import { AddVoiceDialog } from "./components/AddVoiceDialog.tsx"
+import { VoiceBar } from "./components/VoiceBar.tsx"
+import { useVoiceCall } from "./hooks/use-voice-call.ts"
+import type { VoiceSettingsView } from "../shared/voice.ts"
 import { AddImagegenDialog } from "./components/AddImagegenDialog.tsx"
 import { dingTalkDutyRequest, type DutySearch } from "./state/dingtalk-duty-request.ts"
 import { qoderSetupRequest } from "./state/qoder-setup.ts"
@@ -124,6 +128,14 @@ export function App() {
   const [invitesRefreshKey, setInvitesRefreshKey] = useState(0)
   const [importTarget, setImportTarget] = useState<{ host: BotView; navigation: number } | null>(null)
   const [addImagegenOpen, setAddImagegenOpen] = useState(false)
+  const [addVoiceOpen, setAddVoiceOpen] = useState(false)
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null)
+  const readVoiceSettings = useCallback(() => { void window.flybots.voiceSettings().then((r) => { if (r.ok) setVoiceSettings(r.value) }) }, [])
+  useEffect(() => {
+    readVoiceSettings()
+    // A key that was just typed makes its provider usable.
+    return window.flybots.onSecureEnded((ended) => { if (ended.status === "applied") readVoiceSettings() })
+  }, [readVoiceSettings])
   const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
   const [qoderError, setQoderError] = useState<string | null>(null)
   const [a2aApprovals, setA2aApprovals] = useState<A2aApprovalItem[]>([])
@@ -903,6 +915,13 @@ export function App() {
   const newTopicBusy = activeTurn(chat) !== null
   const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
   const liveGate = chatGate(chat)
+  const voice = useVoiceCall({
+    key: agent === null || conversationId === null || botId === null || earlier || state.groups.selected !== null ? null : `${botId}|${conversationId}`,
+    agentName: agent?.name ?? "Agent",
+    chat: () => latest.current.chats[conversationId ?? ""] ?? emptyChat,
+    send: (text) => send(text),
+  }, voiceSettings)
+  const closeAddVoice = useCallback(() => { setAddVoiceOpen(false); readVoiceSettings() }, [readVoiceSettings])
   const gate = earlier ? { enabled: false, reason: dingTalk.detail !== null ? `这是钉钉里的对话，在这里只能查看。要让它回答，请在钉钉里 @ 它。` : `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: liveGate.canCancel, ...(liveGate.cancelling === true ? { cancelling: true } : {}) } : liveGate
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
   const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
@@ -1150,7 +1169,7 @@ export function App() {
         />
         <A2aApprovalBanner items={a2aApprovals} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null} onDismiss={(item) => setA2aApprovals((items) => items.filter((i) => !(i.botId === item.botId && i.taskId === item.taskId)))} />
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
-        {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
+        {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} voice={voiceSettings} onVoice={setVoiceSettings} onAddVoice={() => setAddVoiceOpen(true)} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
         {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
           (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}
@@ -1245,7 +1264,8 @@ export function App() {
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} twinDrafts={bot?.kind === "voxloom" && (agentTwinDrafts.length > 0 || agentTwinActive.length > 0) ? { drafts: agentTwinDrafts, active: agentTwinActive, busyIds: twinDrafts.busyIds, feedbackById: twinDrafts.feedbackById, onDecide: twinDrafts.decide } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {dropNotice}
-              <Composer key={composerKey} ref={composerRef} draft={drafts.get(composerKey)} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
+              {agent !== null && <VoiceBar voice={voice} agentName={agent.name} />}
+              <Composer onVoice={voice.ready ? voice.call !== null && voice.call.phase !== "ended" ? null : voice.start : undefined} key={composerKey} ref={composerRef} draft={drafts.get(composerKey)} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </div>
             {sidebarOpen && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
               <>
@@ -1352,6 +1372,7 @@ export function App() {
           })
         }} />}
       <AddModelDialogView state={addModel} />
+      {addVoiceOpen && <AddVoiceDialog onClose={() => setAddVoiceOpen(false)} onAdded={closeAddVoice} />}
       <AddImagegenDialog open={addImagegenOpen} botId={botId} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
       <StatusLine status={status} onRetry={async () => {
         const result = await window.flybots.retrySidecar(botId ?? undefined).catch(() => null)

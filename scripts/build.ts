@@ -66,6 +66,8 @@ export async function build(): Promise<void> {
   mkdirSync(join(dist, "renderer", "fonts"), { recursive: true })
   for (const file of readdirSync(join(root, "vendor/fonts"))) if (file.endsWith(".woff2")) copyFileSync(join(root, "vendor/fonts", file), join(dist, "renderer", "fonts", file))
   for (const file of ["index.html", "fonts.css", "styles.css", "ime.css", "navigation.css", "conversation.css", "contacts.css", "sharing.css", "network.css", "settings.css", "desktop-window.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
+  // The voice call's audio worklet: a script the page loads by itself, so it stays a file beside it.
+  copyFileSync(join(root, "src/renderer/voice-capture.js"), join(dist, "renderer", "voice-capture.js"))
   copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
   copyFileSync(join(root, "src/renderer/secure/index.html"), join(dist, "renderer", "secure.html"))
   copyFileSync(join(root, "src/renderer/qca.html"), join(dist, "renderer", "qca.html"))

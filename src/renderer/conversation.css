@@ -65,3 +65,24 @@
   border-radius: 5px;
   padding: 2px 5px;
 }
+
+/* A voice call, above the composer. */
+.voice-bar { width: calc(100% - 2 * clamp(14px, 2vw, 24px)); max-width: 820px; margin: 0 auto; padding: 8px 10px 8px 14px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 14px; background: color-mix(in srgb, var(--accent) 7%, var(--agent)); font-size: 13px; }
+.voice-bar.is-ended { border-color: var(--line); background: var(--panel); }
+.voice-line { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.voice-line button { flex: none; }
+.voice-line .voice-button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 9px; }
+.voice-line .voice-button[aria-pressed="true"] { color: var(--warn); border-color: var(--warn); }
+.voice-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.voice-dot[data-phase="live"] { background: var(--ok); }
+.voice-dot[data-phase="connecting"] { background: var(--busy); animation: voice-wait 1s ease-in-out infinite alternate; }
+@keyframes voice-wait { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .voice-dot[data-phase="connecting"] { animation: none; } }
+.voice-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.voice-time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.voice-model { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.voice-bar .note { margin: 4px 0; overflow-wrap: anywhere; }
+.voice-words { max-height: 108px; margin-top: 4px; overflow-y: auto; overflow-wrap: anywhere; }
+.voice-words p { margin: 3px 0; }
+.voice-words b { margin-right: 8px; color: var(--muted); font-weight: 550; }
+@media (max-width: 720px) { .voice-model { display: none; } }

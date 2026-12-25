@@ -29,6 +29,7 @@ mac:
     - dir
   category: public.app-category.productivity
   extendInfo:
+    NSMicrophoneUsageDescription: Talk with your Agents by voice. The microphone is open only during a voice call.
     NSLocalNetworkUsageDescription: Find shared Agents on this network when their address changes and let people you invite reconnect.
   icon: assets/icon.icns
   identity: null
