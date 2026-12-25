@@ -74,16 +74,6 @@ export function hostOf(url: string | undefined): string {
   try { return new URL(url).host } catch { return url }
 }
 
-export const MODELS_PER_PAGE = 10
-/** One page of the models that match; a page that no longer exists becomes the last one. */
-export function pageOf(ids: readonly string[], filter: string, wanted: number): { shown: string[]; page: number; pages: number; total: number } {
-  const query = filter.trim().toLowerCase()
-  const matching = ids.filter((id) => id.toLowerCase().includes(query))
-  const pages = Math.max(1, Math.ceil(matching.length / MODELS_PER_PAGE))
-  const page = Math.min(Math.max(0, wanted), pages - 1)
-  return { shown: matching.slice(page * MODELS_PER_PAGE, (page + 1) * MODELS_PER_PAGE), page, pages, total: matching.length }
-}
-
 const LEVELS: Record<string, string> = { none: "关", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极限" }
 const levelName = (level: string): string => LEVELS[level] ?? level
 const offered = (reasoning: ModelReasoningView): string[] => reasoning.levels.filter((level) => level !== "none" || reasoning.offAllowed !== false)

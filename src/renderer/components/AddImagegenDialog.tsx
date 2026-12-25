@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import type { ImagegenAdapterKind, ImagegenQuality } from "../../shared/model.ts"
 import { Modal } from "./BundleDialogs.tsx"
+import { Segments, SettingsDetails, SettingsSwitch } from "./SettingsKit.tsx"
 
 interface AdapterPreset {
   adapter: Exclude<ImagegenAdapterKind, "qwen-image-chat">
@@ -22,18 +23,18 @@ const PRESETS: readonly AdapterPreset[] = [
     providerId: "openai-image",
     label: "OpenAI 图像生成",
     baseUrl: "https://api.openai.com/v1",
-    urlHint: "支持官方 https://api.openai.com/v1 或 OpenAI 兼容网关地址",
+    urlHint: "也可以填兼容 OpenAI 的网关。",
     models: ["gpt-image-1", "gpt-image-1-mini", "dall-e-3"],
     defaultModel: "gpt-image-1",
     defaultSize: "1024x1024",
   },
   {
     adapter: "bailian",
-    name: "阿里云百炼 (Bailian)",
+    name: "阿里云百炼",
     providerId: "bailian-image",
     label: "阿里云百炼生图",
     baseUrl: "https://dashscope.aliyuncs.com",
-    urlHint: "默认 https://dashscope.aliyuncs.com，也支持工作空间专属域名如 https://<workspace>.cn-beijing.maas.aliyuncs.com",
+    urlHint: "也可以填工作空间专属域名，例如 https://<workspace>.cn-beijing.maas.aliyuncs.com。",
     models: ["qwen-image-3.0-pro", "qwen-image-3.0", "wan2.7-image-pro", "wan2.7-image", "wan2.6-t2i", "z-image-turbo", "wan2.5-t2i-preview"],
     defaultModel: "qwen-image-3.0-pro",
     defaultSize: "1024x1024",
@@ -41,11 +42,11 @@ const PRESETS: readonly AdapterPreset[] = [
   },
   {
     adapter: "gemini",
-    name: "Google Gemini / Imagen",
+    name: "Google Gemini",
     providerId: "gemini-image",
     label: "Google Gemini 生图",
     baseUrl: "https://generativelanguage.googleapis.com",
-    urlHint: "支持官方 https://generativelanguage.googleapis.com 或 Gemini 反向代理地址",
+    urlHint: "也可以填 Gemini 的反向代理。",
     models: ["gemini-2.5-flash-image", "gemini-3-pro-image-preview", "imagen-4.0-generate-001", "imagen-4.0-fast-generate-001"],
     defaultModel: "gemini-2.5-flash-image",
     defaultSize: "1024x1024",
@@ -54,10 +55,10 @@ const PRESETS: readonly AdapterPreset[] = [
 
 const SIZE_CHOICES = ["1024x1024", "16:9", "9:16", "4:3", "3:4", "2K", "auto"] as const
 const QUALITY_CHOICES: readonly { value: ImagegenQuality; label: string }[] = [
-  { value: "standard", label: "Standard (推荐)" },
-  { value: "high", label: "High (高画质)" },
-  { value: "fast", label: "Fast (快速)" },
-  { value: "auto", label: "Auto" },
+  { value: "standard", label: "标准" },
+  { value: "high", label: "高" },
+  { value: "fast", label: "快速" },
+  { value: "auto", label: "自动" },
 ]
 
 interface Props {
@@ -115,12 +116,12 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
       if (ended.changeId !== pendingChangeId) return
       if (ended.status === "applied") {
         setPhase("done")
-        setNotice("生图模型已配置完成，现在可以直接在对话中让 Agent 生图了。")
+        setNotice("已添加，现在可以在对话里让 Agent 画图。")
         onConfigured()
       } else {
         setPhase("form")
         setPendingChangeId(null)
-        setError(ended.message || "未完成密钥录入。")
+        setError(ended.message || "没有输入密钥，所以还没有添加。")
       }
     })
   }, [open, pendingChangeId, onConfigured])
@@ -185,125 +186,72 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
   const busy = phase === "creating" || phase === "awaiting_key"
 
   return (
-    <Modal title="配置生图模型" busy={busy} onClose={onClose}>
-      {phase === "done" ? (
-        <>
-          <p role="status">{notice}</p>
-          <div className="choices">
-            <button type="button" className="primary" onClick={onClose}>完成</button>
-          </div>
-        </>
-      ) : (
-        <div className="form">
-          <p className="muted">配置后，Agent 即可直接生图并在对话内展示。API 密钥将在下一步的安全窗口中输入，仅存于宿主。</p>
-
-          <div className="field">
-            <span>生图服务商类型</span>
-            <div className="choices">
-              {PRESETS.map((item) => (
-                <button
-                  key={item.adapter}
-                  type="button"
-                  className={adapter === item.adapter ? "primary" : "quiet"}
-                  disabled={busy}
-                  onClick={() => applyPreset(item.adapter)}
-                >
-                  {item.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
+    <Modal title="添加生图服务商" busy={busy} onClose={onClose}>
+      {phase === "done" ? <p role="status">{notice}</p> : (
+        <div className="settings-form">
+          <p className="muted">添加后，Agent 可以直接在对话里画图。密钥在下一步的安全窗口里输入，Flybots 不保存。</p>
+          <Segments label="服务商类型" value={adapter} onChange={applyPreset} options={PRESETS.map((item) => ({ value: item.adapter, label: item.name, disabled: busy }))} />
           <label className="field">
-            <span>提供方 ID</span>
-            <input type="text" value={providerId} disabled={busy} spellCheck={false} onChange={(e) => setProviderId(e.target.value)} />
-          </label>
-
-          <label className="field">
-            <span>显示名称</span>
+            <span>名称</span>
             <input type="text" value={label} disabled={busy} onChange={(e) => setLabel(e.target.value)} />
           </label>
-
           <label className="field">
-            <span>接口地址 (Base URL)</span>
+            <span>接口地址</span>
             <input type="text" value={baseUrl} disabled={busy} spellCheck={false} onChange={(e) => setBaseUrl(e.target.value)} />
             <span className="muted field-hint">{preset.urlHint}</span>
           </label>
-
           <div className="field">
-            <span>可用生图模型（已选 {models.length}）</span>
-            <div className="choices">
-              {candidateModels.map((id) => (
-                <label key={id} className="toggle">
-                  <input type="checkbox" checked={models.includes(id)} disabled={busy} onChange={(e) => toggleModel(id, e.target.checked)} />
-                  <span>{id}</span>
-                </label>
-              ))}
-            </div>
-            <div className="choices" style={{ marginTop: "6px" }}>
-              <input
-                type="text"
-                placeholder="手动添加自定义模型 ID"
-                value={customModel}
-                disabled={busy}
-                spellCheck={false}
-                onChange={(e) => setCustomModel(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addCustomModel() } }}
-              />
-              <button type="button" disabled={busy || customModel.trim() === ""} onClick={addCustomModel}>添加</button>
+            <span>模型（已选 {models.length}）</span>
+            <div className="settings-rows settings-pick">
+              {candidateModels.map((id) => <div className="model-line" key={id}><label>
+                <input type="checkbox" checked={models.includes(id)} disabled={busy} onChange={(e) => toggleModel(id, e.target.checked)} /><span>{id}</span>
+              </label></div>)}
+              <div className="model-line">
+                <input type="text" aria-label="其他模型" placeholder="其他模型的名称" value={customModel} disabled={busy} spellCheck={false} onChange={(e) => setCustomModel(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addCustomModel() } }} />
+                <button type="button" disabled={busy || customModel.trim() === ""} onClick={addCustomModel}>添加</button>
+              </div>
             </div>
           </div>
-
-          {models.length > 0 && (
-            <label className="field">
-              <span>默认模型</span>
-              <select value={models.includes(defaultModel) ? defaultModel : models[0]!} disabled={busy} onChange={(e) => setDefaultModel(e.target.value)}>
-                {models.map((id) => <option key={id} value={id}>{id}</option>)}
-              </select>
-            </label>
-          )}
-
-          <div className="choices">
-            <label className="field" style={{ flex: 1 }}>
-              <span>默认尺寸 / 比例</span>
-              <select value={size} disabled={busy} onChange={(e) => setSize(e.target.value)}>
-                {SIZE_CHOICES.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </label>
-            <label className="field" style={{ flex: 1 }}>
-              <span>默认画质</span>
-              <select value={quality} disabled={busy} onChange={(e) => setQuality(e.target.value as ImagegenQuality)}>
-                {QUALITY_CHOICES.map((q) => <option key={q.value} value={q.value}>{q.label}</option>)}
-              </select>
-            </label>
+          {models.length > 0 && <label className="field">
+            <span>默认模型</span>
+            <select value={models.includes(defaultModel) ? defaultModel : models[0]!} disabled={busy} onChange={(e) => setDefaultModel(e.target.value)}>
+              {models.map((id) => <option key={id} value={id}>{id}</option>)}
+            </select>
+          </label>}
+          <div className="settings-rows">
+            <SettingsSwitch title="默认用它画图" checked={setDefault} disabled={busy} onChange={setSetDefault} />
+            <SettingsDetails title="更多设置" detail={`${size}，画质${QUALITY_CHOICES.find((choice) => choice.value === quality)!.label}`}>
+              <label className="field"><span>尺寸或比例</span>
+                <select value={size} disabled={busy} onChange={(e) => setSize(e.target.value)}>
+                  {SIZE_CHOICES.map((s) => <option key={s} value={s}>{s === "auto" ? "自动" : s}</option>)}
+                </select>
+              </label>
+              <label className="field"><span>画质</span>
+                <select value={quality} disabled={busy} onChange={(e) => setQuality(e.target.value as ImagegenQuality)}>
+                  {QUALITY_CHOICES.map((q) => <option key={q.value} value={q.value}>{q.label}</option>)}
+                </select>
+              </label>
+              <label className="field"><span>编号</span>
+                <input type="text" value={providerId} disabled={busy} spellCheck={false} onChange={(e) => setProviderId(e.target.value)} />
+                <span className="muted field-hint">英文字母、数字和 . _ -，添加后不能改。</span>
+              </label>
+              {preset.watermarkOption && <label className="toggle">
+                <input type="checkbox" checked={watermark} disabled={busy} onChange={(e) => setWatermark(e.target.checked)} /><span>给图片加 AI 水印</span>
+              </label>}
+            </SettingsDetails>
           </div>
-
-          {preset.watermarkOption && (
-            <label className="toggle">
-              <input type="checkbox" checked={watermark} disabled={busy} onChange={(e) => setWatermark(e.target.checked)} />
-              <span>添加 AI 水印（默认关闭）</span>
-            </label>
-          )}
-
-          <label className="toggle">
-            <input type="checkbox" checked={setDefault} disabled={busy} onChange={(e) => setSetDefault(e.target.checked)} />
-            <span>设为平台默认生图提供方</span>
-          </label>
-
           {error !== null && <p className="note warn" role="alert">{error}</p>}
-          {phase === "creating" && <p role="status">正在准备安全录入…</p>}
-          {phase === "awaiting_key" && <p role="status">请在弹出的安全窗口中输入 API 密钥并确认。</p>}
-
-          <div className="choices">
-            <button type="button" className="primary" disabled={!canSubmit} onClick={() => { void submit() }}>
-              下一步：输入 API 密钥…
-            </button>
-            <button type="button" disabled={phase === "creating"} onClick={onClose}>
-              {phase === "awaiting_key" ? "关闭（变更仍在等待）" : "取消"}
-            </button>
-          </div>
+          {phase === "creating" && <p role="status">正在准备…</p>}
+          {phase === "awaiting_key" && <p role="status">请在弹出的安全窗口里输入密钥，完成后这里会继续。</p>}
         </div>
       )}
+      <div className="settings-modal-foot">
+        {phase === "done" ? <button type="button" className="primary" onClick={onClose}>完成</button> : <>
+          <button type="button" disabled={phase === "creating"} onClick={onClose}>{phase === "awaiting_key" ? "先关闭，稍后再输入" : "取消"}</button>
+          <button type="button" className="primary" disabled={!canSubmit} onClick={() => { void submit() }}>下一步：输入密钥…</button>
+        </>}
+      </div>
     </Modal>
   )
 }

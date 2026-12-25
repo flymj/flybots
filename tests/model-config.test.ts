@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { draftOf, inputsLabel, inputsPatch, isChanged, keptCapabilities, modelsWithoutProvider, pageOf, reasoningLabel, reasoningTitle, withCapability } from "../src/renderer/state/model-config.ts"
+import { draftOf, inputsLabel, inputsPatch, isChanged, keptCapabilities, modelsWithoutProvider, reasoningLabel, reasoningTitle, withCapability } from "../src/renderer/state/model-config.ts"
+import { pageOf } from "../src/renderer/state/paging.ts"
 import type { ProviderView } from "../src/shared/model.ts"
 
 describe("editing a provider in place", () => {

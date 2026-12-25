@@ -17,7 +17,8 @@ test("this computer is the main one until another is chosen", () => {
   expect(row(html, "voxloom")).toContain("主电脑</span>")
   // A computer added earlier keeps its row. Signing in starts with a code; an address and ssh are the other ways.
   expect(row(html, "s1")).toContain("移除")
-  expect(html.match(/<form [^>]*aria-label="[^"]*"/gu)!.map((form) => form.split('aria-label="')[1])).toEqual(['用登录码登录"', '登录账号"', '用 SSH 登录"'])
+  expect(html.match(/<form [^>]*aria-label="[^"]*"/gu)!.map((form) => form.split('aria-label="')[1])).toEqual(['用登录码登录"'])
+  expect(html).toContain("填服务器地址，或用 SSH 登录自己的主机")
   expect(html.indexOf("其他登录方式")).toBeGreaterThan(html.indexOf('aria-label="登录码"'))
   expect(html).not.toContain("<details class=\"computer-more\" open")
   expect(html).not.toContain("设为主电脑")
@@ -103,7 +104,7 @@ test("signed in, every computer of the account is listed, greyed when it is offl
   // Its address may have changed: signing in again is offered, without signing out first.
   const away = render(status({ homeBotId: id, account: { botId: id, origin: "http://10.0.0.5:47825", serverName: "Studio", username: "ann" }, servers: { [id]: server({ resident: true, collaboration: false, sidecar: { state: "starting", reason: "连不上 10.0.0.5:47825。", remote: "10.0.0.5:47825" } }) } }), [bot(id, "10.0.0.5:47825")])
   expect(away).toContain("服务器换了地址时")
-  expect(away).toMatch(/<details class="computer-more" open="">/u)
+  expect(away).toMatch(/aria-expanded="true"[^>]*>.*?其他登录方式/u)
   expect(html).not.toContain("让其他电脑登录这台电脑")
   // The main computer lists them too.
   expect(render(status({ computers: view({ self: { state: "main" }, computers: [listed({ id: "pc-b", name: "Office", platform: "darwin", connected: true })] }) }), [])).toContain('data-attached="pc-b"')
@@ -118,12 +119,11 @@ test("without an account there is a form for one, with the server this build nam
   const html = render(status({ defaultAccountServer: "https://bots.example.com" }), [])
   expect(html).toContain('aria-label="登录账号"')
   expect(html).toContain('value="https://bots.example.com"')
-  expect(html).toContain("<details class=\"computer-more\" open")
+  expect(html).toMatch(/aria-expanded="true"[^>]*>.*?其他登录方式/u)
   expect(html).not.toContain('type="password"')
   const act = async () => true, onProblem = () => undefined
   const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47825, suggested: "http://192.168.1.20:47825" }} />)
-  expect(closed).toContain("开放登录…")
-  expect(closed).toContain('value="http://192.168.1.20:47825"')
+  expect(closed).toContain("还没有开放")
   const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47825, username: "owner", restartNeeded: true, notListening: true }} />)
   for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动", "显示登录码"]) expect(open).toContain(text)
   expect(open).not.toContain("网络地址变了")

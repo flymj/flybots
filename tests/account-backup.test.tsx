@@ -230,6 +230,6 @@ test("the page says how fresh the copies are, what is not in them, and lets them
   expect(section(view(true, { at: 1_000 }))).toContain("已备份 2 个 Agent")
   expect(section(view(true))).toContain("不会备份的")
   expect(section(view(true, { problem: "没有模型" }))).toContain("没有模型")
-  expect(section(view(true, { on: false }))).toContain("打开备份")
+  expect(section(view(true, { on: false }))).not.toContain("立即备份")
   expect(section({ ...view(true), accountBackup: undefined } as never)).toBe("")
 })

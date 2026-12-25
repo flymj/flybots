@@ -114,7 +114,7 @@ try {
     // The stored provider key is collected in the secure-input window, never here. The form may show one optional,
     // unsaved key used only to list models (discoverProviderModels); no other password field belongs in the page.
     const dialogPasswords = first.page.locator("[role=dialog][aria-modal=true] input[type=password]")
-    const discoveryKeyOnly = first.page.locator('[role=dialog][aria-modal=true] input[type=password][placeholder="Used only to fetch /models below; not saved here"]')
+    const discoveryKeyOnly = first.page.locator('[role=dialog][aria-modal=true] input[type=password][placeholder="API 密钥，接口不需要时留空"]')
     check((await dialogPasswords.count()) === (await discoveryKeyOnly.count()), "the welcome's button opens the Add a model provider form, which never asks for the stored key in the page")
     await first.page.locator("[role=dialog][aria-modal=true] input").first().focus()
     await first.page.keyboard.press("Escape")
