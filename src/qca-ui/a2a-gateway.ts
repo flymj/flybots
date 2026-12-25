@@ -6,7 +6,7 @@
 // the protocol implementation is never forked per platform.
 import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "./a2a-history.ts"
-import type { A2aBot, A2aImportResult } from "./a2a-model.ts"
+import type { A2aBot, A2aImportResult, AccountView } from "./a2a-model.ts"
 
 export interface A2aGateway {
   a2aPickFiles?(input: { botId: string }): Promise<Array<{ handle: string; name: string; sizeBytes: number; mediaType: string }>>
@@ -26,4 +26,16 @@ export interface A2aGateway {
   a2aRemove(input: { botId: string }): Promise<void>
   /** The vendored A2A backend for one bot, over the adapter's authenticated transport. */
   a2aBackend(input: { botId: string }): Promise<AgentBackend>
+}
+
+/**
+ * The Flybots account, where the platform offers it. Signing in happens in the platform's own sheet. The account's agents are chatted with
+ * through `a2aBackend`, which answers with the Agent API client for them.
+ */
+export interface AccountGateway {
+  /** Rejects only when the platform itself fails; a server that cannot be reached is a `problem` of the view. */
+  account(): Promise<AccountView>
+  /** Resolves when the sheet is done, signed in or not. */
+  accountSignIn(): Promise<void>
+  accountSignOut(): Promise<void>
 }

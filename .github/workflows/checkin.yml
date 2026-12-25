@@ -89,5 +89,11 @@ jobs:
       - name: Run Swift native boundary tests & mobile web build
         if: steps.filter.outputs.changed == 'true'
         run: |
-          bun test tests/a2a-native.test.ts tests/a2a-history.test.ts tests/mobile-files.test.ts tests/mobile-gateway.test.ts tests/qca-agent-settings.test.ts
+          bun test tests/a2a-native.test.ts tests/account-native.test.ts tests/mobile-account.test.ts tests/a2a-history.test.ts tests/mobile-files.test.ts tests/mobile-gateway.test.ts tests/qca-agent-settings.test.ts
           bun scripts/mobile-build.ts --no-sync
+
+      - name: Compile the iOS app (simulator, unsigned)
+        if: steps.filter.outputs.changed == 'true'
+        run: |
+          bun scripts/mobile-build.ts --sync-only
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/ios" CODE_SIGNING_ALLOWED=NO build

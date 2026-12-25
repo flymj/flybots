@@ -148,7 +148,8 @@ final class A2aTaskDelegate: NSObject, URLSessionDataDelegate {
     /// response body; it is cut off only past this cumulative cap.
     static let maxStreamBytes = 64 * 1024 * 1024
 
-    private let pin: String
+    /// Nil for the account server, which the system's own certificate checks authenticate.
+    private let pin: String?
     private let maxBytes: Int
     private let onChunk: ((Data) -> Void)?
     private var buffer = Data()
@@ -167,7 +168,7 @@ final class A2aTaskDelegate: NSObject, URLSessionDataDelegate {
         set { completeLock.lock(); defer { completeLock.unlock() }; _onComplete = newValue }
     }
 
-    init(pin: String, maxBytes: Int = A2aTaskDelegate.maxResponseBytes, onChunk: ((Data) -> Void)? = nil) {
+    init(pin: String?, maxBytes: Int = A2aTaskDelegate.maxResponseBytes, onChunk: ((Data) -> Void)? = nil) {
         self.pin = pin
         self.maxBytes = maxBytes
         self.onChunk = onChunk
@@ -188,6 +189,10 @@ final class A2aTaskDelegate: NSObject, URLSessionDataDelegate {
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let pin else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
@@ -275,6 +280,8 @@ final class A2aTransport {
     }
 
     private let store: A2aStore
+    /// The signed-in account shares these calls under one reserved bot id.
+    private let account: AccountSession?
     private let keys = KeychainStore.shared
     var streams: [String: LiveStream] = [:]
     private let lock = NSLock()
@@ -288,7 +295,10 @@ final class A2aTransport {
     /// Emits one a2aFrame payload; the plugin forwards it to the WebView.
     var onFrame: (([String: Any]) -> Void)?
 
-    init(store: A2aStore) { self.store = store }
+    init(store: A2aStore, account: AccountSession? = nil) {
+        self.store = store
+        self.account = account
+    }
 
     private func invalid(_ message: String) -> QcaFailure {
         QcaFailure(code: "invalid_request", message: message, status: 0)
@@ -391,20 +401,16 @@ final class A2aTransport {
         return value
     }
 
-    /// One bounded request. The result is status, headers and base64 body only.
-    @MainActor
-    func request(botId: String, path: String, method: String,
-                 body: String?, contentType: String?) async throws -> [String: Any] {
-        let change = store.replacement?.id == botId ? store.replacement : nil
-        let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType, change: change)
+    /// Runs one bounded request in a session of its own, which keeps nothing.
+    static func perform(_ request: URLRequest, pin: String?, maxBytes: Int = A2aTaskDelegate.maxResponseBytes) async throws -> (HTTPURLResponse, Data) {
         let config = URLSessionConfiguration.ephemeral
         config.urlCredentialStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 120
-        let delegate = A2aTaskDelegate(pin: prepared.pin)
+        let delegate = A2aTaskDelegate(pin: pin, maxBytes: maxBytes)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        let task = session.dataTask(with: prepared.request)
+        let task = session.dataTask(with: request)
         defer { session.finishTasksAndInvalidate() }
         let http: HTTPURLResponse = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HTTPURLResponse, Error>) in
@@ -414,26 +420,54 @@ final class A2aTransport {
         } onCancel: {
             task.cancel()
         }
+        return (http, delegate.bufferedData)
+    }
+
+    /// One request to the account's Agent API; its address and sign-in stay here.
+    @MainActor
+    private func accountRequest(_ account: AccountSession, path: String, method: String,
+                                body: String?, contentType: String?) async throws -> [String: Any] {
+        let request = try await account.request(method: method, path: path, body: body, contentType: contentType, lastEventId: nil)
+        do {
+            let (http, data) = try await Self.perform(request, pin: nil)
+            account.observe(request, status: http.statusCode)
+            return ["status": http.statusCode, "headers": ["content-type": http.mimeType ?? "application/json"], "bodyBase64": data.base64EncodedString()]
+        } catch {
+            account.observe(request, status: nil)
+            throw error
+        }
+    }
+
+    /// One bounded request. The result is status, headers and base64 body only.
+    @MainActor
+    func request(botId: String, path: String, method: String,
+                 body: String?, contentType: String?) async throws -> [String: Any] {
+        if let account, botId == AccountSession.botId {
+            return try await accountRequest(account, path: path, method: method, body: body, contentType: contentType)
+        }
+        let change = store.replacement?.id == botId ? store.replacement : nil
+        let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType, change: change)
+        let (http, data) = try await Self.perform(prepared.request, pin: prepared.pin)
         if let change, method == "POST", store.replacement === change {
-            change.observeCheck(status: http.statusCode, data: delegate.bufferedData)
+            change.observeCheck(status: http.statusCode, data: data)
         }
         if path.hasPrefix("/a2a/artifacts/") {
             guard !(300..<400).contains(http.statusCode) else { throw invalid("Attachment redirects are refused. Reopen the task.") }
             return ["status": http.statusCode, "headers": ["content-type": http.mimeType ?? "application/octet-stream"],
-                    "bodyBase64": delegate.bufferedData.base64EncodedString()]
+                    "bodyBase64": data.base64EncodedString()]
         }
         var headers: [String: String] = [:]
         for (name, value) in http.allHeaderFields {
             if let name = name as? String, let value = value as? String { headers[name] = value }
         }
         let mapper = A2aArtifactMapper(bot: botId, stored: store.record(botId)?.agentUrl, routed: prepared.request.url)
-        return ["status": http.statusCode, "headers": headers, "bodyBase64": mapper.json(delegate.bufferedData).base64EncodedString()]
+        return ["status": http.statusCode, "headers": headers, "bodyBase64": mapper.json(data).base64EncodedString()]
     }
 
     /// Opens one SSE stream; bytes leave as a2aFrame chunks, then end or fail.
     @MainActor
     func stream(botId: String, path: String, method: String,
-                body: String?, contentType: String?, streamId: String) async throws {
+                body: String?, contentType: String?, streamId: String, lastEventId: String? = nil) async throws {
         guard !path.hasPrefix("/a2a/artifacts/") else { throw invalid("Attachments cannot be streamed as events.") }
         guard QcaIds.matches(streamId, "^[A-Za-z0-9_-]{1,128}\\z") else { throw invalid("Invalid A2A stream id.") }
         // Refuse a duplicate id before anything is built: a URLSession retains
@@ -444,13 +478,22 @@ final class A2aTransport {
         let reservation = UUID()
         opening[streamId] = (botId, reservation)
         defer { if opening[streamId]?.reservation == reservation { opening.removeValue(forKey: streamId) } }
-        let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType)
+        let signedIn = botId == AccountSession.botId ? account : nil
+        var request: URLRequest
+        var pin: String?
+        if let signedIn {
+            request = try await signedIn.request(method: method, path: path, body: body, contentType: contentType, lastEventId: lastEventId)
+        } else {
+            let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType)
+            (request, pin) = (prepared.request, prepared.pin)
+        }
         guard opening[streamId]?.reservation == reservation else { throw CancellationError() }
-        var request = prepared.request
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let mapper = A2aArtifactMapper(bot: botId, stored: store.record(botId)?.agentUrl, routed: request.url)
-        let delegate = A2aTaskDelegate(pin: prepared.pin, maxBytes: A2aTaskDelegate.maxStreamBytes) { [weak self] chunk in
-            let mapped = mapper.lines(chunk)
+        let sent = request
+        // Only a peer's own attachment links need mapping; the account's API names artifacts by id.
+        let mapper = signedIn == nil ? A2aArtifactMapper(bot: botId, stored: store.record(botId)?.agentUrl, routed: request.url) : nil
+        let delegate = A2aTaskDelegate(pin: pin, maxBytes: A2aTaskDelegate.maxStreamBytes) { [weak self] chunk in
+            let mapped = mapper?.lines(chunk) ?? chunk
             if !mapped.isEmpty { self?.onFrame?(["streamId": streamId, "kind": "chunk", "chunkBase64": mapped.base64EncodedString()]) }
         }
         let config = URLSessionConfiguration.ephemeral
@@ -460,7 +503,7 @@ final class A2aTransport {
         config.timeoutIntervalForResource = 24 * 3600
         // Main actor owns the reservation; delegate completions use the lock.
         let session = makeSession(config, delegate)
-        let task = session.dataTask(with: request)
+        let task = session.dataTask(with: sent)
         delegate.onComplete = { [weak self] result in
             guard let self else {
                 // URLSession retains its delegate until invalidated; release
@@ -471,14 +514,19 @@ final class A2aTransport {
             // An explicit cancel already removed the entry: stay silent then.
             guard self.takeStream(streamId, matching: session) != nil else { return }
             session.finishTasksAndInvalidate()
+            if let signedIn {
+                let status = (try? result.get())?.statusCode
+                Task { @MainActor in signedIn.observe(sent, status: status) }
+            }
             switch result {
             case .success(let http):
                 if (200..<300).contains(http.statusCode) {
-                    let tail = mapper.lines(Data(), finish: true)
+                    let tail = mapper?.lines(Data(), finish: true) ?? Data()
                     if !tail.isEmpty { self.onFrame?(["streamId": streamId, "kind": "chunk", "chunkBase64": tail.base64EncodedString()]) }
                     self.onFrame?(["streamId": streamId, "kind": "end"])
                 } else {
                     self.onFrame?(["streamId": streamId, "kind": "fail",
+                                   "code": "http_\(http.statusCode)",
                                    "message": "The Agent returned HTTP \(http.statusCode). Check the agent and its key, then retry."])
                 }
             case .failure(let failure):

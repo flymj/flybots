@@ -46,7 +46,7 @@ export function SessionList({ api, botId, onNewConversation }: {
             <span className="session-row-top">
               <span className={outcomeDotClass(row.outcome)} role="img" aria-label={outcomeLabel(row.outcome)} />
               <span className="session-row-title">{row.title || "Conversation"}</span>
-              <time dateTime={isoTime(row.updatedAt)}>{relativeTime(row.updatedAt)}</time>
+              {row.updatedAt > 0 && <time dateTime={isoTime(row.updatedAt)}>{relativeTime(row.updatedAt)}</time>}
             </span>
             {(draft || row.preview) && <span className="session-row-preview">
               {draft && <strong className="draft-indicator">Draft · </strong>}{row.preview}

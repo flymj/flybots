@@ -9,7 +9,7 @@
 // the core module after this file was first loaded).
 import type { AgentModelOption } from "../shared/agent-settings.ts"
 import type { QcaAttachment } from "../qca-ui/gateway.ts"
-import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import type { A2aBot, A2aImportResult, AccountState } from "../qca-ui/a2a-model.ts"
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { verifyA2aImport } from "./a2a-transport.ts"
 import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
@@ -47,6 +47,11 @@ export interface MobileQcaPlugin {
   registerNotifications(): Promise<QcaNotificationState>
   unregisterNotifications(): Promise<QcaNotificationState>
   addListener(eventName: "qcaEvent", listenerFunc: (frame: { sessionId: string; event: QcaEvent }) => void): Promise<PluginListenerHandle>
+  // The Flybots account: its address, password and sign-in stay native. Its
+  // Agent API is called through a2aRequest / a2aStream under the bot id "account".
+  accountState(): Promise<AccountState>
+  accountSignIn(): Promise<AccountState>
+  accountSignOut(): Promise<AccountState>
   // A2A (Task 1): the key and certificate pin are attached natively; these
   // calls carry typed references and request bodies only. SSE frames arrive
   // on the `a2aFrame` channel, routed by streamId.
@@ -83,6 +88,9 @@ const ALLOWED_KEYS = {
   cancel: ["sessionId", "submission"],
   attach: ["sessionId", "after"],
   detach: ["sessionId"],
+  accountState: [],
+  accountSignIn: [],
+  accountSignOut: [],
   a2aBots: [],
   a2aScan: [],
   a2aPaste: [],
@@ -93,7 +101,7 @@ const ALLOWED_KEYS = {
   a2aArtifact: ["botId", "runId", "revisionId", "contentBase64"],
   a2aShowFile: ["botId", "name", "action", "contentBase64"],
   a2aRequest: ["botId", "path", "method", "body", "contentType"],
-  a2aStream: ["botId", "path", "method", "body", "contentType", "streamId"],
+  a2aStream: ["botId", "path", "method", "body", "contentType", "streamId", "lastEventId"],
   a2aCancelStream: ["streamId"],
   a2aHistoryRead: [],
   a2aHistoryWrite: ["botId", "snapshot"],
@@ -136,6 +144,9 @@ export const FlybotsQca: MobileQcaPlugin = {
   cancel: guarded("cancel") as MobileQcaPlugin["cancel"],
   attach: guarded("attach") as MobileQcaPlugin["attach"],
   detach: guarded("detach") as MobileQcaPlugin["detach"],
+  accountState: guarded("accountState") as unknown as MobileQcaPlugin["accountState"],
+  accountSignIn: guarded("accountSignIn") as unknown as MobileQcaPlugin["accountSignIn"],
+  accountSignOut: guarded("accountSignOut") as unknown as MobileQcaPlugin["accountSignOut"],
   a2aBots: guarded("a2aBots") as MobileQcaPlugin["a2aBots"],
   a2aScan: async () => verifyA2aImport(FlybotsQca, await native().a2aScan()),
   a2aPaste: async () => verifyA2aImport(FlybotsQca, await native().a2aPaste()),

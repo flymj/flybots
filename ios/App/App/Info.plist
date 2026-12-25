@@ -46,7 +46,7 @@
 		</dict>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Flybots uses your local network to reach shared Agents and find them again when their IP address changes.</string>
+	<string>Flybots uses your local network to reach your Flybots server and shared Agents, and to find them again when their IP address changes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Flybots uses the microphone when you dictate a chat draft.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

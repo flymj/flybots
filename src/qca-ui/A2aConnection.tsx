@@ -50,11 +50,14 @@ export function PeerActions({ api, bot }: { api: WorkspaceApi; bot: A2aBot }) {
   const entry = selectedSessionId ? conversations[selectedSessionId] : undefined
   const loading = api.state.a2a?.load === "loading" || entry?.load === "loading"
   const acting = !!(entry?.sending || entry?.cancelling)
+  if (bot.kind === "account" && bot.state === "invalid") return <div className="peer-actions">
+    <button type="button" className="qbtn" onClick={api.accountSignIn} disabled={api.state.a2a?.account?.busy}>Sign in again</button>
+  </div>
   return <div className="peer-actions">
     {api.a2aRetry && <button type="button" className="qbtn" onClick={api.a2aRetry} disabled={loading || acting}>
       <Icon name="refresh" size={14} />{loading ? "Refreshing…" : bot.state === "ready" ? "Refresh" : "Retry"}
     </button>}
-    {api.a2aImport && <button type="button" className="qbtn" disabled={acting}
+    {bot.kind === "a2a" && api.a2aImport && <button type="button" className="qbtn" disabled={acting}
       onClick={() => api.dispatch({ type: "a2aImport", open: true, botId: bot.id })}>
       {bot.state === "ready" ? "Update connection" : "Re-import"}
     </button>}
@@ -69,14 +72,16 @@ export function A2aInspector({ api, bot, layout, onClose, onNewConversation }: {
   onNewConversation: () => void
 }) {
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const refreshError = api.state.a2a?.error
+  const shared = bot.kind === "account"
+  const view = api.state.a2a?.account?.view
+  const refreshError = shared ? undefined : api.state.a2a?.error
   return (
     <aside className="inspector" aria-label={`About ${bot.name}`}>
       <div className="inspector-head">
         <BotTile bot={a2aBotView(bot)} size="large" />
         <div className="inspector-title">
           <h2 className="inspector-name">{bot.name}</h2>
-          <span className="inspector-region">A2A · Shared agent</span>
+          <span className="inspector-region">{shared ? "Flybots account" : "A2A · Shared agent"}</span>
         </div>
         {layout !== "desktop" && (
           <button type="button" className="icon-btn plain" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
@@ -89,20 +94,22 @@ export function A2aInspector({ api, bot, layout, onClose, onNewConversation }: {
           {peerStatus(bot)}
         </div>
         {refreshError ? <p role="alert">{refreshError}</p> : <p>{bot.state === "ready"
-          ? "Flybots looks for a changed address on the same local network. If refreshing fails, import a fresh Share card."
+          ? shared ? "Your computers and this device share this agent and its chats. Change its settings in Flybots on a computer."
+          : "Flybots looks for a changed address on the same local network. If refreshing fails, import a fresh Share card."
           : bot.problem || "Ask the owner for a fresh Share card, then re-import it here."}</p>}
         <PeerActions api={api} bot={bot} />
         <details>
           <summary tabIndex={0}>Connection details</summary>
           <dl>
             {bot.host && <><dt>Saved peer</dt><dd>{bot.host}</dd></>}
+            {shared && view && view.state !== "signed_out" && <><dt>Server</dt><dd>{view.server}</dd><dt>Signed in as</dt><dd>{view.username}</dd></>}
             {bot.state === "ready" && bot.streaming && <><dt>Replies</dt><dd>Streaming supported</dd></>}
-            <dt>Chat history</dt><dd>On this device only</dd>
+            <dt>Chat history</dt><dd>{shared ? "On the account server" : "On this device only"}</dd>
           </dl>
         </details>
       </div>
       <SessionList api={api} botId={bot.id} onNewConversation={onNewConversation} />
-      {api.a2aRemove && <div className="inspector-note remove-peer">
+      {!shared && api.a2aRemove && <div className="inspector-note remove-peer">
         {confirmRemove ? <>
           <p role="alert">Remove {bot.name}, its saved key and all its chats from this device?</p>
           <div className="qdialog-actions">

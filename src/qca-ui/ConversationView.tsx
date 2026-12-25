@@ -11,7 +11,8 @@ import { Icon } from "../shared/Icon.tsx"
 import { formatBytes, shownFiles } from "../shared/attachments.ts"
 import { useTimeline } from "../shared/use-timeline.ts"
 import { PeerActions } from "./A2aConnection.tsx"
-import type { A2aBot } from "./a2a-model.ts"
+import { ACCOUNT_TURNS, type AccountAsk } from "./account-runs.ts"
+import { peerKind, type A2aBot } from "./a2a-model.ts"
 import type { RunArtifact } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { ConversationEntry } from "./useQcaWorkspace.ts"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
@@ -46,7 +47,7 @@ function AnswerMarkdown({ text }: { text: string }) {
 
 const INPUT_PREVIEW_MAX = 2000
 
-function ToolText({ text, label }: { text: string; label: "input" | "result" }) {
+function ToolText({ text, label }: { text: string; label: "input" | "result" | "details" }) {
   const [expanded, setExpanded] = useState(false)
   if (text.length <= INPUT_PREVIEW_MAX) return <pre>{text}</pre>
   return <>
@@ -147,7 +148,26 @@ export function submitsMessage(event: Pick<KeyboardEvent, "key" | "keyCode" | "i
 }
 
 /** The A2A INPUT_REQUIRED card: the peer's question, answered in plain text. No Allow/Deny — A2A has no approvals. */
-function A2aQuestionCard({ question, answer, busy, disabled, onEdit, onAnswer }: {
+/** One decision that an account's agent waits for. The desktop shows the same one: whoever answers first decides. */
+function AccountAskCard({ ask, busy, disabled, onDecide }: { ask: AccountAsk; busy: boolean; disabled: boolean; onDecide: (decision: "approve" | "reject") => void }) {
+  return (
+    <div className="approval" role="group" aria-label={ask.title}>
+      <div className="approval-head">
+        <span className="qdot waiting" aria-hidden="true" />
+        <span className="approval-title">{ask.title}</span>
+      </div>
+      {ask.lines.length > 0 && <ToolText label="details" text={ask.lines.join("\n")} />}
+      <p className="approval-note">{ask.elsewhere ?? "Nothing happens until you decide."}</p>
+      <div className="approval-actions">
+        {ask.elsewhere === undefined && <button type="button" className="qbtn accent" disabled={disabled} onClick={() => onDecide("approve")}>{busy ? "Sending…" : "Approve"}</button>}
+        <button type="button" className="qbtn" disabled={disabled} onClick={() => onDecide("reject")}>{busy ? "Sending…" : "Reject"}</button>
+      </div>
+    </div>
+  )
+}
+
+function A2aQuestionCard({ kind, question, answer, busy, disabled, onEdit, onAnswer }: {
+  kind: string
   question: string
   answer: string
   busy: boolean
@@ -164,7 +184,7 @@ function A2aQuestionCard({ question, answer, busy, disabled, onEdit, onAnswer }:
       <div className="approval-head">
         <span className="qdot waiting" aria-hidden="true" />
         <span className="approval-title">The agent asks</span>
-        <span className="approval-kind">A2A</span>
+        <span className="approval-kind">{kind}</span>
       </div>
       <pre>{question}</pre>
       <p className="approval-note">Answer to let the agent continue.</p>
@@ -442,7 +462,8 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
 
   const composerApi: WorkspaceApi = { ...api }
   if (a2a) { delete composerApi.pickAttachment; delete composerApi.updateSessionModel }
-  else delete composerApi.a2aPickFiles
+  // The account server takes no files from this device yet.
+  if (a2a?.kind !== "a2a") delete composerApi.a2aPickFiles
 
   const sessionTitle = (entry?.session?.title || sessions?.rows.find(row => row.id === sessionId)?.title)?.trim()
   const issue = entry?.stale ? "Saved messages" : streamFailure ? "Live updates paused" : undefined
@@ -460,7 +481,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
       <div className="chat-head-title">
         <div className="chat-head-identity">
           <span className="chat-head-name">{bot.name}</span>
-          {a2a && <span className="bot-kind approval-kind">A2A</span>}
+          {a2a && <span className="bot-kind approval-kind">{peerKind(a2a)}</span>}
         </div>
         <span className="chat-head-status">
           <span className={issue ? "qdot warn" : untouched ? "qdot" : outcomeDotClass(outcome)} aria-hidden="true" />
@@ -486,7 +507,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
     <div className="chat-banners">
       <div className="qnotice bad peer-alert" role="alert">
         <div className="qnotice-body">
-          <p className="qnotice-title">{a2a.state === "invalid" ? "This connection needs re-import" : "This A2A peer is unreachable"}</p>
+          <p className="qnotice-title">{a2a.kind === "account" ? a2a.state === "invalid" ? "Your sign-in has ended" : "The account server is unreachable" : a2a.state === "invalid" ? "This connection needs re-import" : "This A2A peer is unreachable"}</p>
           <p>{a2a.problem ?? "The peer did not answer. Retry, or import the connection again."}</p>
         </div>
         <PeerActions api={api} bot={a2a} />
@@ -530,11 +551,13 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   }
 
   const pending = conversation?.pendingTool
-  const { runId, question, answerDraft } = entry.a2a ?? {}
+  const { runId, question, answerDraft, asks = [] } = entry.a2a ?? {}
+  const readOnly = entry.session?.readOnly === true
   const responseDisabled = !canRespond(entry)
-  const composerDisabled = !conversation || conversation.outcome === "unavailable"
+  const composerDisabled = readOnly || !conversation || conversation.outcome === "unavailable"
   const multiline = layout === "phone" || dictation !== undefined
-  const hint = entry.sending !== undefined ? "Sending…"
+  const hint = readOnly ? "An earlier conversation. It can only be read."
+    : entry.sending !== undefined ? "Sending…"
     : entry.stale ? "Saved messages are shown. Refresh to continue."
     : entry.load === "loading" && (question !== undefined || pending) ? "Checking the latest state before you respond…"
     : busyTurn ? `${bot.name} is working — you can keep writing.`
@@ -600,6 +623,8 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
               <p>What would you like to ask {bot.name}?</p>
             </div>
           )}
+          {a2a?.kind === "account" && turns.length >= ACCOUNT_TURNS &&
+            <p className="live-line">Earlier messages are in Flybots on a computer.</p>}
           <ReaderAway.Provider value={scroll.away}>
             {turns.map((turn, index) => {
               const latest = index === turns.length - 1
@@ -614,11 +639,13 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
             })}
           </ReaderAway.Provider>
           {a2a && runId !== undefined && question !== undefined && (
-            <A2aQuestionCard key={JSON.stringify([sessionId, runId, question])}
+            <A2aQuestionCard kind={peerKind(a2a)} key={JSON.stringify([sessionId, runId, question])}
               question={question} answer={answerDraft ?? ""} busy={entry.sending !== undefined} disabled={responseDisabled || !api.a2aReply}
               onEdit={text => dispatch({ type: "a2aAnswerDraft", sessionId, runId, question, text })}
               onAnswer={() => api.a2aReply?.(sessionId)} />
           )}
+          {asks.map(ask => <AccountAskCard key={ask.id} ask={ask} busy={entry.confirming === ask.id} disabled={responseDisabled || !api.accountDecide}
+            onDecide={decision => api.accountDecide?.(sessionId, ask, decision)} />)}
           {conversation && conversation.outcome === "failed" && (
             <div className="qnotice bad" role="alert">
               <div className="qnotice-body"><p className="qnotice-title">This turn failed</p><p>{conversation.error ?? (a2a ? "The agent ended the turn with an error." : "Qoder ended the turn with an error.")}</p></div>

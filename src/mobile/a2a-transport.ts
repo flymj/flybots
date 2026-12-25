@@ -26,7 +26,7 @@ export type A2aFrame = {
 
 /** The only fields a one-shot A2A request may ever carry across the bridge. */
 export type A2aRequestInput = { botId: string; path: string; method: string; body?: string; contentType?: string }
-export type A2aStreamInput = A2aRequestInput & { streamId: string }
+export type A2aStreamInput = A2aRequestInput & { streamId: string; lastEventId?: string }
 export type A2aRequestResult = { status: number; headers: Record<string, string>; bodyBase64: string }
 
 /** The slice of the native plugin the shim consumes. FlybotsQca satisfies it. */
@@ -38,6 +38,9 @@ export interface A2aTransportPlugin {
   a2aCancelStream(options: { streamId: string }): Promise<void>
   addListener(eventName: "a2aFrame", listenerFunc: (frame: A2aFrame) => void): Promise<{ remove(): Promise<void> }>
 }
+
+/** Where the shim sends: an imported peer, or the signed-in account (src/mobile/account.ts), whose Agent API takes queries. */
+export type TransportPeer = Pick<A2aBot, "id" | "kind" | "name" | "agentUrl">
 
 /** The fetch shape the vendored backend accepts (a subset of `typeof fetch`). */
 export type A2aFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
@@ -65,25 +68,26 @@ const decodeBase64 = (value: string): Uint8Array => {
  * "/" only — never "?x". Anything else is refused before any native call, so
  * a redirect-shaped or foreign URL can never reach the transport.
  */
-function pathOf(bot: A2aBot, rawUrl: string): string {
+function pathOf(bot: TransportPeer, rawUrl: string): string {
   const base = new URL(bot.agentUrl.replace(/\/+$/u, ""))
   let url: URL
   try { url = new URL(rawUrl) } catch {
     throw new Error("The A2A request URL is not a valid URL; the request was refused.")
   }
-  if (url.username || url.password || url.href.includes("?") || url.href.includes("#")) {
+  const account = bot.kind === "account"
+  if (url.username || url.password || (!account && url.href.includes("?")) || url.href.includes("#")) {
     throw new Error("The A2A request URL carries a query or fragment; the native transport accepts a bare path only. The request was refused.")
   }
   const prefix = base.pathname.replace(/\/+$/u, "")
   // Artifacts are siblings of /a2a/agents, addressed on the synthetic origin.
-  if (url.origin === base.origin && /^\/a2a\/artifacts\/[\w-]+$/u.test(url.pathname) && url.pathname.length <= 2048) {
+  if (!account && url.origin === base.origin && /^\/a2a\/artifacts\/[\w-]+$/u.test(url.pathname) && url.pathname.length <= 2048) {
     return url.pathname
   }
   const inside = url.origin === base.origin && (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))
   if (!inside) {
     throw new Error(`Refusing an A2A request outside bot "${bot.name}" (${bot.agentUrl}). Re-import the connection if the peer's address changed.`)
   }
-  const path = url.pathname.slice(prefix.length)
+  const path = url.pathname.slice(prefix.length) + (account ? url.search : "")
   // Mirror the native isValidPath guard: never a protocol-relative "//host",
   // never longer than 2048 characters.
   if (path.startsWith("//") || path.length > 2048) {
@@ -98,9 +102,9 @@ function headersOf(input: string | URL | Request, init?: RequestInit): Headers {
   return new Headers((own(init ?? {}, "headers") as ConstructorParameters<typeof Headers>[0] | undefined) ?? inherited)
 }
 
-type Prepared = { path: string; method: string; body?: string; contentType?: string; signal?: AbortSignal }
+type Prepared = { path: string; method: string; body?: string; contentType?: string; lastEventId?: string; signal?: AbortSignal }
 
-async function prepare(bot: A2aBot, input: string | URL | Request, init?: RequestInit): Promise<Prepared> {
+async function prepare(bot: TransportPeer, input: string | URL | Request, init?: RequestInit): Promise<Prepared> {
   const request = input instanceof Request ? input : null
   const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
   const path = pathOf(bot, rawUrl)
@@ -120,16 +124,18 @@ async function prepare(bot: A2aBot, input: string | URL | Request, init?: Reques
   // the vendored client sends the card's declared version (e.g. "0.3"), but the
   // vendored wire implements A2A 1.0 only, and the native transport attaches
   // the implemented `A2A-Version: 1.0` itself (A2aTransport.swift#prepared).
+  const lastEventId = bot.kind === "account" ? headers.get("last-event-id") ?? undefined : undefined
   const signal = own(options, "signal") ?? undefined
   return {
     path, method,
     ...(body === undefined ? {} : { body }),
     ...(contentType === undefined ? {} : { contentType }),
+    ...(lastEventId === undefined ? {} : { lastEventId }),
     ...(signal === undefined ? {} : { signal }),
   }
 }
 
-const payloadOf = (bot: A2aBot, prepared: Prepared): A2aRequestInput => ({
+const payloadOf = (bot: TransportPeer, prepared: Prepared): A2aRequestInput => ({
   botId: bot.id, path: prepared.path, method: prepared.method,
   ...(prepared.body === undefined ? {} : { body: prepared.body }),
   ...(prepared.contentType === undefined ? {} : { contentType: prepared.contentType }),
@@ -160,7 +166,7 @@ async function raceAbort<T>(signal: AbortSignal | undefined, work: Promise<T>): 
  * `text/event-stream` opens a native stream instead. The authorization header
  * is never read: the native side attaches the bot's key from the Keychain.
  */
-export function createA2aFetch(plugin: A2aTransportPlugin, bot: A2aBot): A2aFetch {
+export function createA2aFetch(plugin: A2aTransportPlugin, bot: TransportPeer): A2aFetch {
   const streaming = createA2aStreamFetch(plugin, bot)
   return async (input, init) => {
     const accept = (headersOf(input, init).get("accept") ?? "").toLowerCase()
@@ -183,7 +189,7 @@ export function createA2aFetch(plugin: A2aTransportPlugin, bot: A2aBot): A2aFetc
  * frame that lands first settles the body, and the open resolving afterwards
  * still returns that body — only an actual abort rejects the fetch.
  */
-export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A2aFetch {
+export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: TransportPeer): A2aFetch {
   return async (input, init) => {
     const prepared = await prepare(bot, input, init)
     const { signal } = prepared
@@ -218,7 +224,9 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
       settled = true
       // The SDK resumes its existing task projector only on "unavailable".
       // Missing codes, pin refusals and cancellations must stay terminal.
-      controller.error(code === "unavailable" ? new AgentApiError("unavailable", message, 0) : new Error(message))
+      // The account's client also tells a server's refusal, which is final, from a lost connection.
+      const status = bot.kind !== "account" ? 0 : code === "account_sign_in_required" ? 401 : Number(/^http_(\d{3})$/u.exec(code ?? "")?.[1] ?? 0)
+      controller.error(status > 0 ? new AgentApiError(status === 401 ? "unauthorized" : "unavailable", message, status) : code === "unavailable" ? new AgentApiError("unavailable", message, 0) : new Error(message))
       teardown()
     }
     const onFrame = (frame: A2aFrame): void => {
@@ -252,7 +260,7 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
       return response()
     }
     try {
-      await plugin.a2aStream({ ...payloadOf(bot, prepared), streamId })
+      await plugin.a2aStream({ ...payloadOf(bot, prepared), streamId, ...(prepared.lastEventId === undefined ? {} : { lastEventId: prepared.lastEventId }) })
     } catch (error) {
       // The SDK wraps a rejected fetch as unavailable, even for a pin
       // refusal. Surface native open errors on the body like a fail frame.

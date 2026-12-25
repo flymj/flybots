@@ -18,7 +18,10 @@ export function conversationRows(state: WorkspaceState, owners: WorkspaceBotRow[
     if (!a2a && bot.region !== state.region) continue
     for (const session of state.sessionsByBot[bot.id]?.rows ?? []) {
       if (session.botId !== bot.id) continue
-      result.push({ owner, session, draft: hasConversationDraft(state, session.id) })
+      const draft = hasConversationDraft(state, session.id)
+      // An account agent's main chat is there before anything was said in it; it is no recent chat then.
+      if (a2a?.kind === "account" && session.updatedAt <= 0 && !draft) continue
+      result.push({ owner, session, draft })
     }
   }
   return result.sort((a, b) => b.session.updatedAt - a.session.updatedAt || a.session.id.localeCompare(b.session.id))
