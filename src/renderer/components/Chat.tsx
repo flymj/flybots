@@ -21,6 +21,7 @@ import { Steps, type ExtraRow } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { ReceivedTask } from "./ReceivedTask.tsx"
 import { Author } from "./GroupTimeline.tsx"
+import { MessageActions, UserText, type OnQuote } from "./MessageActions.tsx"
 import { UserTime } from "./UserTime.tsx"
 import type { PeerReplyView } from "../../shared/model.ts"
 import { chatReplies, exchangeNotes, timelineBlocks, withoutSilentToken, type ExchangeNote } from "../state/chat-timeline.ts"
@@ -57,7 +58,7 @@ export type AsksPlacement = "inline" | "docked"
 export interface PeerLook { icon: BuiltinAgentIcon; qoder: boolean }
 export type PeerLookup = (agent: { ownerAccountId: string; agentId: string }) => PeerLook | null
 
-interface Props { exchangeBotId?: string | null; readOnly?: boolean; onQueuedAction?: (id: string, action: "retry" | "remove") => void; peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
+interface Props { /** Answer one message: absent where nothing can be written. */ onQuote?: OnQuote | undefined; exchangeBotId?: string | null; readOnly?: boolean; onQueuedAction?: (id: string, action: "retry" | "remove") => void; peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
@@ -72,13 +73,13 @@ export const wakeLine = (wake: { kind: "background" | "watch" | "a2a"; title: st
 }
 
 /** Another Agent's answer, drawn as that Agent's own message: its avatar, name and origin chip (the same author line as a group message), the full text, no copy by the asked Agent. */
-export function PeerMessage({ reply, peers }: { reply: PeerReplyView; peers: PeerLookup | undefined }) {
+export function PeerMessage({ reply, peers, onQuote }: { reply: PeerReplyView; peers: PeerLookup | undefined; onQuote?: OnQuote | undefined }) {
   const look = peers?.(reply.agent) ?? null
   const qoder = look?.qoder === true
   return (
-    <div className="agent-message group-msg peer-reply" role="group" aria-label={reply.name} data-peer-call={reply.callId}>
+    <div className="agent-message group-msg peer-reply" role="group" data-message="" aria-label={reply.name} data-peer-call={reply.callId}>
       <AgentAvatar icon={look?.icon ?? builtinAgentIcon(undefined, `${reply.agent.ownerAccountId}/${reply.agent.agentId}`)} />
-      <div className="agent-message-content"><Author name={reply.name} at={reply.at} qca={qoder} a2a={reply.remote && !qoder} /><div className="bubble agent"><Markdown text={reply.text} /></div></div>
+      <div className="agent-message-content"><Author name={reply.name} at={reply.at} qca={qoder} a2a={reply.remote && !qoder} /><div className="bubble agent"><Markdown text={reply.text} /></div><MessageActions name={reply.name} text={reply.text} onQuote={onQuote} /></div>
     </div>
   )
 }
@@ -122,7 +123,7 @@ function needsImagegenConfig(turn: Turn, blocks: readonly DisplayBlock[]): boole
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, exchangeBotId = null, onConfigureImagegen, onContinue }: Props) {
+export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, exchangeBotId = null, onConfigureImagegen, onContinue, onQuote }: Props) {
   const now = useNow()
   const [lightbox, setLightbox] = useState<GroupAttachmentView | null>(null)
   const [artifactBusy, setArtifactBusy] = useState<ReadonlySet<string>>(() => new Set())
@@ -188,9 +189,11 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
           {userImages !== null && <TurnImages images={userImages} />}
           {userFiles !== null && <TurnFiles files={userFiles} />}
           {i === 0 && turn.origin === "wake" && <p className="phase wake-line" data-wake={turn.wake?.kind ?? "background"}>{wakeLine(turn.wake)}</p>}
-          {showUserBubble && <div className="bubble user">{reply.input}</div>}
-          {showUserTime && <UserTime at={reply.at} />}
-          <TurnBody turn={turn} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
+          {(showUserBubble || showUserTime) && <div className="user-message" data-message="">
+            {showUserBubble && <div className="bubble user"><UserText text={reply.input} /></div>}
+            <div className="user-meta">{showUserBubble && <MessageActions name="我" text={reply.input} onQuote={onQuote} />}{showUserTime && <UserTime at={reply.at} />}</div>
+          </div>}
+          <TurnBody turn={turn} onQuote={onQuote} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} from={i === 0 ? 0 : reply.at} until={next?.at ?? Infinity} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} onContinue={index === turns.length - 1 ? onContinue : undefined} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
@@ -217,7 +220,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
       {(chat.queued ?? []).map((item) => (
         item.status === "sending" && latest?.status === "starting" && latest.input === item.input ? null :
         <article className="turn" key={`queued:${item.id}`} data-queued="true">
-          <div className="bubble user queued">{item.input}</div>
+          <div className="bubble user queued"><UserText text={item.input} /></div>
           <UserTime at={item.at} />
           {item.status === "failed" ? (
             <p className="note warn queue-failed" role="alert">
@@ -255,7 +258,7 @@ interface TurnControlsProps {
   onContinue?: ((prompt: string) => void) | undefined
 }
 
-function TurnBody({ notices, blocks: rawBlocks, interrupted, from, until, steps, fileActions, onConfigureImagegen, peers, showPeers, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; from: number; until: number; steps: StepsUi | undefined; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined; peers: PeerLookup | undefined; showPeers: boolean }) {
+function TurnBody({ notices, blocks: rawBlocks, interrupted, from, until, steps, fileActions, onConfigureImagegen, peers, showPeers, onQuote, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; from: number; until: number; steps: StepsUi | undefined; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined; peers: PeerLookup | undefined; showPeers: boolean; onQuote: OnQuote | undefined }) {
   const { turn, agentName, agentIcon } = controls
   const peerReplies = showPeers ? turn.peerReplies ?? [] : []
   const blocks = withoutSilentToken(rawBlocks, (turn.peerReplies?.length ?? 0) > 0)
@@ -279,10 +282,13 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, from, until, steps,
   const note = (text: string) => <Markdown text={text} artifacts={artifacts} onViewArtifact={onViewArtifact} />
   return (
     <div className="reply-body">
-      {peerReplies.map((reply) => <PeerMessage key={reply.callId} reply={reply} peers={peers} />)}
+      {peerReplies.map((reply) => <PeerMessage key={reply.callId} reply={reply} peers={peers} onQuote={onQuote} />)}
       <Steps turn={turn} notes={notes} onWant={steps?.onWant} foldable={processFoldable(turn, answered)} live={live} idle={idle} extras={extras} renderNote={note} from={from} until={until} last={!interrupted}
         quiet={quiet ? <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span> : null} wrap={(content) => <AgentMessage icon={agentIcon} name={agentName}>{content}</AgentMessage>}>
-        {answers.length === 0 ? null : answers.map((block) => <div key={block.key} className={`bubble agent${block.streaming ? " streaming" : ""}`}><Markdown text={block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>)}
+        {answers.length === 0 ? null : <div className="agent-answer" data-message="">
+          {answers.map((block) => <div key={block.key} className={`bubble agent${block.streaming ? " streaming" : ""}`}><Markdown text={block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>)}
+          {!live && !answers.some((block) => block.streaming) && <MessageActions name={agentName} text={answers.map((block) => block.text).join("\n\n")} onQuote={onQuote} />}
+        </div>}
       </Steps>
       {trailing.map((item) => <ExchangeLine key={item.key} note={item} />)}
       {artifacts !== undefined && artifacts.length > 0 && (

@@ -5,7 +5,9 @@ import type { AgentTarget } from "../../shared/ipc.ts"
 import { EVERYONE_ROW, applyEveryone, applyMention, mentionOptions, mentionQuery, mentionsIn, pickerStep, type AgentMember, type MentionOption } from "../state/mentions.ts"
 import { Icon } from "../../shared/Icon.tsx"
 import type { ComposerDraft } from "../state/composer-drafts.ts"
-import { useComposer } from "../hooks/use-composer.ts"
+import { useComposer, useQuoteFocus } from "../hooks/use-composer.ts"
+import { withQuote } from "../state/quote.ts"
+import { QuoteChip } from "./MessageActions.tsx"
 import { shouldSend } from "../state/composer.ts"
 import type { StagedView } from "../../shared/attachments.ts"
 import type { Staging } from "../hooks/use-staging.ts"
@@ -62,13 +64,14 @@ export function MentionList({ candidates, index, onPick, iconOf }: { candidates:
  * system one reports `isComposing` (or keyCode 229).
  */
 export function GroupComposer({ draft, members, iconSeedOf, iconOf, enabled, reason, groupName, onSend, staging, attachReason = null, everyone = [], freeConversation = false }: Props) {
-  const { text, setText, send, sending, canSend, hasFiles, problem } = useComposer(draft, enabled, staging,
+  const { text, setText, quote, setQuote, send, sending, canSend, hasFiles, problem } = useComposer(draft, enabled, staging,
     (value, files) => onSend(value, mentionsIn(value, members), files))
   const [caret, setCaret] = useState(0)
   const [index, setIndex] = useState(0)
   const [dismissedAt, setDismissedAt] = useState<number | null>(null)
   const composing = useRef(false)
   const area = useRef<HTMLTextAreaElement>(null)
+  useQuoteFocus(quote, area)
   const wantCaret = useRef<number | null>(null)
 
   const query = composing.current ? null : mentionQuery(text, caret)
@@ -102,11 +105,12 @@ export function GroupComposer({ draft, members, iconSeedOf, iconOf, enabled, rea
       )}
       {staging === undefined && attachReason !== null && <p className="note attach-reason">{attachReason}</p>}
       {staging !== undefined && <StagedChips staged={staging.staged} progress={staging.progress} locked={sending} privacy onRemove={staging.remove} onPrivate={staging.setPrivate} />}
+      {quote !== null && <QuoteChip quote={quote} disabled={sending} onRemove={() => setQuote(null)} />}
       <div className="composer-row">
         {staging !== undefined && <button type="button" className="attach-button" aria-label="Attach files" title="Attach files (or drop them here, or paste a picture)" disabled={!enabled || sending || staging.busy} onClick={() => void staging.choose()}>
           <Icon name="paperclip" size={18} />
         </button>}
-        <textarea ref={area} rows={2} value={text} disabled={!enabled} aria-label="Message" aria-description="Enter to send, Shift+Enter for a new line" maxLength={GROUP_LIMITS.message}
+        <textarea ref={area} rows={2} value={text} disabled={!enabled} aria-label="Message" aria-description="Enter to send, Shift+Enter for a new line" maxLength={GROUP_LIMITS.message - (quote === null ? 0 : withQuote(quote, "").length + 2)}
           aria-autocomplete="list" aria-activedescendant={open ? `mention-option-${active}` : undefined} aria-expanded={open} aria-controls={open ? "mention-list" : undefined}
           placeholder={members.length === 0 ? `发消息给 ${groupName}` : `发消息给 ${groupName}，@ 可以点名 Agent${everyone.length > 0 ? "，@all 点名所有 Agent" : ""}${freeConversation ? "。Agent 也可能自己回答" : ""}`}
           onChange={(event) => { setText(event.target.value); setDismissedAt(null); follow(event.target) }}

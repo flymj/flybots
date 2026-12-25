@@ -60,7 +60,7 @@ describe("quick switch", () => {
     for (const term of ["联系人", "Contacts", "名片"]) expect(match(term)[0]?.target).toEqual({ kind: "page", view: "contacts" })
     expect(match("连接与分享")[0]?.target).toEqual({ kind: "page", view: "network" })
     expect(match("MCP")[0]?.target).toEqual({ kind: "page", view: "extensions" })
-    expect(navigationPages(peer).map(item => item.view)).toEqual(["chat", "contacts", "settings", "settings", "settings", "computers", "network", "settings"])
+    expect(navigationPages(peer).map(item => item.view)).toEqual(["chat", "contacts", "settings", "settings", "computers", "network", "settings"])
     expect(renderToStaticMarkup(<QuickSwitch source={source} onPick={noop} />)).toContain("aria-keyshortcuts")
   })
 })
@@ -104,7 +104,7 @@ describe("the settings menu", () => {
     expect(new Set(pages.map(page => page.label)).size).toBe(pages.length)
     expect(pages.filter(page => page.group === undefined).map(page => page.label)).toEqual(["会话", "联系人", "待确认"])
     expect(settingsMenu(pages).map(({ group, pages: items }) => [group, items.map(page => page.label)])).toEqual([
-      ["应用", ["通用", "输入与快捷键", "隐私与授权"]], ["Agent", ["模型", "技能与工具"]],
+      ["应用", ["通用", "输入与快捷键"]], ["Agent", ["模型", "技能与工具"]],
       ["设备与连接", ["我的电脑", "分享与网络"]], ["高级", ["引擎与备份"]],
     ])
     expect(isSettingsView("computers")).toBe(true)

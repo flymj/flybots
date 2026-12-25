@@ -1,13 +1,17 @@
+import type { Quote } from "./quote.ts"
+
 // Window-local, text only. In particular, an attachment is never retained here:
 // the main process owns it and the staging session controls its lifetime.
 interface DraftState {
   text: string
   sending: boolean
   problem: string | null
+  /** The message this draft answers. */
+  quote: Quote | null
 }
 
 export class ComposerDraft {
-  #state: DraftState = { text: "", sending: false, problem: null }
+  #state: DraftState = { text: "", sending: false, problem: null, quote: null }
   #sentPrefix = ""
   #listeners = new Set<() => void>()
 
@@ -34,20 +38,24 @@ export class ComposerDraft {
     this.#update({ ...this.#state, text, problem: null })
   }
 
+  answer = (quote: Quote | null): void => { this.#update({ ...this.#state, quote }) }
+
   // The lock and the eventual acknowledgement belong to this conversation,
   // even if the user switches away and returns before the send completes.
   async submit(deliver: () => Promise<boolean>): Promise<boolean> {
     if (this.#state.sending) return false
     this.#sentPrefix = this.#state.text
-    this.#update({ text: this.#state.text, sending: true, problem: null })
+    const { quote } = this.#state
+    this.#update({ ...this.#state, sending: true, problem: null })
     try {
       const accepted = await deliver()
       const current = this.#state.text
       const text = accepted ? current.slice(this.#sentPrefix.length) : current
-      this.#update({ text, sending: false, problem: null })
+      // A quote chosen while this one was on its way belongs to the next message.
+      this.#update({ text, sending: false, problem: null, quote: accepted && this.#state.quote === quote ? null : this.#state.quote })
       return accepted
     } catch {
-      this.#update({ text: this.#state.text, sending: false, problem: "Could not confirm delivery. Check the conversation before sending again." })
+      this.#update({ ...this.#state, sending: false, problem: "Could not confirm delivery. Check the conversation before sending again." })
       return false
     } finally { this.#sentPrefix = "" }
   }

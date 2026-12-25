@@ -10,6 +10,8 @@ import { AgentAvatar } from "./AgentAvatar.tsx"
 import { A2aChip } from "./A2aChip.tsx"
 import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
 import { Markdown } from "./Markdown.tsx"
+import { MessageActions, UserText } from "./MessageActions.tsx"
+import type { Quote } from "../state/quote.ts"
 import { UserTime } from "./UserTime.tsx"
 import { AttachmentList, StagedChips, type FileActions } from "./Attachments.tsx"
 import { type ProgressMap } from "../state/attachments.ts"
@@ -17,6 +19,8 @@ import { type ProgressMap } from "../state/attachments.ts"
 export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void | Promise<string | void>; /** Takes back a post that waits for the home. */ withdraw?(eventId: string): void }
 
 interface Props {
+  /** Answer one message; `agent` is who wrote it, when an Agent did. */
+  onQuote?: ((quote: Quote, agent?: AgentTarget) => void) | undefined
   timeline: Timeline
   detail: GroupDetailView | undefined
   /** The icon an Agent has in this app (the Agent list's, else the app's default for it). */
@@ -46,7 +50,7 @@ export function Author({ name, at, qca = false, a2a = false }: { name: string; a
 function PendingBubble({ post, actions, homeName, progress }: { post: PendingPost; actions: TimelineActions; homeName: string | null; progress: ProgressMap }) {
   return (
     <article className={`group-msg group-you pending ${post.status}`} data-event-id={post.eventId}>
-      {post.text !== "" && <div className="bubble user">{post.text}</div>}
+      {post.text !== "" && <div className="bubble user"><UserText text={post.text} /></div>}
       {post.files !== undefined && post.files.length > 0 && <StagedChips staged={post.files} progress={progress} locked onRemove={() => undefined} />}
       <UserTime at={post.at} />
       {post.status === "sending" && <p className="phase group-state" role="status">正在发送…</p>}
@@ -68,7 +72,7 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
  * line for a turn that ended without a message and for who joined or left, progress prose and one "X is thinking…" line while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
-export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false, justTwo = false }: Props) {
+export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false, justTwo = false, onQuote }: Props) {
   const nameOf = useMemo(() => agentNamer(detail), [detail])
   const personOf = useMemo(() => personNamer(detail, timeline), [detail, timeline])
   const activity = activityOf(timeline)
@@ -140,11 +144,12 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             <AttachmentList attachments={item.attachments} removed={(handle) => timeline.removedFiles[handle] === true} lostSome={timeline.removedInMessage[item.seq] === true} mayRemove={files?.canRemove(item.author) === true}
               actions={files ?? NO_FILE_ACTIONS} />
           )
-          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}>{item.text !== "" && <div className="bubble user">{item.text}</div>}{attachments}<UserTime at={item.at} /></article>
+          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-message="" data-seq={item.seq}>{item.text !== "" && <div className="bubble user"><UserText text={item.text} /></div>}{attachments}<div className="user-meta"><MessageActions name="我" text={item.text} onQuote={onQuote} /><UserTime at={item.at} /></div></article>
+          const writer = item.author.kind === "agent" ? item.author.agent : undefined
           return (
-            <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
+            <div key={item.seq} className="agent-message group-msg" data-message="" role="group" aria-label={who.name} data-seq={item.seq}>
               {who.icon !== null && <AgentAvatar icon={who.icon} />}
-              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} a2a={item.author.kind === "agent" && isA2a(item.author.agent)} />{item.text !== "" && <div className="bubble agent"><Markdown text={item.text} /></div>}{attachments}</div>
+              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} a2a={item.author.kind === "agent" && isA2a(item.author.agent)} />{item.text !== "" && <div className="bubble agent"><Markdown text={item.text} /></div>}{attachments}<MessageActions name={who.name} text={item.text} onQuote={onQuote && ((quote) => onQuote(quote, writer))} /></div>
             </div>
           )
         })}

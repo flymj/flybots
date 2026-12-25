@@ -67,7 +67,7 @@ describe("the reducer carries approve_always and its notices", () => {
     const notice = s.entries["chg-1"]!.notice
     expect(notice?.kind).toBe("standing")
     expect(notice?.text).toContain("memory_note")
-    expect(notice?.text).toContain("设置 → 隐私与授权")
+    expect(notice?.text).toContain("设置 → 通用")
     expect(s.entries["chg-1"]!.busy).toBeNull()
   })
 
