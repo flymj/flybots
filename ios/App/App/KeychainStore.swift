@@ -6,7 +6,7 @@
 import Foundation
 import Security
 
-final class KeychainStore {
+final class KeychainStore: SecretStore {
     static let shared = KeychainStore()
 
     private let service = "family.fly.flybots.qca"

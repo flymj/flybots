@@ -148,6 +148,7 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
           {...(openLocal && { onOpenLocal: openLocal })}
           {...(api.a2aRetry && { onRefreshA2a: api.a2aRetry })}
           {...(api.a2aImport !== undefined ? { onImportA2a: () => dispatch({ type: "a2aImport", open: true }) } : {})}
+          {...(api.accountSignIn && { onSignIn: api.accountSignIn })}
           {...(api.a2aRemove !== undefined ? { onDeleteA2a: api.a2aRemove } : {})}
         />
       )}

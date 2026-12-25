@@ -12,12 +12,14 @@ import { useCallback, useEffect, useReducer, useRef } from "react"
 import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-environment.ts"
 import type { AgentBackend, AgentInfo, LoggedRunEvent, RunArtifact, RunView } from "../../vendor/voxloom-agent-client/src/types.ts"
 import { isKind } from "../../vendor/voxloom-agent-client/src/types.ts"
-import type { A2aGateway } from "./a2a-gateway.ts"
+import { createTopicThreadId } from "../shared/agent-thread.ts"
+import type { A2aGateway, AccountGateway } from "./a2a-gateway.ts"
+import { ACCOUNT_TURNS, accountHistory, isAccountBot, peerReplyEvent, runOutcome, steerEvent, type AccountAsk } from "./account-runs.ts"
 import {
   a2aReconcileHistoryRuns, groupA2aRecentRuns, hydrateA2aProjection, sanitizeA2aBotHistory,
   type A2aBotHistorySnapshot, type A2aHistoryMap, type A2aStoredConversation, type A2aStoredFiles,
 } from "./a2a-history.ts"
-import type { A2aBot } from "./a2a-model.ts"
+import type { A2aBot, AccountView } from "./a2a-model.ts"
 import type { QcaAttachment, QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
   QcaBot, QcaBotCreate, QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
@@ -27,7 +29,7 @@ import { applyAcceptedMessage, applyEvent, applyEvents, applyHistory, initProjec
 import type { QcaProjectionState } from "./projection.ts"
 
 /** The workspace consumes QCA plus, when the platform offers it, the A2A surface. */
-export type WorkspaceGateway = QcaGateway & Partial<A2aGateway>
+export type WorkspaceGateway = QcaGateway & Partial<A2aGateway> & Partial<AccountGateway>
 
 export type QcaLayout = "phone" | "tablet" | "desktop"
 
@@ -74,7 +76,10 @@ export type WorkspaceBotRow = QcaBotRow & { a2a?: A2aBot }
 export type A2aListState = {
   load: LoadState
   error?: string | undefined
+  /** The imported peers, and the agents of the signed-in account. */
   bots: A2aBot[]
+  /** The Flybots account, where the platform offers one. */
+  account?: { load: LoadState; busy?: boolean; error?: string | undefined; view?: AccountView | undefined } | undefined
   import: { open: boolean; busy: boolean; botId?: string | undefined; error?: string | undefined; navigation?: number | undefined }
 }
 
@@ -86,6 +91,8 @@ export type A2aRunState = {
   answerDraft?: string | undefined
   revision?: number | undefined
   lastSeq?: number | undefined
+  /** What an account conversation waits for the person to decide. */
+  asks?: readonly AccountAsk[] | undefined
 }
 
 const A2A_ACCENTS = ["#7048e8", "#0c8599", "#e8590c", "#2f9e44", "#c2255c", "#1971c2"]
@@ -100,19 +107,6 @@ export function a2aBotView(bot: A2aBot): QcaBot {
   }
 }
 
-const a2aOutcomeOf = (status: string): QcaOutcome => {
-  switch (status) {
-    case "completed": return "complete"
-    case "failed": return "failed"
-    case "cancelled": return "cancelled"
-    case "waiting_for_input":
-    case "waiting_for_approval": return "waiting"
-    case "queued":
-    case "running": return "running"
-    default: return "unknown"
-  }
-}
-
 /** Whether a run still needs a foreground stream (working, or parked on a question). */
 export function a2aRunBusy(run: RunView): boolean {
   return run.status === "queued" || run.status === "running" || run.status === "waiting_for_input" || run.status === "waiting_for_approval"
@@ -120,14 +114,15 @@ export function a2aRunBusy(run: RunView): boolean {
 
 /** The session row of one task snapshot, over the locally cached session. */
 export function a2aSessionOfRun(base: QcaSession, run: RunView): QcaSession {
-  const outcome = a2aOutcomeOf(run.status)
+  const outcome = runOutcome(run.status)
   return {
     ...base,
     status: outcome === "running" ? "running" : "idle",
     outcome,
-    title: run.title || base.title,
+    // A run of the account is one turn of a conversation that has a name of its own.
+    title: isAccountBot(base.botId) ? base.title || run.title || "" : run.title || base.title,
     preview: run.result?.text ? run.result.text.replace(/\s+/gu, " ").trim().slice(0, 140) : base.preview,
-    updatedAt: Math.max(base.updatedAt, run.result?.completedAt ?? 0),
+    updatedAt: Math.max(base.updatedAt, run.result?.completedAt ?? (isAccountBot(base.botId) ? run.createdAt : 0)),
   }
 }
 
@@ -165,6 +160,12 @@ export function a2aEventsOf(sessionId: string, runId: string, logged: LoggedRunE
         ...base, id: `a2a:${runId}:delta:${logged.readSeq}`, type: "event_delta",
         delta: { eventId: `a2a:${runId}:body:${String(event.outputId)}`, text: String(event.delta ?? "") },
       }]
+    case "body.reset":
+      return [{ ...base, id: `a2a:${runId}:reset:${logged.readSeq}`, type: "agent.message_reset", text: `a2a:${runId}:body:${String(event.outputId)}` }]
+    case "user.steer":
+      return [steerEvent(sessionId, runId, { id: String(event.inputId), at: logged.at, text: String(event.text ?? "") })]
+    case "peer.reply":
+      return [peerReplyEvent(sessionId, runId, event as unknown as Parameters<typeof peerReplyEvent>[2])]
     case "stage":
       return [{ ...base, id: `a2a:${runId}:stage:${logged.readSeq}`, type: "session.stage", text: a2aStageText(String(event.code)) }]
     case "status": {
@@ -212,7 +213,7 @@ export function a2aReconcileEvents(sessionId: string, run: RunView, held: readon
     while (held.some(message => message.id === `${scope}${index}`)) index += 1
     events.push({ id: partial?.id ?? `${scope}${index}`, sessionId, type: "agent.message", at: run.result?.completedAt ?? Date.now(), text: resultText })
   }
-  const outcome = a2aOutcomeOf(run.status)
+  const outcome = runOutcome(run.status)
   if (outcome === "complete" || outcome === "failed" || outcome === "cancelled") {
     events.push({
       id: `a2a:${run.taskId}:terminal`, sessionId, type: "session.status_idle", at: run.result?.completedAt ?? Date.now(),
@@ -352,6 +353,10 @@ export type WorkspaceAction =
   | { type: "a2aBots"; bots: A2aBot[]; history?: A2aHistoryMap }
   | { type: "a2aHistoryMerged"; botId: string; conversations: A2aStoredConversation[] }
   | { type: "a2aBotsError"; message: string }
+  | { type: "accountLoading" }
+  | { type: "accountBusy"; busy: boolean; error?: string }
+  | { type: "accountView"; view: AccountView }
+  | { type: "accountError"; message: string }
   | { type: "a2aImport"; open: boolean; botId?: string }
   | { type: "a2aImportStarted" }
   | { type: "a2aImportError"; message: string }
@@ -362,7 +367,7 @@ export type WorkspaceAction =
   /** Stream frames: normalized events plus the durable readSeq. `question`: absent keeps, null clears, text sets. */
   | { type: "a2aEvents"; sessionId: string; events: QcaEvent[]; seq?: number; question?: string | null }
   /** Reopen/foreground reconcile against task history or snapshot; merges persisted + peer state. */
-  | { type: "a2aReconcile"; sessionId: string; session: QcaSession; events: QcaEvent[]; question?: string | null; revision?: number; runId?: string; run?: RunView; files?: A2aStoredFiles }
+  | { type: "a2aReconcile"; sessionId: string; session: QcaSession; events: QcaEvent[]; question?: string | null; revision?: number; runId?: string; run?: RunView; files?: A2aStoredFiles; asks?: readonly AccountAsk[] }
 
 function snapshotFiles(held: ConversationEntry["a2aFiles"], run?: RunView) {
   if (!run?.artifacts?.length) return {}
@@ -483,7 +488,8 @@ function selectDefaultSession(state: WorkspaceState, botId: string): WorkspaceSt
   if (state.selectedBotId !== botId || state.selectedSessionId !== undefined || state.phoneScreen !== "chat") return state
   // A list may already see the newly created row before its create reply.
   if (state.sessionCreations[botId]?.status === "pending") return state
-  const latest = latestSessionOf(state.sessionsByBot[botId]?.rows ?? [], state.skipDefaultSession)
+  const rows = state.sessionsByBot[botId]?.rows ?? []
+  const latest = latestSessionOf(rows.filter(row => !row.readOnly), state.skipDefaultSession) ?? latestSessionOf(rows, state.skipDefaultSession)
   return latest === undefined ? state : openSession(state, latest.id)
 }
 
@@ -785,7 +791,9 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "a2aBotsLoading":
       return { ...state, a2a: { ...(state.a2a ?? emptyA2aList()), load: "loading" } }
     case "a2aBots": {
-      let next: WorkspaceState = { ...state, a2a: { ...(state.a2a ?? emptyA2aList()), load: "ready", error: undefined, bots: action.bots } }
+      const held = state.a2a ?? emptyA2aList()
+      const bots = [...action.bots, ...held.bots.filter(bot => bot.kind === "account")]
+      let next: WorkspaceState = { ...state, a2a: { ...held, load: "ready", error: undefined, bots } }
       if (action.history) {
         for (const bot of action.bots) {
           const snapshot = action.history[bot.id]
@@ -793,6 +801,31 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         }
       }
       return next
+    }
+    case "accountLoading": {
+      const held = state.a2a ?? emptyA2aList()
+      return { ...state, a2a: { ...held, account: { ...held.account, load: "loading" } } }
+    }
+    case "accountBusy": {
+      const held = state.a2a ?? emptyA2aList()
+      return { ...state, a2a: { ...held, account: { load: "ready", ...held.account, busy: action.busy, error: action.error } } }
+    }
+    case "accountError": {
+      const held = state.a2a ?? emptyA2aList()
+      return { ...state, a2a: { ...held, account: { ...held.account, load: held.account?.view ? "ready" : "error", error: action.message } } }
+    }
+    case "accountView": {
+      const { view } = action
+      // An agent that is gone, or whose account signed out, leaves nothing behind on this device.
+      const listed = new Set(view.bots.map(bot => bot.id))
+      const gone = (state.a2a?.bots ?? []).filter(bot => bot.kind === "account" && !listed.has(bot.id))
+      const kept = gone.reduce((next, bot) => withoutPeer(next, bot.id), state)
+      const held = kept.a2a ?? emptyA2aList()
+      const next = { ...kept, a2a: {
+        ...held, bots: [...held.bots.filter(bot => bot.kind !== "account"), ...view.bots],
+        account: { ...held.account, load: "ready" as LoadState, error: undefined, view },
+      } }
+      return withAccountSessions(next, view)
     }
     case "a2aHistoryMerged": {
       if (state.a2a?.bots.some(bot => bot.id === action.botId) !== true) return state
@@ -826,26 +859,8 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       if (!held.import.open || held.import.navigation !== state.navigation) return next
       return chooseBot({ ...next, search: "" }, action.bot.id)
     }
-    case "a2aRemoved": {
-      const held = state.a2a
-      if (!held) return state
-      const botId = action.botId
-      const removedSessions = new Set((state.sessionsByBot[botId]?.rows ?? []).map(row => row.id))
-      const conversations = Object.fromEntries(Object.entries(state.conversations).filter(([sessionId, entry]) =>
-        !removedSessions.has(sessionId) && entry.session?.botId !== botId))
-      const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([sessionId]) => !removedSessions.has(sessionId)))
-      const sessionsByBot = Object.fromEntries(Object.entries(state.sessionsByBot).filter(([heldBotId]) => heldBotId !== botId))
-      const sessionCreations = { ...state.sessionCreations, [botId]: undefined }
-      const wasSelected = state.selectedBotId === botId
-      return {
-        ...navigate(state), a2a: { ...held, bots: held.bots.filter(bot => bot.id !== botId) },
-        conversations, drafts, sessionsByBot, sessionCreations,
-        selectedBotId: wasSelected ? undefined : state.selectedBotId,
-        selectedSessionId: wasSelected || (state.selectedSessionId !== undefined && removedSessions.has(state.selectedSessionId)) ? undefined : state.selectedSessionId,
-        phoneScreen: wasSelected ? "bots" : state.phoneScreen,
-        inspectorOpen: wasSelected ? false : state.inspectorOpen,
-      }
-    }
+    case "a2aRemoved":
+      return withoutPeer(state, action.botId)
     case "a2aRunStarted":
       return patchEntry(state, action.sessionId, { a2a: { runId: action.runId, revision: action.revision, lastSeq: 0 } })
     case "a2aAnswerDraft": {
@@ -878,6 +893,58 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     default:
       return state
   }
+}
+
+/** The state without one peer or account agent: its conversations, drafts and place on screen go with it. */
+function withoutPeer(state: WorkspaceState, botId: string): WorkspaceState {
+  const held = state.a2a
+  if (!held) return state
+  const removedSessions = new Set((state.sessionsByBot[botId]?.rows ?? []).map(row => row.id))
+  const conversations = Object.fromEntries(Object.entries(state.conversations).filter(([sessionId, entry]) =>
+    !removedSessions.has(sessionId) && entry.session?.botId !== botId))
+  const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([sessionId]) => !removedSessions.has(sessionId)))
+  const sessionsByBot = Object.fromEntries(Object.entries(state.sessionsByBot).filter(([heldBotId]) => heldBotId !== botId))
+  const sessionCreations = { ...state.sessionCreations, [botId]: undefined }
+  const wasSelected = state.selectedBotId === botId
+  return {
+    ...navigate(state), a2a: { ...held, bots: held.bots.filter(bot => bot.id !== botId) },
+    conversations, drafts, sessionsByBot, sessionCreations,
+    selectedBotId: wasSelected ? undefined : state.selectedBotId,
+    selectedSessionId: wasSelected || (state.selectedSessionId !== undefined && removedSessions.has(state.selectedSessionId)) ? undefined : state.selectedSessionId,
+    phoneScreen: wasSelected ? "bots" : state.phoneScreen,
+    inspectorOpen: wasSelected ? false : state.inspectorOpen,
+  }
+}
+
+/**
+ * The account's own list of conversations. The server's rows are the truth, but a conversation that was read here knows better what it last
+ * said, and one that was begun here and has no turn yet is not on the server at all.
+ */
+function withAccountSessions(state: WorkspaceState, { bots, sessions, problem }: AccountView): WorkspaceState {
+  const listed = new Set(sessions?.map(row => row.id))
+  const sessionsByBot = { ...state.sessionsByBot }
+  for (const { id: botId } of bots) {
+    const held = sessionsByBot[botId]?.rows ?? []
+    if (sessions === undefined) {
+      sessionsByBot[botId] = { load: "ready", rows: held, ...(problem === undefined ? {} : { error: problem }) }
+      continue
+    }
+    const rows = sessions.filter(row => row.botId === botId).map(row => {
+      const known = held.find(item => item.id === row.id)
+      if (known === undefined) return row
+      // The open conversation is followed live. Of the others only the server knows whether they still work; how a turn ended, only the reader.
+      const live = row.id === state.selectedSessionId && state.conversations[row.id]?.projection !== undefined
+      const ended = row.status === "idle" && row.outcome === "complete" && (known.outcome === "failed" || known.outcome === "cancelled") && known.updatedAt >= row.updatedAt
+      return {
+        ...row, updatedAt: Math.max(known.updatedAt, row.updatedAt), preview: known.preview || row.preview,
+        ...(live ? { status: known.status, outcome: known.outcome } : ended ? { outcome: known.outcome } : {}),
+      }
+    })
+    const local = held.filter(row => !listed.has(row.id) && (row.id === state.selectedSessionId || state.conversations[row.id]?.a2a?.runId === undefined))
+    sessionsByBot[botId] = { load: "ready", rows: [...rows, ...local] }
+  }
+  const next = { ...state, sessionsByBot }
+  return state.selectedBotId !== undefined && bots.some(bot => bot.id === state.selectedBotId) ? selectDefaultSession(next, state.selectedBotId) : next
 }
 
 function mergeA2aStoredConversations(state: WorkspaceState, botId: string, storedList: readonly A2aStoredConversation[]): WorkspaceState {
@@ -971,10 +1038,12 @@ export function extractA2aBotHistory(state: WorkspaceState, botId: string): A2aB
 const emptyA2aList = (): A2aListState => ({ load: "loading", bots: [], import: { open: false, busy: false } })
 
 /** The run bookkeeping after one a2a action: the stream cursor, the question card and the task revision. */
-function patchA2aRun(held: A2aRunState | undefined, action: { seq?: number; question?: string | null; revision?: number; runId?: string }): A2aRunState {
+function patchA2aRun(held: A2aRunState | undefined, action: { seq?: number; question?: string | null; revision?: number; runId?: string; asks?: readonly AccountAsk[] }): A2aRunState {
   return {
     ...held,
-    ...(action.runId !== undefined ? { runId: action.runId } : {}),
+    // Each run counts its events from the start: another device may have begun this one.
+    ...(action.runId !== undefined ? { runId: action.runId, ...(action.runId === held?.runId ? {} : { lastSeq: 0 }) } : {}),
+    ...(action.asks !== undefined ? { asks: action.asks } : {}),
     ...(action.seq !== undefined ? { lastSeq: Math.max(held?.lastSeq ?? 0, action.seq) } : {}),
     ...(action.question !== undefined && action.question !== held?.question
       ? { question: action.question ?? undefined, answerDraft: undefined } : {}),
@@ -1024,7 +1093,7 @@ export function canSend(state: WorkspaceState, sessionId: string): boolean {
   if (!entry || !canRespond(entry)) return false
   const projection = entry.projection
   if (!projection) return false
-  if (rowBusy(entry.session)) return false
+  if (rowBusy(entry.session) || entry.session?.readOnly) return false
   const conversation = projection.conversation
   if (conversation.pendingTool) return false
   switch (conversation.outcome) {
@@ -1077,6 +1146,14 @@ export type WorkspaceApi = {
   a2aReply?: (sessionId: string) => void
   /** Re-reads the peers (a fresh card test) and reconciles the open a2a conversation. */
   a2aRetry?: () => void
+  /** Re-reads the Flybots account: its sign-in, agents and conversations. */
+  accountRefresh?: () => void
+  /** Opens the platform's own sign-in sheet; the page never sees the password. */
+  accountSignIn?: () => void
+  /** Ends this device's sign-in and forgets the account's chats here. */
+  accountSignOut?: () => void
+  /** Decides what an account conversation waits for. */
+  accountDecide?: (sessionId: string, ask: AccountAsk, decision: "approve" | "reject") => void
 }
 
 /**
@@ -1226,7 +1303,45 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     )
   }, [gateway, dispatch, discoverA2aRecent])
 
+  const accountRead = useRef(0)
+  const loadAccount = useCallback(() => {
+    if (!gateway.account) return
+    const read = ++accountRead.current
+    dispatch({ type: "accountLoading" })
+    void gateway.account().then(
+      view => {
+        if (read !== accountRead.current) return
+        // Agents may have changed on another device; the next send reads them again.
+        for (const botId of a2aAgents.current.keys()) if (isAccountBot(botId)) a2aAgents.current.delete(botId)
+        dispatch({ type: "accountView", view })
+      },
+      error => { if (read === accountRead.current) dispatch({ type: "accountError", message: messageOf(error) }) },
+    )
+  }, [gateway, dispatch])
+
+  const accountChange = (change: (() => Promise<void>) | undefined) => {
+    if (change === undefined || stateRef.current.a2a?.account?.busy) return
+    dispatch({ type: "accountBusy", busy: true })
+    void change().then(
+      () => {
+        dispatch({ type: "accountBusy", busy: false })
+        loadAccount()
+        // A chat that could not load without the sign-in is tried again.
+        const sessionId = stateRef.current.selectedSessionId
+        if (sessionId !== undefined && isAccountBot(botIdOfSession(sessionId))) dispatch({ type: "refresh", sessionId })
+      },
+      error => dispatch({ type: "accountBusy", busy: false, error: messageOf(error) }),
+    )
+  }
+
   const loadSessions = useCallback((botId: string) => {
+    if (isAccountBot(botId)) {
+      // What is held opens at once; the server's list follows.
+      const rows = stateRef.current.sessionsByBot[botId]?.rows ?? []
+      if (rows.length > 0) dispatch({ type: "sessions", botId, rows })
+      if (stateRef.current.a2a?.account?.load !== "loading") loadAccount()
+      return
+    }
     // A2A conversations are local: the cached rows are the only history source.
     if (stateRef.current.a2a?.bots.some(bot => bot.id === botId) === true) {
       dispatch({ type: "sessions", botId, rows: stateRef.current.sessionsByBot[botId]?.rows ?? [] })
@@ -1259,7 +1374,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       },
       error => { if (finishLatest()) dispatch({ type: "sessionsError", botId, message: messageOf(error) }) },
     )
-  }, [gateway, dispatch])
+  }, [gateway, dispatch, loadAccount])
 
   const readCredential = useCallback(async (region: QcaRegion) => {
     const revision = ++credentialReads.current[region]
@@ -1278,6 +1393,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     const region = stateRef.current.region
     dispatch({ type: "catalogLoading" })
     loadA2aBots()
+    loadAccount()
     void gateway.catalog({ region }).then(
       view => {
         if (!current(generation) || read !== catalogRead.current) return
@@ -1291,7 +1407,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
         if (stateRef.current.credentials[region]?.state === "connected") void readCredential(region)
       },
     )
-  }, [gateway, loadSessions, loadA2aBots, dispatch, readCredential])
+  }, [gateway, loadSessions, loadA2aBots, loadAccount, dispatch, readCredential])
 
   // Both regions appear in Account. Start on the sole connected one when
   // Global has no token. A late read must never redirect an explicit choice.
@@ -1314,6 +1430,65 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
 
   useEffect(() => { refreshCatalog() }, [state.region, refreshCatalog])
 
+  /**
+   * An account conversation is the server's: it is read whole on every open, because another device may have written to it, and a turn
+   * that is still going is followed. When that turn ends, or stops to ask something, the conversation is read again.
+   */
+  const readAccountConversation = async (sessionId: string, botId: string, signal: AbortSignal): Promise<void> => {
+    const backend = await backendFor(botId)
+    const read = async (): Promise<RunView | undefined> => {
+      const turns = await backend.conversationRuns!(sessionId, { limit: ACCOUNT_TURNS }).then(history => history.runs, error => {
+        // A conversation that was only just started here is not on the server yet.
+        if ((error as { code?: unknown } | null)?.code === "not_found") return []
+        throw error
+      })
+      if (signal.aborted) return
+      const entry = stateRef.current.conversations[sessionId]
+      const base = entry?.session ?? stateRef.current.sessionsByBot[botId]?.rows.find(row => row.id === sessionId)
+      if (base === undefined) return
+      const { events, files, asks, latest } = accountHistory(sessionId, turns, entry?.projection?.conversation.messages ?? [], entry?.a2aFiles, Date.now())
+      dispatch({
+        type: "a2aReconcile", sessionId, session: latest === undefined ? base : a2aSessionOfRun(base, latest), events, asks,
+        ...(files !== undefined ? { files } : {}),
+        ...(latest === undefined ? {} : { run: latest, runId: latest.taskId, question: latest.question ?? null, revision: latest.revision }),
+      })
+      return latest
+    }
+    /** Reads until the run has caught up with what its stream just said; the two may be a moment apart. */
+    const settled = async (caughtUp: (latest: RunView) => boolean): Promise<RunView | undefined> => {
+      for (let wait = 250; ; wait *= 2) {
+        const latest = await read()
+        if (latest === undefined || signal.aborted || caughtUp(latest) || wait > 4_000) return latest
+        await new Promise(resolve => setTimeout(resolve, wait))
+      }
+    }
+    let run = await read()
+    while (run !== undefined && !signal.aborted && a2aRunBusy(run)) {
+      const { taskId } = run
+      const after = stateRef.current.conversations[sessionId]?.a2a?.lastSeq ?? 0
+      for await (const frame of backend.events(taskId, { after, signal })) {
+        if (signal.aborted) return
+        const question = isKind(frame.event, "question") ? frame.event.text : undefined
+        // The host commits the final answer once more under its own id: the message that is already here is the same one.
+        const body = isKind(frame.event, "body.commit") && frame.event.purpose !== "progress" ? frame.event : undefined
+        const scope = `a2a:${taskId}:body:`
+        const repeated = body !== undefined && stateRef.current.conversations[sessionId]?.projection?.conversation.messages.some(message =>
+          message.id.startsWith(scope) && message.id !== `${scope}${body.outputId}` && message.text === body.text) === true
+        dispatch({
+          type: "a2aEvents", sessionId, events: repeated ? [] : a2aEventsOf(sessionId, taskId, frame), seq: frame.readSeq,
+          ...(question !== undefined ? { question } : isKind(frame.event, "terminal") ? { question: null } : {}),
+        })
+        // The stream says that the run waits; what for, and at which revision, only the run says. It may say so a moment later.
+        if (question !== undefined || (isKind(frame.event, "status") && frame.event.code.startsWith("waiting_"))) {
+          await settled(latest => runOutcome(latest.status) !== "running")
+        }
+      }
+      // Another device's next message may already be running. The same run again would only repeat a stream that has nothing more.
+      run = await settled(latest => latest.taskId !== taskId || !a2aRunBusy(latest))
+      if (run?.taskId === taskId) return
+    }
+  }
+
   // Selecting a bot refreshes its conversations.
   const selectedBotId = state.selectedBotId
   useEffect(() => {
@@ -1334,6 +1509,15 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       const botId = a2aBotId
       let live = true
       const abort = new AbortController()
+      if (isAccountBot(botId)) {
+        void readAccountConversation(sessionId, botId, abort.signal).catch(error => {
+          if (!live || abort.signal.aborted) return
+          dispatch({ type: "historyError", sessionId, message: messageOf(error) })
+          // The server ended this sign-in, or the network is gone: the account's own state says which.
+          loadAccount()
+        })
+        return () => { live = false; abort.abort() }
+      }
       const reconcile = (run: RunView | null, fallback: QcaSession) => {
         const held = stateRef.current.conversations[sessionId]?.projection?.conversation.messages ?? []
         const base = stateRef.current.conversations[sessionId]?.session ?? fallback
@@ -1453,6 +1637,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   useEffect(() => {
     if (!gateway.a2aSaveHistory || !state.a2a) return
     for (const bot of state.a2a.bots) {
+      if (isAccountBot(bot.id)) continue // the server keeps these
       const snapshot = extractA2aBotHistory(state, bot.id)
       const json = JSON.stringify(snapshot)
       if (a2aSavedJson.current.get(bot.id) === json) continue
@@ -1510,11 +1695,14 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       // Keep healthy lists quiet and coalesce a focus/visibility event pair.
       const peers = snapshot.a2a
       if (peers && peers.load !== "loading" && (peers.error || peers.bots.some(bot => bot.state === "unreachable"))) loadA2aBots()
+      // The account's other devices went on without this one.
+      const account = peers?.account
+      if (account && account.load !== "loading" && !account.busy && account.view?.state !== "signed_out") loadAccount()
       const sessionId = snapshot.selectedSessionId
       if (sessionId === undefined) return
       const entry = snapshot.conversations[sessionId]
       if (!entry || entry.load === "loading" || entry.sending !== undefined || entry.cancelling || entry.confirming || entry.updatingModel) return
-      if (!entry.stale && entry.load !== "error" && (entry.a2a?.runId === undefined || !isA2aBot(botIdOfSession(sessionId)))) return
+      if (!entry.stale && entry.load !== "error" && (entry.a2a?.runId === undefined || !isA2aBot(botIdOfSession(sessionId))) && !isAccountBot(botIdOfSession(sessionId))) return
       dispatch({ type: "refresh", sessionId })
     }
     const onOnline = () => {
@@ -1542,7 +1730,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       win?.removeEventListener?.("focus", onForeground)
       win?.removeEventListener?.("online", onOnline)
     }
-  }, [dispatch, refreshCatalog, loadA2aBots, loadSessions])
+  }, [dispatch, refreshCatalog, loadA2aBots, loadAccount, loadSessions])
 
   /** An A2A send: the vendored backend starts the task; the refresh attaches the stream. */
   const sendA2a = useCallback((sessionId: string, botId: string, text: string, handles: string[]) => {
@@ -1709,7 +1897,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     // An A2A conversation is created locally: the peer has no session directory.
     if (isA2aBot(botId)) {
       if (stateRef.current.sessionCreations[botId]?.status === "pending") return
-      const session: QcaSession = { id: `a2a_${crypto.randomUUID()}`, botId, title: "", status: "idle", updatedAt: Date.now(), preview: "", outcome: "unknown" }
+      const session: QcaSession = { id: isAccountBot(botId) ? createTopicThreadId() : `a2a_${crypto.randomUUID()}`, botId, title: "", status: "idle", updatedAt: Date.now(), preview: "", outcome: "unknown" }
       dispatch({ type: "createSessionStarted", botId })
       dispatch({ type: "newConversation", session })
       return
@@ -1948,7 +2136,32 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       } catch (error) {
         if (stateRef.current.conversations[sessionId]?.a2a?.runId === runId) {
           dispatch({ type: "sendError", sessionId, message: messageOf(error) })
+          // Another device may have answered: show what the question is now.
+          if (isAccountBot(botId)) dispatch({ type: "refresh", sessionId })
         }
+      }
+    })()
+  }, [gateway, dispatch])
+
+  const accountDecide = useCallback((sessionId: string, ask: AccountAsk, decision: "approve" | "reject") => {
+    const entry = stateRef.current.conversations[sessionId]
+    const botId = botIdOfSession(sessionId)
+    if (!entry || !isAccountBot(botId) || !canRespond(entry) || !entry.a2a?.asks?.some(held => held.id === ask.id)) return
+    if (decision === "approve" && ask.elsewhere !== undefined) return
+    dispatch({ type: "confirmStarted", sessionId, toolUseId: ask.id })
+    void (async () => {
+      try {
+        const backend = await backendFor(botId!)
+        if (ask.digest !== undefined) await backend.decideChange!(ask.id, { decision, digest: ask.digest })
+        else await backend.approve(ask.runId, ask.id, { expectedRevision: ask.revision ?? 0, decision })
+        const session = stateRef.current.conversations[sessionId]?.session
+        if (session === undefined) return
+        dispatch({ type: "confirmOk", sessionId, session })
+        dispatch({ type: "refresh", sessionId })
+      } catch (error) {
+        // Decided on another device meanwhile, or changed since: the refresh shows what is left to decide.
+        dispatch({ type: "confirmError", sessionId, message: messageOf(error) })
+        dispatch({ type: "refresh", sessionId })
       }
     })()
   }, [gateway, dispatch])
@@ -1956,11 +2169,12 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   const a2aRetry = useCallback(() => {
     a2aDiscovered.current.clear()
     if (stateRef.current.a2a?.load !== "loading") loadA2aBots()
+    if (stateRef.current.a2a?.account?.load !== "loading") loadAccount()
     const sessionId = stateRef.current.selectedSessionId
     if (sessionId === undefined || !isA2aBot(botIdOfSession(sessionId))) return
     const entry = stateRef.current.conversations[sessionId]
     if (entry && entry.load !== "loading" && !entry.sending && !entry.cancelling) dispatch({ type: "refresh", sessionId })
-  }, [loadA2aBots, dispatch])
+  }, [loadA2aBots, loadAccount, dispatch])
 
   return {
     state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession,
@@ -1973,5 +2187,10 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     ...((gateway.a2aScan || gateway.a2aPaste) && { a2aImport }),
     ...(gateway.a2aRemove && { a2aRemove }),
     ...(gateway.a2aBots && gateway.a2aBackend && { a2aReply, a2aRetry }),
+    ...(gateway.account && {
+      accountRefresh: loadAccount, accountDecide,
+      accountSignIn: () => accountChange(gateway.accountSignIn && (() => gateway.accountSignIn!())),
+      accountSignOut: () => accountChange(gateway.accountSignOut && (() => gateway.accountSignOut!())),
+    }),
   }
 }

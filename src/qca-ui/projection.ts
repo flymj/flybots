@@ -532,6 +532,15 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       }
       break
     }
+    case "agent.message_reset": {
+      // The peer took back a body it was still streaming; what comes next is written anew.
+      const index = messages.findIndex(message => message.id === event.text && message.streaming)
+      if (index >= 0) {
+        messages.splice(index, 1)
+        draft.previewDraft = undefined
+      }
+      break
+    }
     case "session.status_running":
       view.status = "running"
       view.outcome = "running"

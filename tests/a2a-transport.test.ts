@@ -553,11 +553,11 @@ describe("the plugin whitelist covers exactly the A2A contract", () => {
     expect(source).toContain("a2aPaste: []")
     expect(source).toContain('a2aRemove: ["botId"]')
     expect(source).toContain('a2aRequest: ["botId", "path", "method", "body", "contentType"]')
-    expect(source).toContain('a2aStream: ["botId", "path", "method", "body", "contentType", "streamId"]')
+    expect(source).toContain('a2aStream: ["botId", "path", "method", "body", "contentType", "streamId", "lastEventId"]')
     expect(source).toContain('a2aCancelStream: ["streamId"]')
     expect(source).toContain('"a2aFrame"')
     // No credential-shaped key ever joins a whitelist.
-    expect(source).not.toMatch(/"(?:key|pin|token|pat|authorization|headers|url|origin)"/u)
+    expect(source).not.toMatch(/"(?:key|pin|password|token|pat|authorization|headers|url|origin)"/u)
   })
 })
 

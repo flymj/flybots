@@ -1557,3 +1557,107 @@ describe("a2a import navigation guard (hook)", () => {
     }, { a2aPaste: () => pasteGate })
   })
 })
+
+describe("the Flybots account in the workspace", () => {
+  const botId = "account:me/a"
+  const agentBot: A2aBot = { ...peer, id: botId, kind: "account", name: "Home agent" }
+  const mainChat: QcaSession = { id: "agent.a", botId, title: "Main chat", status: "idle", updatedAt: 9_000, preview: "", outcome: "complete" }
+  const signedIn = { state: "signed_in", server: "Study", username: "mei", bots: [agentBot], sessions: [mainChat] } as const
+  const change = { changeId: "c1", state: "pending", expiresAt: Date.now() + 60_000, digest: "digest", summary: "Rename", items: [] }
+
+  /** One conversation whose reads are scripted; the last one repeats. */
+  function scripted(reads: RunView[], events: LoggedRunEvent[] = []) {
+    const calls: string[] = []
+    let at = 0
+    const backend = {
+      agents: async () => [],
+      conversationRuns: async () => { calls.push("read"); const run = reads[Math.min(at++, reads.length - 1)]!; return { runs: [{ input: "hello", run }] } },
+      events: async function* () { calls.push("stream"); yield* events },
+      decideChange: async (id: string, input: object) => { calls.push(`decide ${id} ${JSON.stringify(input)}`); return change },
+    } as unknown as AgentBackend
+    return { calls, backend }
+  }
+  const mount = (backend: AgentBackend, scenario: Parameters<typeof withForegroundWorkspace>[0], extra: Partial<WorkspaceGateway> = {}) => {
+    const { gateway } = foregroundFixture()
+    return withForegroundWorkspace(scenario, {
+      account: async () => ({ ...signedIn, bots: [agentBot], sessions: [mainChat] }),
+      a2aBackend: async input => input.botId === botId ? backend : gateway.a2aBackend!(input), ...extra,
+    })
+  }
+
+  test("an agent opens its main chat from the server, and a change is decided by the digest that was shown", async () => {
+    const waiting = runView({ status: "waiting_for_approval", revision: 2, changes: [change] } as unknown as Partial<RunView>)
+    const done = runView({ status: "completed", revision: 3, result: { text: "Renamed", completedAt: 9_000 } })
+    const { calls, backend } = scripted([waiting, waiting, done])
+    await mount(backend, async ({ api }) => {
+      expect(visibleBotRows(api().state).map(row => row.bot.name)).toContain("Home agent")
+      api().dispatch({ type: "selectBot", botId })
+      await settle()
+      expect(api().state.selectedSessionId).toBe("agent.a")
+      await new Promise(resolve => setTimeout(resolve, 20))
+      const entry = api().state.conversations["agent.a"]!
+      expect(entry.projection?.conversation.messages.map(message => message.text)).toEqual(["hello"])
+      expect(entry.session).toMatchObject({ title: "Main chat", outcome: "waiting" })
+      const ask = entry.a2a!.asks![0]!
+      api().accountDecide!("agent.a", { ...ask, id: "not-shown" }, "approve")
+      expect(calls.some(call => call.startsWith("decide"))).toBe(false)
+      api().accountDecide!("agent.a", ask, "approve")
+      await settle()
+      expect(calls).toContain('decide c1 {"decision":"approve","digest":"digest"}')
+      expect(api().state.conversations["agent.a"]?.projection?.conversation.messages.map(message => message.text)).toEqual(["hello", "Renamed"])
+      expect(api().state.conversations["agent.a"]?.a2a?.asks).toEqual([])
+    })
+  })
+
+  test("a run that still reads as working just after its stream ended is read until it has ended", async () => {
+    const running = runView({ status: "running", revision: 1 })
+    const { calls, backend } = scripted([running, running, runView({ status: "cancelled", revision: 2 })],
+      [{ readSeq: 1, at: 2, event: { kind: "terminal", code: "cancelled" } }])
+    await mount(backend, async ({ api }) => {
+      api().dispatch({ type: "selectBot", botId })
+      await new Promise(resolve => setTimeout(resolve, 400))
+      expect(calls).toEqual(["read", "stream", "read", "read"])
+      expect(api().state.conversations["agent.a"]?.session?.outcome).toBe("cancelled")
+    })
+  })
+
+  test("the final answer that the host commits twice is one message", async () => {
+    const running = runView({ status: "running", revision: 1, createdAt: 1 })
+    const done = runView({ status: "completed", revision: 2, createdAt: 1, result: { text: "Hi", completedAt: 3 } })
+    const { backend } = scripted([running, done], [
+      { readSeq: 1, at: 2, event: { kind: "body.commit", outputId: "final", text: "Hi" } },
+      { readSeq: 2, at: 3, event: { kind: "body.commit", outputId: "result", text: "Hi" } },
+      { readSeq: 3, at: 3, event: { kind: "terminal", code: "completed", resultOutputId: "result" } },
+    ])
+    await mount(backend, async ({ api }) => {
+      api().dispatch({ type: "selectBot", botId })
+      await settle()
+      await settle()
+      expect(api().state.conversations["agent.a"]?.projection?.conversation.messages.map(message => message.text)).toEqual(["hello", "Hi"])
+    })
+  })
+
+  test("signing out takes the account's agents, chats and drafts off the device and leaves imported agents", async () => {
+    let out = false
+    const { backend } = scripted([runView({ status: "completed" })])
+    const saved: string[] = []
+    await mount(backend, async ({ api }) => {
+      api().dispatch({ type: "selectBot", botId })
+      await settle()
+      api().dispatch({ type: "draft", sessionId: "agent.a", text: "private" })
+      api().accountSignOut!()
+      await settle()
+      const { state } = api()
+      expect(state.a2a?.bots.map(bot => bot.id)).toEqual(["a2a-peer"])
+      expect(state.a2a?.account?.view?.state).toBe("signed_out")
+      expect(state.conversations["agent.a"]).toBeUndefined()
+      expect(state.drafts["agent.a"]).toBeUndefined()
+      expect(state.conversations["a2a-sess"]).toBeDefined()
+      expect(saved).not.toContain(botId)
+    }, {
+      account: async () => out ? { state: "signed_out", bots: [], sessions: [] } : { ...signedIn, bots: [agentBot], sessions: [mainChat] },
+      accountSignOut: async () => { out = true },
+      a2aSaveHistory: async input => { saved.push(input.botId) },
+    })
+  })
+})

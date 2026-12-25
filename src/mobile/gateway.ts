@@ -7,11 +7,13 @@
 import { QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MODEL_ID } from "../shared/agent-settings.ts"
 import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
-import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
+import type { A2aGateway, AccountGateway } from "../qca-ui/a2a-gateway.ts"
 import { sanitizeA2aBotHistory, sanitizeA2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { SAVE_ALL_NAME } from "../shared/attachments.ts"
 import { zipOf } from "../shared/zip.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
+import { isAccountBot } from "../qca-ui/account-runs.ts"
+import { mobileAccount } from "./account.ts"
 import { createMobileA2aBackend, encodeBase64 } from "./a2a-transport.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
 
@@ -52,9 +54,14 @@ function modelFields(override: AgentSessionModelOverride): AgentSessionModelOver
   return { model, ...(effort === undefined ? {} : { effort }) }
 }
 
+/** The native side knows the account, not its single agents. */
+const nativeId = (botId: string): string => isAccountBot(botId) ? "account" : botId
+
 /** Builds the shared gateway on top of the native plugin, including the A2A surface (Task 4). */
-export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway & A2aGateway {
+export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway & A2aGateway & AccountGateway {
+  const account = mobileAccount(FlybotsQca)
   const a2aBackend = async ({ botId }: { botId: string }) => {
+    if (isAccountBot(botId)) return account.backend(botId)
     const bots = (await call(FlybotsQca.a2aBots())).bots
     const bot = bots.find(candidate => candidate.id === botId)
     if (bot === undefined) throw new Error("This A2A agent is no longer imported on this device. Import the connection again.")
@@ -108,6 +115,9 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     unregisterNotifications: () => call(FlybotsQca.unregisterNotifications()),
     // A2A (Task 4): the key and pin stay in the Keychain; the vendored client
     // runs in the WebView over the native authenticated transport shim.
+    account: () => call(account.view()),
+    accountSignIn: async () => { await call(FlybotsQca.accountSignIn()) },
+    accountSignOut: async () => { await call(FlybotsQca.accountSignOut()) },
     a2aBots: async () => (await call(FlybotsQca.a2aBots())).bots,
     a2aScan: () => call(FlybotsQca.a2aScan()),
     a2aPaste: () => call(FlybotsQca.a2aPaste()),
@@ -127,7 +137,7 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
       const backend = await a2aBackend({ botId })
       if (!backend.getRunArtifactContent) throw new Error("Update Flybots to open attachments.")
       const { bytes } = await backend.getRunArtifactContent(runId, revisionId)
-      await call(FlybotsQca.a2aShowFile({ botId, name, action, contentBase64: encodeBase64(bytes) }))
+      await call(FlybotsQca.a2aShowFile({ botId: nativeId(botId), name, action, contentBase64: encodeBase64(bytes) }))
     },
     a2aSaveFiles: async ({ botId, runId, files }) => {
       const backend = await a2aBackend({ botId })
@@ -137,7 +147,7 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
       const zip = zipOf(packed, new Date())
       // The native sheet takes one file of at most 8 MiB.
       if (zip.length > 8 * 1024 * 1024) throw new Error("These files are more than 8 MB together, too much for one ZIP on this device. Save them one at a time.")
-      await call(FlybotsQca.a2aShowFile({ botId, name: SAVE_ALL_NAME, action: "save", contentBase64: encodeBase64(zip) }))
+      await call(FlybotsQca.a2aShowFile({ botId: nativeId(botId), name: SAVE_ALL_NAME, action: "save", contentBase64: encodeBase64(zip) }))
     },
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       let closed = false

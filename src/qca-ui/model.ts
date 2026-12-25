@@ -39,6 +39,8 @@ export type QcaSession = {
   outcome: QcaOutcome
   /** Explicit Forward config.model from this Session. */
   modelOverride?: AgentSessionModelOverride
+  /** An earlier conversation that takes no new messages. */
+  readOnly?: true
 }
 
 /** One execution step's tool call. `blocked` means a client integration is required; nothing is fabricated. */
