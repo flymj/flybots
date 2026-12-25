@@ -38,6 +38,17 @@ const defaultSpawn: AcpSpawn = (command, args, cwd) => spawn(command, args, { cw
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const unsupported = (what: string): AgentApiError => new AgentApiError("unsupported", `${what} is not supported over ACP.`, 0)
 
+/**
+ * Tells a local coding CLI which application it answers in and what that application does and does not do for it. Sent once, after the
+ * person's first message of a session, and always the same text, so the CLI's cached prefix never changes later in the conversation.
+ */
+export const ACP_HOST_NOTE = [
+  "Note from the host application, not from the user; do not mention or answer it.",
+  "You are running inside Flybots, a desktop app for talking to personal agents, on the user's own computer. The user reads your replies in a chat window and cannot see your terminal.",
+  "Flybots shows your permission requests as cards the user can approve or reject. It does not give you tools, MCP servers or a secret input of its own: yours come from your own configuration on this computer.",
+  "When a task needs a service you cannot reach, check your own tools and configuration first, then say exactly what is missing and the one command or setting that fixes it. Never ask for a password, token or key in the chat.",
+].join("\n")
+
 function buildAcpSteerPrompt(messages: readonly string[]): string {
   return [
     "<flybots_user_interjection>",
@@ -102,7 +113,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
   let dead: Error | null = null
   const pending = new Map<number, Pending>()
   const runs = new Map<string, AcpRun>()
-  const sessions = new Map<string, { createdAt: number; lastActivityAt: number; runs: string[]; title: string }>()
+  const sessions = new Map<string, { createdAt: number; lastActivityAt: number; runs: string[]; title: string; introduced: boolean }>()
   let agentName = preset.label
   let agentVersion = ""
   let promptCapabilities: Record<string, unknown> = {}
@@ -276,16 +287,20 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
   const newSession = async (): Promise<string> => {
     const result = await request("session/new", { cwd, mcpServers: [] })
     if (!isRecord(result) || typeof result.sessionId !== "string") throw new AgentApiError("internal_error", "The ACP agent did not return a session id.", 0)
-    sessions.set(result.sessionId, { createdAt: Date.now(), lastActivityAt: Date.now(), runs: [], title: "" })
+    sessions.set(result.sessionId, { createdAt: Date.now(), lastActivityAt: Date.now(), runs: [], title: "", introduced: false })
     return result.sessionId
   }
 
   const startPrompt = (run: AcpRun, text: string): void => {
+    const session = sessions.get(run.sessionId)!
+    // A slash command goes alone, or the CLI would no longer read it as one.
+    const first = !session.introduced && !text.trimStart().startsWith("/")
+    if (first) session.introduced = true
     run.status = "running"
     run.revision += 1
     push(run, { kind: "status", code: "running" })
     // Prompt turns can stream for minutes or wait on owner permission; settle via JSON-RPC reply, cancel, close, or process exit.
-    const done = request("session/prompt", { sessionId: run.sessionId, prompt: [{ type: "text", text }] }, { timeoutMs: null })
+    const done = request("session/prompt", { sessionId: run.sessionId, prompt: [{ type: "text", text }, ...(first ? [{ type: "text", text: ACP_HOST_NOTE }] : [])] }, { timeoutMs: null })
       .then((result) => {
         if (run.stopped) return
         if (!run.cancellationRequested && run.pendingSteers.length > 0) {
