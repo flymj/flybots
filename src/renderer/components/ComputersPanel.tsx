@@ -2,6 +2,8 @@ import { useState } from "react"
 import { statusFor, type AppStatus, type BotView, type ComputersView, type Result, type SidecarView } from "../../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { Icon } from "../../shared/Icon.tsx"
+import { accountLost } from "../../shared/account-away.ts"
+import { AccountBackupSection } from "./AccountAway.tsx"
 import { AccountMergeSection } from "./AccountMerge.tsx"
 import { AccountHostSection, SignInForm } from "./AccountPanel.tsx"
 import { PeerConnections } from "./PeerConnections.tsx"
@@ -86,8 +88,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
   const access = computers === undefined || home === undefined ? null : accessState(computers)
   const account = status?.account
   // Signed in, but the server does not answer or does not know this computer any more: its address may be another one now.
-  const link = account === undefined ? undefined : statusFor(status, account.botId)?.sidecar
-  const lost = account !== undefined && (link?.state === "failed" || link?.state === "stopped" || (link?.state === "starting" && link.reason !== undefined) || status?.servers?.[account.botId]?.login === "not_logged_in")
+  const lost = accountLost(status) !== null
   const others = computers?.computers.filter((computer) => computer.id !== computers.selfId) ?? []
 
   const row = (id: string, name: string, address: string, extra?: BotView) => {
@@ -110,7 +111,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
           {problem !== undefined && <p className="computer-detail">{problem}</p>}
           {confirming === id && extra !== undefined && (
             <div className="computer-confirm" role="group" aria-label={`${signedIn ? "退出" : "移除"} ${name}`}>
-              <span>{signedIn ? "退出后，这台电脑看不到账号里的 Agent 和对话，Agent 也不能再操作这台电脑。内容都保留在账号里。" : server?.resident === true
+              <span>{signedIn ? `退出后，这台电脑看不到账号里的 Agent 和对话，Agent 也不能再操作这台电脑。内容都保留在账号里。${(status?.accountBackup?.copies.length ?? 0) > 0 ? "已经备份到这台电脑的 Agent 会留在这里，不需要时可以在会话列表里删除。" : ""}` : server?.resident === true
                 ? `移除后，${name} 上的引擎会继续运行，其他电脑不受影响。也可以让它彻底停止。`
                 : `断开与 ${name} 的连接？那里的 Agent 和对话会保留，重新添加后恢复。`}</span>
               <div className="choices">
@@ -169,6 +170,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
 
       {message !== null && <p className="note warn" role="alert">{message}</p>}
 
+      {account !== undefined && status !== null && <AccountBackupSection status={status} busy={busy} act={act} />}
       {account !== undefined && status !== null && <AccountMergeSection status={status} busy={busy} act={act} />}
       {home === undefined && <h2>登录</h2>}
       {(home === undefined || lost) && <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />}

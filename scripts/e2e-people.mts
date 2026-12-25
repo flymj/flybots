@@ -1,5 +1,5 @@
 // Copies of the built app on this machine, each a computer of its own with a real `voxloom up` from the sibling checkout and a scripted model.
-// Used by e2e-teams.mts, e2e-server.mts, e2e-merge.mts and e2e-upgrade.mts, which run with NODE after `bun run build` (see scripts/e2e-smoke.mts).
+// Used by e2e-teams.mts, e2e-server.mts, e2e-merge.mts, e2e-away.mts and e2e-upgrade.mts, which run with NODE after `bun run build` (see scripts/e2e-smoke.mts).
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -55,17 +55,17 @@ export const modelUrl = `http://127.0.0.1:${(model.address() as AddressInfo).por
 const apps: ElectronApplication[] = []
 export const refs = async (page: Page): Promise<string[]> => await page.evaluate(async () => { const agents = await (globalThis as unknown as { flybots: FlybotsApi }).flybots.agents("voxloom"); return agents.ok ? agents.value.map((agent) => agent.ref) : [] })
 export interface Person { app: ElectronApplication; page: Page; shot(what: string): Promise<void> }
-/** With `old`, the computer has the data in that file, which an earlier version left (voxloom tests/fixtures/old-data). */
+/** A computer that was on before and was closed (`app.close()`) starts again with what it has. With `old`, the computer has the data in that file, which an earlier version left (voxloom tests/fixtures/old-data). */
 export async function person(name: string, old?: string): Promise<Person> {
-  const dir = join(base, name), data = join(dir, "data")
+  const dir = join(base, name), data = join(dir, "data"), again = existsSync(data)
   mkdirSync(data, { recursive: true })
-  mkdirSync(join(dir, "home"))
+  mkdirSync(join(dir, "home"), { recursive: true })
   // As in the installed app: the engine takes calls from the network, at a .local name that other computers need not find.
-  mkdirSync(join(dir, "ud"))
-  writeFileSync(join(dir, "ud", "settings.json"), JSON.stringify({ a2aSharing: { enabled: true } }))
+  mkdirSync(join(dir, "ud"), { recursive: true })
+  if (!again) writeFileSync(join(dir, "ud", "settings.json"), JSON.stringify({ a2aSharing: { enabled: true } }))
   const port = (model.address() as AddressInfo).port
   const provisions = { schemaVersion: 1, revision: 1, channels: [], defaultModel: { providerId: "fixture", model: "model" }, providers: [{ providerId: "fixture", label: "Fixture", baseUrl: `http://127.0.0.1:${port}`, apiKey: "fixture-key-0123456789", apiFormat: "openai", models: ["model"], sharedModels: ["model"] }] }
-  const made = spawnSync("bun", ["-e", old === undefined
+  const made = again ? { status: 0, stderr: "" } : spawnSync("bun", ["-e", old === undefined
     ? `(await import(${JSON.stringify(join(engine, "src/config/provisions.ts"))})).writeProvisionsRoot(${JSON.stringify(data)}, ${JSON.stringify(provisions)})`
     : `(await import(${JSON.stringify(join(engine, "tests/helpers/old-data.ts"))})).unpackOldData(${JSON.stringify(join(engine, "tests/fixtures/old-data", old))}, ${JSON.stringify(data)}, ${port})`], { encoding: "utf8" })
   if (made.status !== 0) throw new Error(made.stderr)

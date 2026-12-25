@@ -1,3 +1,4 @@
+import { hiddenCopies } from "../../shared/account-away.ts"
 import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineReady, enginesKey } from "../../shared/model.ts"
@@ -41,8 +42,9 @@ export function QuickApp() {
       const r = await window.flybots.agents(bot.id)
       return r.ok ? { bot, agents: r.value, error: null } : { bot, agents: [], error: r.error.message }
     }))
+    const hidden = hiddenCopies(latest.current.status)
     for (const result of results) {
-      for (const agent of result.agents) if (agent.callable) options.push({ key: optionKey(result.bot.id, agent.ref), botId: result.bot.id, botName: result.bot.name, kind: result.bot.kind, agent })
+      for (const agent of result.agents) if (agent.callable && !(result.bot.id === "voxloom" && hidden.has(agent.agentId))) options.push({ key: optionKey(result.bot.id, agent.ref), botId: result.bot.id, botName: result.bot.name, kind: result.bot.kind, agent })
       if (result.error !== null && result.bot.kind === "voxloom") error = result.error
     }
     options.sort((a, b) => Number(b.kind === "voxloom") - Number(a.kind === "voxloom"))

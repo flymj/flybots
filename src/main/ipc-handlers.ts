@@ -42,6 +42,7 @@ import { A2aTransferService } from "./a2a-transfer.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry, type EngineProcess } from "./backends.ts"
 import { sshReplicasOn } from "./ssh-replicas.ts"
 import type { AccountMerge } from "./account-merge.ts"
+import { bringBack, type AccountBackup } from "./account-backup.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
@@ -126,6 +127,8 @@ export interface HandlerDeps {
   accountHost?: AccountHost
   upgradeBackups?: UpgradeBackups
   accountMerge?: AccountMerge
+  /** Keeps the account's Agents on this computer too. */
+  accountBackup?: AccountBackup
   qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
@@ -167,10 +170,11 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account" | "accountMerge">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account" | "accountMerge" | "accountBackup">): AppStatus {
   const computers = deps.computers?.view()
   const servers = deps.servers?.statuses()
   const account = deps.account?.view()
+  const backup = deps.accountBackup?.view()
   const merge = deps.accountMerge?.view(), merged = deps.accountMerge?.merged() ?? []
   return {
     ...(servers === undefined ? {} : { servers }),
@@ -178,6 +182,7 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
     ...(computers === undefined ? {} : { computers }),
     ...(account === undefined ? {} : { account }),
     ...(merge === undefined ? {} : { merge }),
+    ...(backup === undefined ? {} : { accountBackup: backup }),
     ...(merged.length === 0 ? {} : { mergedAgents: merged }),
     ...(deps.account?.defaultServer == null ? {} : { defaultAccountServer: deps.account.defaultServer }),
     // Optional reads: a stand-in sidecar (tests) has neither.
@@ -747,6 +752,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.accountSignOut]: handler(CHANNELS.accountSignOut, async () => { await need(deps.account).signOut(); return buildStatus(deps) }),
     [CHANNELS.accountMergePlan]: handler(CHANNELS.accountMergePlan, () => need(deps.accountMerge).plan()),
     [CHANNELS.accountMerge]: handler(CHANNELS.accountMerge, async () => { need(deps.accountMerge).start(); return buildStatus(deps) }),
+    [CHANNELS.accountBackup]: handler(CHANNELS.accountBackup, async ({ on }) => { need(deps.accountBackup).set(on); return buildStatus(deps) }),
+    [CHANNELS.accountBackupNow]: handler(CHANNELS.accountBackupNow, async () => { await need(deps.accountBackup).sync(); return buildStatus(deps) }),
+    [CHANNELS.accountBringBack]: handler(CHANNELS.accountBringBack, async () => { await bringBack(need(deps.accountBackup), need(deps.accountMerge)); return buildStatus(deps) }),
     [CHANNELS.backups]: handler(CHANNELS.backups, () => need(deps.upgradeBackups).list()),
     [CHANNELS.backupsRestore]: handler(CHANNELS.backupsRestore, ({ id }) => need(deps.upgradeBackups).restore(id)),
     [CHANNELS.backupsDelete]: handler(CHANNELS.backupsDelete, ({ id }) => need(deps.upgradeBackups).delete(id)),

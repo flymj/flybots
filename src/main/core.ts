@@ -37,6 +37,7 @@ import { SecureInput } from "./secure-input.ts"
 import { machinesOf, resolvePlacement } from "./placement.ts"
 import { ServersService } from "./servers.ts"
 import { AccountMerge } from "./account-merge.ts"
+import { AccountBackup, type AccountBackupDeps } from "./account-backup.ts"
 import { AccountService, type AccountDeps } from "./account.ts"
 import { UpgradeBackups } from "./upgrade-backups.ts"
 import { AccountHost } from "./account-host.ts"
@@ -99,6 +100,8 @@ export interface CoreOptions {
   computers?: Pick<ComputersDeps, "pollMs" | "retryMs" | "name">
   /** The account server this build or the environment names, and its timings (tests). */
   account?: Pick<AccountDeps, "defaultServer" | "fetch" | "pollMs" | "retryMs" | "name">
+  /** When the account is copied to this computer (tests). */
+  accountBackup?: AccountBackupDeps["delays"]
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
   /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
@@ -280,7 +283,16 @@ export function createCore(options: CoreOptions): Core {
   })
   const upgradeBackups = new UpgradeBackups({ sidecar, desktop })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
-  const accountMerge = new AccountMerge({
+  const localAccount = (): string | null => sidecar.origin === null ? null : keys.current()?.account.accountId ?? null
+  const accountBackup: AccountBackup = new AccountBackup({
+    registry, store, localAccount, merging: () => accountMerge.running, log: options.log, ...(options.accountBackup === undefined ? {} : { delays: options.accountBackup }),
+    account: () => { const current = account.current; return current === undefined ? undefined : { botId: current.record.id, name: current.record.name, accountId: current.keys.current()?.account.accountId ?? null } },
+    onChange: () => emit(), onCopied: () => hint({ botId: LOCAL_VOXLOOM_ID, kind: "agents" }),
+  })
+  runs.onStarted = (botId, agent) => accountBackup.turnStarted(botId, agent.agentId)
+  runs.onEnded = (botId) => accountBackup.turnEnded(botId)
+  const accountMerge: AccountMerge = new AccountMerge({
+    isCopy: (agentId) => accountBackup.isCopy(agentId), onBrought: (agentId) => accountBackup.broughtBack(agentId),
     registry, store, computer: options.account?.name ?? computerName(hostname()), log: options.log,
     account: () => { const current = account.current; return current === undefined ? undefined : { botId: current.record.id, accountId: current.keys.current()?.account.accountId ?? null } },
     localAccount: () => keys.current()?.account.accountId ?? null,
@@ -420,7 +432,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, upgradeBackups, accountMerge, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, upgradeBackups, accountMerge, accountBackup, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -479,7 +491,7 @@ export function createCore(options: CoreOptions): Core {
       .catch((error) => options.log?.("legacy ACP migration failed", error))
       .finally(() => { acpMigrateInFlight = null })
   }
-  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); computers.sync(); accountEvents.reconcile(); groups.reconcile(); linkSoon(); migrateLegacyAcpSoon() }
+  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); computers.sync(); accountBackup.changed(); accountEvents.reconcile(); groups.reconcile(); linkSoon(); migrateLegacyAcpSoon() }
   // Once a server is reachable, learn the login state right away so the status line can say what to do about it.
   sidecar.onChange((view) => {
     emit()
@@ -500,8 +512,8 @@ export function createCore(options: CoreOptions): Core {
     onA2aApproval(listener) { a2aApprovalListeners.add(listener); return () => { a2aApprovalListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { computers.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); accountBackup.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
+    async stop() { computers.stop(); accountBackup.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }
