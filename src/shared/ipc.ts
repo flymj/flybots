@@ -38,6 +38,7 @@ import {
 import { FRIEND_ADDRESS_MAX, FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REQUEST_ID, type FriendAsked, type FriendsView } from "./friends.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
+import { A2A_GRANT_LIMITS, isA2aCaller, type A2aGrantInputView, type A2aGrantSaveOutcome, type A2aGrantsOutcome } from "./a2a-grants.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -196,6 +197,8 @@ export const CHANNELS = {
   a2aInboundPolicyGet: "flybots:a2a.inboundPolicyGet",
   a2aInboundPolicySet: "flybots:a2a.inboundPolicySet",
   a2aMigrateLegacy: "flybots:a2a.migrateLegacy",
+  a2aGrantsList: "flybots:a2a.grantsList",
+  a2aGrantsSet: "flybots:a2a.grantsSet",
   settingsGet: "flybots:settings.get",
   checkForUpdates: "flybots:app.checkForUpdates",
   updatesStatus: "flybots:updates.status",
@@ -715,6 +718,8 @@ export interface Payloads {
   [CHANNELS.a2aInboundPolicyGet]: { botId: string }
   [CHANNELS.a2aInboundPolicySet]: { botId: string; defaultMode?: A2aInboundModeView; agentId?: string; mode?: A2aInboundModeView | null }
   [CHANNELS.a2aMigrateLegacy]: { botId: string }
+  [CHANNELS.a2aGrantsList]: { botId: string; agent: AgentTarget }
+  [CHANNELS.a2aGrantsSet]: { botId: string; agent: AgentTarget; caller: string; grant: A2aGrantInputView }
   [CHANNELS.settingsGet]: undefined
   [CHANNELS.checkForUpdates]: undefined
   [CHANNELS.updatesStatus]: undefined
@@ -1074,6 +1079,8 @@ export interface Responses {
   [CHANNELS.a2aInboundPolicyGet]: A2aInboundPolicyOutcome
   [CHANNELS.a2aInboundPolicySet]: A2aInboundPolicyView
   [CHANNELS.a2aMigrateLegacy]: A2aMigrateOutcome
+  [CHANNELS.a2aGrantsList]: A2aGrantsOutcome
+  [CHANNELS.a2aGrantsSet]: A2aGrantSaveOutcome
   [CHANNELS.settingsGet]: SettingsView
   [CHANNELS.checkForUpdates]: null
   [CHANNELS.updatesStatus]: ReleaseUpdateView
@@ -1335,7 +1342,7 @@ const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
-  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
+  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN, [CHANNELS.a2aGrantsList]: MAIN, [CHANNELS.a2aGrantsSet]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.pzone]: MAIN, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.fullscreenStatus]: WORKSPACE, [CHANNELS.fullscreenExit]: WORKSPACE,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
@@ -2355,6 +2362,43 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
   },
   [CHANNELS.a2aMigrateLegacy]: (raw) => ({ botId: opaque(record(raw, "a2a.migrateLegacy", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aGrantsList]: (raw) => {
+    const r = record(raw, "a2a.grantsList", ["botId", "agent"])
+    const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    return { botId: opaque(r.botId, "botId"), agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") } }
+  },
+  [CHANNELS.a2aGrantsSet]: (raw) => {
+    const r = record(raw, "a2a.grantsSet", ["botId", "agent", "caller", "grant"])
+    const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    if (!isA2aCaller(r.caller)) throw new IpcValidationError("caller is not a valid id")
+    const grant = record(r.grant, "grant", ["full", "servers"])
+    if (typeof grant.full !== "boolean") throw new IpcValidationError("full must be true or false")
+    const list = (value: unknown, field: string, max: number): unknown[] => {
+      if (!Array.isArray(value) || value.length > max) throw new IpcValidationError(`${field} must be a list of at most ${max}`)
+      return value
+    }
+    const servers = list(grant.servers, "servers", A2A_GRANT_LIMITS.servers).map((item) => {
+      const server = record(item, "server", ["serverId", "tools"])
+      return { serverId: opaque(server.serverId, "serverId"), tools: list(server.tools, "tools", A2A_GRANT_LIMITS.toolsPerServer).map((entry) => {
+        const tool = record(entry, "tool", ["name", "only"])
+        const name = text(tool.name, "tool name", 256)
+        if (tool.only === undefined) return { name }
+        const args = Object.entries(record(tool.only, "only", Object.keys(tool.only ?? {})))
+        if (args.length > A2A_GRANT_LIMITS.argumentsPerTool) throw new IpcValidationError("only holds too many arguments")
+        return { name, only: Object.fromEntries(args.map(([arg, values]) => {
+          const allowed = list(values, "values", A2A_GRANT_LIMITS.valuesPerArgument).map((value) => text(value, "value", A2A_GRANT_LIMITS.valueChars))
+          // An empty list would read as "no limit" to a person and as "nothing" to the engine.
+          if (allowed.length === 0) throw new IpcValidationError("a limited argument needs at least one value")
+          return [text(arg, "argument", 64), allowed]
+        })) }
+      }) }
+    })
+    return {
+      botId: opaque(r.botId, "botId"),
+      agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
+      caller: r.caller, grant: { full: grant.full, servers },
+    }
+  },
   [CHANNELS.bundlesExport]: (raw) => {
     const r = record(raw, "bundles.export", ["botId", "agent", "memory", "knowledge"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -3514,6 +3558,9 @@ export interface FlybotsApi {
   getA2aInboundPolicy(botId: string): Promise<Result<A2aInboundPolicyOutcome>>
   setA2aInboundPolicy(botId: string, patch: A2aInboundPolicyPatchView): Promise<Result<A2aInboundPolicyView>>
   migrateLegacyA2a(botId: string): Promise<Result<A2aMigrateOutcome>>
+  listA2aGrants(botId: string, agent: AgentTarget): Promise<Result<A2aGrantsOutcome>>
+  /** Replaces what one outside caller may do. The main process asks in a native dialog before anything is opened. */
+  setA2aGrant(botId: string, agent: AgentTarget, caller: string, grant: A2aGrantInputView): Promise<Result<A2aGrantSaveOutcome>>
   /** Native open dialog, then the plan of what importing the chosen file would create. The bytes stay in the main process under `handle`. */
   importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>
   importConfirm(handle: string, confirm: string): Promise<Result<BundleConfirmOutcome>>

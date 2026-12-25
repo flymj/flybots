@@ -113,6 +113,8 @@ export interface McpTestedToolView {
   level: string
   levelSource: string
   description: string
+  /** Text arguments a grant to an outside caller can hold to fixed values. */
+  textArguments?: string[]
 }
 
 export interface McpTestOutcome {

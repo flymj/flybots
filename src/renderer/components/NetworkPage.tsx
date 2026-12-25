@@ -5,6 +5,7 @@ import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, che
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
 import { A2A_INBOUND_MODE_OPTIONS, buildNetworkAgents, DEFAULT_A2A_INBOUND_POLICY, inviteStatus } from "../state/network-agents.ts"
 import { describeStatus } from "../state/status-text.ts"
+import { A2aAccessEditor } from "./A2aAccessEditor.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { ComputersPanel } from "./ComputersPanel.tsx"
 import { Icon } from "../../shared/Icon.tsx"
@@ -39,6 +40,7 @@ export function NetworkPage({ computers = false, initialSection = "mine", status
   const [section, setSection] = useState<Section>(computers ? "servers" : initialSection)
   const [selectedRef, setSelectedRef] = useState<string | null>(null)
   const [query, setQuery] = useState("")
+  const [accessFor, setAccessFor] = useState<string | null>(null)
   const [pendingRevoke, setPendingRevoke] = useState<string | null>(null)
   const [settingsError, setSettingsError] = useState<string | null>(null)
   const [pasteNotice, setPasteNotice] = useState<{ error: boolean; message: string } | null>(null)
@@ -801,6 +803,8 @@ export function NetworkPage({ computers = false, initialSection = "mine", status
                                       : "自动唤醒"}
                                 </span>
                               </label>
+                              {statusName === "active" && selectedAgent.agent && <button type="button" className="network-row-btn" aria-expanded={accessFor === invite.tokenId}
+                                onClick={() => setAccessFor(accessFor === invite.tokenId ? null : invite.tokenId)}>权限</button>}
                               <button
                                 type="button"
                                 className="network-row-btn network-revoke-btn"
@@ -827,6 +831,8 @@ export function NetworkPage({ computers = false, initialSection = "mine", status
                           <span>· 到期 {new Date(invite.expiresAt).toLocaleString()}</span>
                           {invite.revokedAt !== null && <span>· 撤销于 {new Date(invite.revokedAt).toLocaleString()}</span>}
                         </div>
+                        {accessFor === invite.tokenId && statusName === "active" && selectedAgent.agent &&
+                          <A2aAccessEditor botId="voxloom" agent={{ ownerAccountId: selectedAgent.agent.ownerAccountId, agentId: selectedAgent.agent.agentId }} caller={invite.tokenId} />}
                       </li>
                     )
                   })}
