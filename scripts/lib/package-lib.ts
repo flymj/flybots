@@ -48,8 +48,8 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  */
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
 /** Exact source revisions for this channel's default bundle. */
-export const BUNDLED_VOXLOOM_REVISION = "ae2cfec722248d9d02d2a47599f4c2ba32d8efb4"
-export const BUNDLED_RUNTIME_REVISION = "5d21bcf338c37e3511f9eb27c46890e4db787df8"
+export const BUNDLED_VOXLOOM_REVISION = "dd7d2dc5ecc49ee48d468283f5d7afc19214961a"
+export const BUNDLED_RUNTIME_REVISION = "7abcce0d7b0c1d79feb8f80c6fa784dbf4df685a"
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
 
