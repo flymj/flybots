@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { draftOf, inputsLabel, inputsPatch, isChanged, keptCapabilities, modelsWithoutProvider, reasoningLabel, reasoningTitle, withCapability } from "../src/renderer/state/model-config.ts"
+import { draftOf, inputsLabel, inputsPatch, isChanged, keptCapabilities, modelOf, modelsWithoutProvider, reasoningLabel, reasoningTitle, withCapability } from "../src/renderer/state/model-config.ts"
 import { pageOf } from "../src/renderer/state/paging.ts"
 import type { ProviderView } from "../src/shared/model.ts"
 
@@ -21,6 +21,12 @@ describe("editing a provider in place", () => {
   test("models of a provider are not listed a second time", () => {
     const models = [{ id: "p.a", label: "a" }, { id: "b", label: "b" }, { id: "acp:codex", label: "Codex" }] as never
     expect(modelsWithoutProvider(models, [provider]).map((model) => model.id)).toEqual(["acp:codex"])
+  })
+  test("a model named vendor/model belongs to its provider under the id the engine writes", () => {
+    const listed = [{ id: "p.vendor-model.1", label: "M", isDefault: false }, { id: "p.kept", label: "K", isDefault: false }]
+    const owner = { ...provider, models: ["vendor/model.1"] }
+    expect(modelOf(listed, "p", "vendor/model.1")?.label).toBe("M")
+    expect(modelsWithoutProvider(listed, [owner]).map((model) => model.id)).toEqual(["p.kept"])
   })
 })
 

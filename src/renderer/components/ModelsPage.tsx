@@ -7,12 +7,15 @@ import type { VoiceSettingsView } from "../../shared/voice.ts"
 import { voiceChanged, VoiceProviderPane, type VoiceDraft } from "./VoiceProviderPane.tsx"
 import { ModelProviderPane } from "./ModelProviderPane.tsx"
 import { OtherModels } from "./ModelTable.tsx"
-import { FeedbackLine, Pill, SettingsFrame, SettingsGroup, SettingsRow, type Feedback } from "./SettingsKit.tsx"
+import { EnginePicker, FeedbackLine, Pill, SettingsFrame, SettingsGroup, SettingsRow, type Feedback } from "./SettingsKit.tsx"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
 
 interface Props {
+  /** The engine the page is about. */
   bot: BotView | null
+  engines?: readonly BotView[]
+  onEngine?(id: string): void
   status: AppStatus | null
   refreshKey?: number
   onAddModel?: (() => void) | undefined
@@ -29,7 +32,7 @@ interface Props {
  * The models of the selected VoxLoom: which one is the default, then the providers on the left and a table of the chosen one's models
  * on the right, for chat and for pictures, and what runs on this computer. A provider and its models are edited in one place.
  */
-export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImagegen, onConnectTOne, onModelChanged, voice = null, onVoice, onAddVoice }: Props) {
+export function ModelsPage({ bot, engines = [], onEngine, status, refreshKey = 0, onAddModel, onAddImagegen, onConnectTOne, onModelChanged, voice = null, onVoice, onAddVoice }: Props) {
   const [models, setModels] = useState<ModelChoiceView[] | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
@@ -72,10 +75,11 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
       typeof window.flybots.listImagegenProviders === "function" ? window.flybots.listImagegenProviders(botId) : Promise.resolve(null),
     ])
     let listedModels: ModelChoiceView[] | null = null
-    if (!mRes.ok) { warn(mRes.error); return null }
-    if (mRes.value.status === "unsupported") { setUnsupported(mRes.value.reason); setModels([]); listedModels = [] }
+    // The providers come from another list: they are shown even when this one cannot be read.
+    if (!mRes.ok) warn(mRes.error)
+    else if (mRes.value.status === "unsupported") { setUnsupported(mRes.value.reason); setModels([]); listedModels = [] }
     else { setUnsupported(null); setModels(mRes.value.models); listedModels = mRes.value.models }
-    setExecutorLoading(modelsLoading(mRes.value))
+    if (mRes.ok) setExecutorLoading(modelsLoading(mRes.value))
 
     if (pRes.ok) {
       if (pRes.value.status === "unsupported") { setProvidersUnsupported(pRes.value.reason); setProviders(null) }
@@ -282,7 +286,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
   }
 
   if (bot === null || bot.kind !== "voxloom") {
-    return <SettingsFrame title="模型" intro="先在左侧选一个 VoxLoom 里的 Agent，再来设置它的模型。">{null}</SettingsFrame>
+    return <SettingsFrame title="模型" intro="还没有可以设置模型的引擎。">{null}</SettingsFrame>
   }
 
   const list = models ?? []
@@ -314,6 +318,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
 
   return (
     <SettingsFrame wide title="模型" intro={`${bot.name} 的 Agent 能用的模型。`} action={<>
+      {onEngine !== undefined && <EnginePicker engines={engines} value={bot.id} onPick={onEngine} />}
       {onConnectTOne !== undefined && <button type="button" onClick={onConnectTOne}>连接 T-One…</button>}
       {onAddModel !== undefined && <button type="button" className="primary" onClick={onAddModel}>添加服务商…</button>}
     </>}>
@@ -345,9 +350,9 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
         {models === null && (feedback?.tone === "warn"
           ? <SettingsRow title="没有读取到模型" control={<button type="button" onClick={() => { setFeedback(null); void refresh() }}>重试</button>} />
           : <p className="settings-note">正在读取…</p>)}
-        {models !== null && !canPick && unsupported === null && <p className="settings-note">还没有模型。添加一个服务商，它的模型会列在这里。</p>}
+        {models !== null && !canPick && unsupported === null && <p className="settings-note">{commandLine.length === 0 ? "还没有模型。添加一个服务商，它的模型会列在这里。" : "还没有添加服务商。Agent 现在能选的是下面“这台电脑上的”命令行工具。"}</p>}
         {providersUnsupported !== null && <p className="settings-note" role="status">{providersUnsupported}</p>}
-        {(models !== null || voiceSources.length > 0) && shown !== undefined && <div className="settings-split">
+        {shown !== undefined && <div className="settings-split">
           <nav className="settings-sources" aria-label="服务商">
             {sources.length > 0 && <><h3>对话</h3>{sourceButtons(sources)}</>}
             {imageSources.length > 0 && <><h3>生图</h3>{sourceButtons(imageSources)}</>}

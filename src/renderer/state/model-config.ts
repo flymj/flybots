@@ -58,9 +58,11 @@ export function isChanged(p: ProviderView, draft: ProviderDraft): boolean {
     || sorted(keptCapabilities(draft)) !== sorted(p.modelCapabilities ?? {})
 }
 
-/** The engine's id of a provider's model. */
-export const modelOf = (models: readonly ModelChoiceView[], providerId: string, id: string): ModelChoiceView | undefined =>
-  models.find((model) => model.id === `${providerId}.${id}`) ?? models.find((model) => model.id === id)
+/** The engine's id of a provider's model. It writes “vendor/model” as “vendor-model” (`sharedModelId` in main/model-catalog.ts). */
+export function modelOf(models: readonly ModelChoiceView[], providerId: string, id: string): ModelChoiceView | undefined {
+  const written = `${providerId}.${id.replace(/[^a-zA-Z0-9_.:-]+/gu, "-").replace(/^[^a-zA-Z0-9]+/u, "")}`
+  return models.find((model) => model.id === `${providerId}.${id}`) ?? models.find((model) => model.id === written) ?? models.find((model) => model.id === id)
+}
 
 /** The models no listed provider has: command line Agents, and those of an engine that does not say its providers. */
 export function modelsWithoutProvider(models: readonly ModelChoiceView[], providers: readonly ProviderView[]): ModelChoiceView[] {

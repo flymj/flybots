@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { AgentView, AppStatus, BotView } from "../src/shared/model.ts"
 import type { GroupSummaryView } from "../src/shared/groups.ts"
-import { isSettingsView, jumpItems, matchingItems, navigationPages, settingsMenu, type JumpSource } from "../src/renderer/state/navigation.ts"
+import { isSettingsView, jumpItems, matchingItems, navigationPages, settingsEngine, settingsMenu, type JumpSource } from "../src/renderer/state/navigation.ts"
 import { SettingsMenu } from "../src/renderer/components/SettingsMenu.tsx"
 import { QuickSwitch } from "../src/renderer/components/QuickSwitch.tsx"
 import { WorkspacePlaceholder } from "../src/renderer/components/WorkspacePlaceholder.tsx"
@@ -93,6 +93,25 @@ describe("workspace setup and recovery", () => {
     expect(html).toContain("Ollama")
     expect(html).not.toContain("provisions add-provider")
     expect(html).not.toContain("terminal")
+  })
+})
+
+describe("the engine settings are about", () => {
+  const server: BotView = { ...local, id: "server", server: "devbox", name: "devbox" }
+  test("models and tools stay in settings while a conversation with an outside Agent is open", () => {
+    const engine = settingsEngine([peer, server, local], peer)
+    expect(engine).toBe(local)
+    const views = navigationPages(peer, engine).map(page => page.view)
+    expect(views).toContain("models")
+    expect(views).toContain("extensions")
+    // Confirmations are the open bot's own; without any engine there is nothing to set.
+    expect(views).not.toContain("changes")
+    expect(settingsEngine([peer], peer)).toBeNull()
+  })
+  test("it is the selected Agent's own engine until another is picked", () => {
+    expect(settingsEngine([local, server, peer], server)).toBe(server)
+    expect(settingsEngine([local, server, peer], server, "voxloom")).toBe(local)
+    expect(settingsEngine([server, peer], peer, "gone")).toBe(server)
   })
 })
 

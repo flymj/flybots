@@ -128,6 +128,35 @@ browserTest("providers stand left of a paged model table, and changes wait while
   })
 })
 
+browserTest("the models page lists every model an Agent can be given, or says what it could not read", async () => {
+  const other = models
+    .replace("listModels: () =>", 'listModels: (id) => id === "bare" ? ok({ status: "listed", models: [{ id: "acp:codex", label: "Codex", isDefault: false }] }) : id === "broken" ? Promise.resolve({ ok: false, error: { code: "unavailable", message: "No answer" } }) :')
+    .replace("listProviders: () =>", 'listProviders: (id) => id === "bare" ? ok({ status: "ok", revision: 1, providers: [] }) :')
+    .replace('models: ["b"]', 'models: ["vendor/b"]').replace("id: p.providerId + \".\" + id", 'id: p.providerId + "." + id.replace("/", "-")')
+    .replace("listed\", models: providers.flatMap((p) => p.models.map((id) => ({", "listed\", models: [{ id: \"old.kept\", label: \"Kept\", isDefault: false }].concat(providers.flatMap((p) => p.models.map((id) => ({")
+    .replace("isDefault: id === \"a1\" }))) })", "isDefault: id === \"a1\" })))) })")
+    .replace('import { createRoot }', 'import { useState } from "react"\n  import { createRoot }')
+    .replace(/createRoot\(document[^]*$/u, `const engines = [bot, { ...bot, id: "bare", name: "devbox" }, { ...bot, id: "broken", name: "studio" }]
+  function App() { const [id, setId] = useState("voxloom"); return <ModelsPage key={id} bot={engines.find((e) => e.id === id)} engines={engines} onEngine={setId} status={null} onAddModel={noop} onModelChanged={noop} /> }
+  createRoot(document.getElementById("root")).render(<App />)`)
+  await withPage(other, async (page) => {
+    const options = page.getByRole("combobox", { name: "默认模型" }).locator("option")
+    await options.first().waitFor({ state: "attached" })
+    expect(await options.count()).toBe(14)
+    expect(await options.allTextContents()).toEqual(expect.arrayContaining(["Kept", "vendor/b", "a12"]))
+    await page.getByRole("button", { name: "其他 1" }).click()
+    await page.getByRole("rowheader", { name: "Kept" }).waitFor()
+    const engine = page.getByRole("combobox", { name: "哪台电脑" })
+    await engine.selectOption("bare")
+    await page.getByText("Codex", { exact: true }).waitFor()
+    await page.getByText(/还没有添加服务商/).waitFor()
+    await engine.selectOption("broken")
+    await page.getByText("No answer (unavailable)").waitFor()
+    await page.getByRole("table", { name: "One 的模型" }).waitFor()
+    await page.getByRole("button", { name: "重试" }).waitFor()
+  })
+})
+
 const network = `
   import { createRoot } from "react-dom/client"
   import { NetworkPage } from "../src/renderer/components/NetworkPage.tsx"
