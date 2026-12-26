@@ -8,6 +8,7 @@
 .settings-page h1, .app-settings-panel h1 { margin: 0; font-size: 20px; line-height: 1.4; }
 .settings-head > p { grid-column: 1 / -1; margin: 0; font-size: 13px; }
 .settings-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.settings-actions > select { width: auto; max-width: 200px; }
 
 .settings-group { margin-top: 24px; }
 .settings-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; margin-bottom: 6px; }

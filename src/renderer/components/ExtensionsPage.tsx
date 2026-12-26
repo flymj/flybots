@@ -20,7 +20,7 @@ import {
 import type { AgentView, BotView, ChangeView, LibrarySkillView, Result } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import { Modal } from "./BundleDialogs.tsx"
-import { FeedbackLine, Pill, RemoveButton, Segments, SettingsFold, SettingsFrame, SettingsGroup, SettingsRow, SettingsSwitch, type Feedback } from "./SettingsKit.tsx"
+import { EnginePicker, FeedbackLine, Pill, RemoveButton, Segments, SettingsFold, SettingsFrame, SettingsGroup, SettingsRow, SettingsSwitch, type Feedback } from "./SettingsKit.tsx"
 
 async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
   const result = await call
@@ -82,7 +82,10 @@ export function McpServerControls({ server, busy, onToggleReadOnly, onToggleTrus
 }
 
 export interface ExtensionsPageProps {
+  /** The engine the page is about. */
   bot: BotView | null
+  engines?: readonly BotView[]
+  onEngine?(id: string): void
   agents: AgentView[]
   refreshKey?: number
   oauthEntries?: Readonly<Record<string, McpOAuthEntry>>
@@ -90,7 +93,7 @@ export interface ExtensionsPageProps {
   onChanged(): void
 }
 
-export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {}, onAuthorizeOAuth, onChanged }: ExtensionsPageProps) {
+export function ExtensionsPage({ bot, engines = [], onEngine, agents, refreshKey = 0, oauthEntries = {}, onAuthorizeOAuth, onChanged }: ExtensionsPageProps) {
   const [tab, setTab] = useState<"skills" | "mcp">("skills")
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const setError = (text: string | null): void => setFeedback(text === null ? null : { tone: "warn", text })
@@ -590,7 +593,7 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
   }
 
   if (bot === null || bot.kind !== "voxloom") {
-    return <SettingsFrame title="技能与工具" intro="先在左侧选一个 VoxLoom 里的 Agent，再来管理技能和工具。">{null}</SettingsFrame>
+    return <SettingsFrame title="技能与工具" intro="还没有可以管理技能和工具的引擎。">{null}</SettingsFrame>
   }
 
   const skills = librarySkills ?? []
@@ -609,9 +612,12 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
   const closeAddMcp = (): void => { resetMcpForm(); setAddMcpOpen(false); setFeedback(null) }
 
   return (
-    <SettingsFrame title="技能与工具" intro="技能教 Agent 怎么做一件事，工具让它连上别的服务。" action={tab === "skills"
+    <SettingsFrame title="技能与工具" intro="技能教 Agent 怎么做一件事，工具让它连上别的服务。" action={<>
+      {onEngine !== undefined && <EnginePicker engines={engines} value={bot.id} onPick={onEngine} />}
+      {tab === "skills"
       ? skillsUnsupported === null && <button type="button" className="primary" onClick={() => { setFeedback(null); setAddSkillOpen(true) }}>添加技能…</button>
-      : mcpUnsupported === null && <button type="button" className="primary" onClick={() => { setFeedback(null); setAddMcpOpen(true) }}>添加工具…</button>}>
+      : mcpUnsupported === null && <button type="button" className="primary" onClick={() => { setFeedback(null); setAddMcpOpen(true) }}>添加工具…</button>}
+    </>}>
       <Segments label="技能或工具" value={tab} onChange={(next) => { setTab(next); setFeedback(null) }} options={[
         { value: "skills", label: librarySkills === null ? "技能" : `技能 ${skills.length}` },
         { value: "mcp", label: mcpServers === null ? "工具" : `工具 ${servers.length}` },

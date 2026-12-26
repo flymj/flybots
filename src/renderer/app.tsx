@@ -6,7 +6,7 @@ import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.t
 import { Icon } from "../shared/Icon.tsx"
 import { QuickSwitch } from "./components/QuickSwitch.tsx"
 import { WorkspacePlaceholder } from "./components/WorkspacePlaceholder.tsx"
-import { isSettingsView, navigationPages, type Destination, type SettingsTab } from "./state/navigation.ts"
+import { enginesOf, isSettingsView, navigationPages, settingsEngine, type Destination, type SettingsTab } from "./state/navigation.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
@@ -191,6 +191,11 @@ export function App() {
   const news = useMemo(() => newsWithoutCopies(state.unreadByBot, state.status), [state.unreadByBot, state.status])
   // What every part below reads is the selected bot's engine: the one on this machine, or the server the bot runs on.
   const status = statusFor(state.status, botId)
+  // The models and tools pages are about an engine, not about the open conversation, which may be with an outside Agent.
+  const [pickedEngine, setPickedEngine] = useState<string | null>(null)
+  const engineBot = settingsEngine(state.bots, bot, pickedEngine)
+  const engineRef = useRef<string | null>(null)
+  engineRef.current = engineBot?.id ?? null
   // Update and sign-in hints are worded for the engine behind the selected bot (shared/engine-words.ts).
   setEngineKind(engineKind(status?.sidecar))
   const sidecarReady = (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && status.login !== "not_logged_in"
@@ -533,6 +538,15 @@ export function App() {
     enabled: mcpOAuthSupported,
     onCompleted: () => { void refreshAgents(); void changes.refresh() },
   })
+  // The tools page may be about another engine than the selected one: its sign-ins are followed there.
+  const engineIsSelected = engineBot === null || engineBot.id === botId
+  const engineOAuthSupported = engineBot?.capabilities?.mcpOAuth === true
+  const otherOAuth = useMcpOAuth({
+    botId: engineBot?.id ?? null,
+    enabled: !engineIsSelected && engineOAuthSupported && state.view === "extensions",
+    onCompleted: () => { setExtensionsRefreshKey((k) => k + 1) },
+  })
+  const engineOAuth = engineIsSelected ? mcpOAuth : otherOAuth
   // A connection the user asked for just now goes straight to the window that takes its values.
   const inputOpened = useRef(new Set<string>())
   useEffect(() => {
@@ -587,7 +601,8 @@ export function App() {
     const read = (): void => { setModelsRefreshKey((k) => k + 1); void agentModelRef.current?.reload(); void refreshAgentsRef.current() }
     read()
     // An engine that announces model changes (`models.changed`) is read again on that event; the timed settle is for engines that cannot say.
-    modelSettle.current = latest.current.bots.find((b) => b.id === latest.current.selectedBotId)?.capabilities?.accountEvents === true ? [] : MODEL_SETTLE_MS.map((ms) => setTimeout(read, ms))
+    const announces = (id: string | null): boolean => id === null || latest.current.bots.find((b) => b.id === id)?.capabilities?.accountEvents === true
+    modelSettle.current = announces(latest.current.selectedBotId) && announces(engineRef.current) ? [] : MODEL_SETTLE_MS.map((ms) => setTimeout(read, ms))
   }, [])
   useEffect(() => () => { for (const timer of modelSettle.current) clearTimeout(timer) }, [])
   const reloadAfterModel = () => {
@@ -637,6 +652,8 @@ export function App() {
       void refreshBots()
       setModelsRefreshKey((k) => k + 1)
       void agentModelRef.current?.reload()
+    } else if (hint.botId === engineRef.current && readsForHint(hint, hint.botId).models) {
+      setModelsRefreshKey((k) => k + 1)
     }
     if (reads.agents) {
       void readAgents(hint.botId, false, true)
@@ -975,13 +992,13 @@ export function App() {
   // Where "back" goes: the last page outside the settings menu.
   const beforeSettings = useRef<View>("chat")
   const settingsButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => { if (!inSettings) beforeSettings.current = state.view }, [inSettings, state.view])
+  useEffect(() => { if (!inSettings) { beforeSettings.current = state.view; setPickedEngine(null) } }, [inSettings, state.view])
   useEffect(() => { if (state.view !== "network") setNetworkSettings(false) }, [state.view])
   const leaveSettings = (): void => {
     flushSync(() => show(beforeSettings.current))
     settingsButton.current?.focus({ preventScroll: true })
   }
-  const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
+  const settingsBot = settingsEngine(state.bots, bot)
   const unreadByBotWithDrafts = (() => {
     if (botId === null || pendingTwinDrafts.length === 0) return news
     const pendingAgentIds = new Set(pendingTwinDrafts.map((d) => d.agentId))
@@ -1087,7 +1104,9 @@ export function App() {
     document.addEventListener("keydown", close)
     return () => document.removeEventListener("keydown", close)
   }, [floatingDetails, closeDetails])
-  const pages = navigationPages(bot)
+  const pages = navigationPages(bot, engineBot)
+  const engineSecrets = engineBot?.capabilities?.changes === true && engineBot.capabilities.changeFields === true
+  const engineChoice = { engines: enginesOf(state.bots), onEngine: setPickedEngine }
   const localHost = state.bots.find(entry => entry.id === "voxloom")
   const localAgents = shownGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
   const openContacts = () => { setShowsTeams(false); show("contacts") }
@@ -1169,8 +1188,8 @@ export function App() {
         />
         <A2aApprovalBanner items={a2aApprovals} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null} onDismiss={(item) => setA2aApprovals((items) => items.filter((i) => !(i.botId === item.botId && i.taskId === item.taskId)))} />
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
-        {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} voice={voiceSettings} onVoice={setVoiceSettings} onAddVoice={() => setAddVoiceOpen(true)} />}
-        {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
+        {state.view === "models" && <ModelsPage key={engineBot?.id} bot={engineBot} {...engineChoice} status={statusFor(state.status, engineBot?.id ?? null)} refreshKey={modelsRefreshKey} onAddModel={engineSecrets ? () => { void addModel.open(engineBot.id, "status") } : undefined} onAddImagegen={engineSecrets && engineBot.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={engineSecrets ? () => addModel.openTOne(engineBot.id, "status") : undefined} onModelChanged={reloadAfterModel} voice={voiceSettings} onVoice={setVoiceSettings} onAddVoice={() => setAddVoiceOpen(true)} />}
+        {state.view === "extensions" && <ExtensionsPage key={engineBot?.id} bot={engineBot} {...engineChoice} agents={engineIsSelected ? state.agents : state.railGroups[engineBot.id]?.agents ?? []} refreshKey={extensionsRefreshKey} oauthEntries={engineOAuth.entries} onAuthorizeOAuth={engineOAuthSupported ? (serverId) => { void engineOAuth.authorize(serverId) } : undefined} onChanged={() => { if (engineBot !== null) void readAgents(engineBot.id, false, true); setExtensionsRefreshKey(k => k + 1) }} />}
         {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
           (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}
           tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
@@ -1373,7 +1392,7 @@ export function App() {
         }} />}
       <AddModelDialogView state={addModel} />
       {addVoiceOpen && <AddVoiceDialog onClose={() => setAddVoiceOpen(false)} onAdded={closeAddVoice} />}
-      <AddImagegenDialog open={addImagegenOpen} botId={botId} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
+      <AddImagegenDialog open={addImagegenOpen} botId={engineBot?.id ?? null} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
       <StatusLine status={status} onRetry={async () => {
         const result = await window.flybots.retrySidecar(botId ?? undefined).catch(() => null)
         if (!result?.ok) setWorkspaceError(result?.error.message ?? "Could not restart the engine. Reopen Flybots and try again.")

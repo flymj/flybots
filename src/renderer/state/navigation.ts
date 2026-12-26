@@ -34,9 +34,21 @@ const pages: readonly Page[] = [
   { view: "settings", tab: "engine", label: "引擎与备份", detail: "设置 · Engine · VoxLoom", icon: "engine", group: "高级" },
 ]
 
-/** The switcher and the menus offer the same pages for this backend. */
-export const navigationPages = (selected: BotView | null) => pages.filter(({ view }) =>
-  selected?.kind === "voxloom" || (view !== "changes" && view !== "models" && view !== "extensions"))
+/** The engines whose models and tools can be set. */
+export const enginesOf = (bots: readonly BotView[]): BotView[] => bots.filter((bot) => bot.kind === "voxloom")
+
+/**
+ * The engine the settings pages are about: the one picked there, else the selected Agent's own, else this computer's. Settings do not
+ * depend on which conversation is open: with an outside Agent selected there is still an engine with models.
+ */
+export function settingsEngine(bots: readonly BotView[], selected: BotView | null, picked: string | null = null): BotView | null {
+  const engines = enginesOf(bots)
+  return engines.find((bot) => bot.id === picked) ?? (selected?.kind === "voxloom" ? selected : engines.find((bot) => bot.id === "voxloom") ?? engines[0] ?? null)
+}
+
+/** The switcher and the menus offer the same pages. Changes belong to the selected bot; models and tools to the engine settings are about. */
+export const navigationPages = (selected: BotView | null, engine: BotView | null = selected) => pages.filter(({ view }) =>
+  view === "changes" ? selected?.kind === "voxloom" : view === "models" || view === "extensions" ? engine?.kind === "voxloom" : true)
 
 /** The settings menu, by heading. */
 export function settingsMenu(available: readonly Page[]): Array<{ group: string; pages: Page[] }> {

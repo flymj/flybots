@@ -1,5 +1,7 @@
 import { useId, useState, type ReactNode } from "react"
+import { THIS_COMPUTER } from "../../shared/groups.ts"
 import { Icon } from "../../shared/Icon.tsx"
+import type { BotView } from "../../shared/model.ts"
 
 /**
  * The one shape of every settings page: a title, then groups from top to bottom; a group is a list of rows; a row has its
@@ -16,6 +18,14 @@ export function SettingsFrame({ title, intro, action, wide = false, children }: 
       {children}
     </div>
   )
+}
+
+/** Which engine a page is about; nothing to choose with only one. */
+export function EnginePicker({ engines, value, onPick }: { engines: readonly BotView[]; value: string; onPick(id: string): void }) {
+  if (engines.length < 2) return null
+  return <select aria-label="哪台电脑" value={value} onChange={(event) => onPick(event.target.value)}>
+    {engines.map((engine) => <option key={engine.id} value={engine.id}>{engine.id === "voxloom" ? THIS_COMPUTER : engine.name}</option>)}
+  </select>
 }
 
 export function SettingsGroup({ title, label = title, hint, action, children }: { title?: string; /** The accessible name when the title is not shown. */ label?: string | undefined; hint?: ReactNode; action?: ReactNode; children: ReactNode }) {

@@ -479,7 +479,7 @@ describe("ExtensionsPage SSR smoke test", () => {
   test("renders cleanly for a VoxLoom bot and for no bot", () => {
     const emptyHtml = renderToStaticMarkup(<ExtensionsPage bot={null} agents={[]} onChanged={() => {}} />)
     expect(emptyHtml).toContain("技能与工具")
-    expect(emptyHtml).toContain("先在左侧选一个 VoxLoom 里的 Agent")
+    expect(emptyHtml).toContain("还没有可以管理技能和工具的引擎")
 
     const bot: BotView = {
       id: "bot-1",
