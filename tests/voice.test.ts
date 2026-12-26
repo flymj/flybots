@@ -8,8 +8,9 @@ import { BotKeyStore } from "../src/main/key-store.ts"
 import { SecureInput } from "../src/main/secure-input.ts"
 import { memorySettingsIo, parseSettings, SettingsStore } from "../src/main/settings.ts"
 import { readServerEvent } from "../src/main/voice-protocol.ts"
-import { VoiceService, type VoiceSocketHandlers } from "../src/main/voice.ts"
+import { VoiceService, type VoiceKeyHolder, type VoiceSocketHandlers } from "../src/main/voice.ts"
 import { CHANNELS, IpcValidationError, parsers } from "../src/shared/ipc.ts"
+import { isImageModel, isVoiceModel, servicesOf } from "../src/shared/provider-services.ts"
 import { checkVoiceUrl, VOICE_PRESETS, voiceModelProblem, type VoiceEvent, type VoiceProtocol } from "../src/shared/voice.ts"
 import { chatReducer, emptyChat, type ChatState, type Turn } from "../src/renderer/state/chat.ts"
 import { callLength, markOf, newCall, recapOf, transcriptMessage, voiceReducer, voiceReply } from "../src/renderer/state/voice-call.ts"
@@ -18,7 +19,7 @@ const KEY = "sk-CANARY-voice"
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
-function setup(options: { status?: number | null; microphone?: boolean; storage?: boolean } = {}) {
+function setup(options: { holder?: VoiceKeyHolder; status?: number | null; microphone?: boolean; storage?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fb-voice-")); dirs.push(dir)
   const file = join(dir, "bot-keys.json")
   const keys = new BotKeyStore(file, { isEncryptionAvailable: () => options.storage !== false, encryptString: (text) => Buffer.from(text).reverse(), decryptString: (bytes) => Buffer.from(bytes).reverse().toString() })
@@ -26,7 +27,7 @@ function setup(options: { status?: number | null; microphone?: boolean; storage?
   const ended: Array<{ status: string }> = []
   const secure = new SecureInput({ registry: new BackendRegistry([]), shell: { show: () => undefined, close: () => undefined, ended: (view) => { ended.push(view) } }, afterModelAdded: async () => { throw new Error("no") } })
   const sockets: Array<{ url: string; headers: Record<string, string>; on: VoiceSocketHandlers; sent: Array<Record<string, any>>; closed: boolean }> = []
-  const voice = new VoiceService({ store, keys, secure, settleMs: 5, transport: {
+  const voice = new VoiceService({ ...(options.holder === undefined ? {} : { holder: options.holder }), store, keys, secure, settleMs: 5, transport: {
     connect(url, headers, on) {
       const socket = { url, headers, on, sent: [] as Array<Record<string, any>>, closed: false }
       sockets.push(socket)
@@ -38,7 +39,7 @@ function setup(options: { status?: number | null; microphone?: boolean; storage?
   const events: VoiceEvent[] = []
   const add = async (protocol: VoiceProtocol = "openai", patch: { url?: string; model?: string } = {}): Promise<string> => {
     const preset = VOICE_PRESETS[protocol]
-    expect(voice.save({ protocol, label: preset.label, url: patch.url ?? preset.url, models: [patch.model ?? preset.models[0]!], voice: preset.voice }).status).toBe("awaiting_key")
+    expect((await voice.save({ protocol, label: preset.label, url: patch.url ?? preset.url, models: [patch.model ?? preset.models[0]!], voice: preset.voice })).status).toBe("awaiting_key")
     await secure.submit(secure.view()!.requestId, { apiKey: KEY })
     return voice.list().providers.at(-1)!.id
   }
@@ -56,7 +57,7 @@ const types = (sent: ReadonlyArray<Record<string, any>>): string[] => sent.map((
 describe("providers", () => {
   test("nothing is saved until the key is typed; the key is in the key store only", async () => {
     const t = setup()
-    const outcome = t.voice.save({ protocol: "qwen", label: "百炼", url: VOICE_PRESETS.qwen.url, models: ["m"], voice: "Tina" })
+    const outcome = await t.voice.save({ protocol: "qwen", label: "百炼", url: VOICE_PRESETS.qwen.url, models: ["m"], voice: "Tina" })
     expect(outcome.status).toBe("awaiting_key")
     expect(t.voice.list()).toEqual({ providers: [], current: null })
     expect(t.secure.view()).toMatchObject({ purpose: "voice_key" })
@@ -74,16 +75,65 @@ describe("providers", () => {
     const id = await t.add()
     const saved = t.voice.list().providers[0]!
     const same = { id, protocol: saved.protocol, label: "改名", url: saved.url, models: ["a", "b"], voice: "cedar" }
-    expect(t.voice.save(same)).toMatchObject({ status: "saved", settings: { providers: [{ label: "改名", models: ["a", "b"] }], current: { id, model: "a" } } })
-    expect(t.voice.save({ ...same, url: "wss://elsewhere.example/v1/realtime" }).status).toBe("awaiting_key")
+    expect(await t.voice.save(same)).toMatchObject({ status: "saved", settings: { providers: [{ label: "改名", models: ["a", "b"] }], current: { id, model: "a" } } })
+    expect((await t.voice.save({ ...same, url: "wss://elsewhere.example/v1/realtime" })).status).toBe("awaiting_key")
     expect(t.voice.list().providers[0]!.url).toBe(saved.url)
     await t.secure.submit(t.secure.view()!.requestId, { apiKey: "sk-other" })
     expect(t.voice.list().providers[0]!.url).toBe("wss://elsewhere.example/v1/realtime")
   })
 
+  test("the key of a chat provider is used where it is: nothing is typed or stored, and the engine opens the connection", async () => {
+    const provider = { label: "百炼", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", apiFormat: "openai" as const, apiKeyConfigured: true }
+    const asked: unknown[] = []
+    const t = setup({ holder: {
+      provider: async () => provider,
+      realtime: async (source, options) => { asked.push(source, options); return { url: "ws://127.0.0.1:1/relay", headers: { authorization: "Bearer engine" } } },
+    } })
+    const from = { botId: "voxloom", providerId: "bailian" }
+    const input = { protocol: "openai" as const, label: "语音", url: "wss://evil.example/x", models: ["qwen3.5-omni-flash-realtime"], voice: "Tina" }
+    // What the provider is decides the address and the dialect, not the page.
+    expect(await t.voice.save({ ...input, from })).toMatchObject({ status: "saved", settings: { providers: [{ protocol: "qwen", url: VOICE_PRESETS.qwen.url, hasKey: true, from: { ...from, label: "百炼" } }] } })
+    expect(t.secure.view()).toBeNull()
+    expect(parseSettings(JSON.stringify(t.store.read())).voice!.providers[0]!.from).toEqual({ ...from, label: "百炼" })
+    const call = await t.start()
+    expect(call.socket).toMatchObject({ url: "ws://127.0.0.1:1/relay", headers: { authorization: "Bearer engine" } })
+    expect(asked).toEqual([{ ...from, label: "百炼" }, { model: "qwen3.5-omni-flash-realtime", protocol: "qwen" }])
+    call.socket.on.open()
+    call.socket.on.closed(4401, "")
+    await Bun.sleep(1)
+    expect(t.events.at(-1)).toMatchObject({ type: "ended", reason: expect.stringContaining("没有接受密钥（401）") })
+
+    // Renamed it stays shared; a key of its own ends that, and it can go back, which deletes that key.
+    const { from: _from, hasKey: _has, ...saved } = t.voice.list().providers[0]!
+    expect(await t.voice.save({ ...saved, label: "改名" })).toMatchObject({ settings: { providers: [{ label: "改名", from }] } })
+    expect(t.voice.rotateKey(saved.id).status).toBe("awaiting_key")
+    await t.secure.submit(t.secure.view()!.requestId, { apiKey: KEY })
+    expect(t.voice.list().providers[0]!.from).toBeUndefined()
+    expect(t.keys.has(`voice:${saved.id}`)).toBe(true)
+    await t.voice.save({ ...saved, from })
+    expect(t.keys.has(`voice:${saved.id}`)).toBe(false)
+
+    provider.baseUrl = "https://coding.dashscope.aliyuncs.com/v1"
+    await expect(t.start()).rejects.toThrow("没有这个语音服务")
+    await expect(t.voice.save({ ...input, from })).rejects.toThrow("没有实时语音服务")
+  })
+
+  test("what a chat provider's key is good for", () => {
+    const openai = (baseUrl: string) => servicesOf({ baseUrl, apiFormat: "openai" })
+    expect(openai("https://dashscope.aliyuncs.com/compatible-mode/v1")).toMatchObject({ official: true, image: { adapter: "bailian", baseUrl: "https://dashscope.aliyuncs.com" }, voice: { protocol: "qwen" } })
+    expect(openai("https://api.openai.com/v1")).toMatchObject({ official: true, voice: { url: "wss://api.openai.com/v1/realtime" } })
+    expect(openai("https://generativelanguage.googleapis.com/v1beta/openai")).toEqual({ official: true, image: { adapter: "gemini", baseUrl: "https://generativelanguage.googleapis.com" } })
+    expect(openai("https://gateway.example/v1")).toMatchObject({ official: false, image: { adapter: "openai", baseUrl: "https://gateway.example/v1" } })
+    for (const url of ["https://coding.dashscope.aliyuncs.com/v1", "https://coding-intl.dashscope.aliyuncs.com/v1", "https://api.deepseek.com/v1", "nope"]) expect(openai(url)).toBeNull()
+    expect(["gpt-image-1", "qwen-image-3.0-pro", "wan2.7-image", "wan2.6-t2i", "dall-e-3", "gemini-3-pro-image-preview"].every(isImageModel)).toBe(true)
+    expect(["qwen-max", "wan2.6-t2v", "gpt-5", "wan2.6-i2v"].some(isImageModel)).toBe(false)
+    expect(["gpt-realtime-2.1", "qwen3.5-omni-flash-realtime"].every(isVoiceModel)).toBe(true)
+    expect(["qwen3-asr-flash-realtime", "qwen-max"].some(isVoiceModel)).toBe(false)
+  })
+
   test("without a keyring the key is refused with what to do, and nothing is saved", async () => {
     const t = setup({ storage: false })
-    t.voice.save({ protocol: "openai", label: "o", url: VOICE_PRESETS.openai.url, models: ["m"], voice: "marin" })
+    await t.voice.save({ protocol: "openai", label: "o", url: VOICE_PRESETS.openai.url, models: ["m"], voice: "marin" })
     await expect(t.secure.submit(t.secure.view()!.requestId, { apiKey: KEY })).rejects.toThrow("安全存储")
     expect(t.voice.list().providers).toEqual([])
   })

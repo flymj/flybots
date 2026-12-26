@@ -5,6 +5,7 @@ import {
   supportsChangeFields,
   supportsChanges,
   supportsImagegen,
+  supportsProviderKeyReuse,
   type ImagegenAdapterKind,
   type ImagegenProviderListResult,
   type ImagegenProviderSummary,
@@ -45,6 +46,7 @@ function toProviderView(row: ImagegenProviderSummary): ImagegenProviderView {
     adapter: toAdapter(row.adapter),
     ...(typeof row.baseUrl === "string" && row.baseUrl !== "" ? { baseUrl: row.baseUrl } : {}),
     apiKeyConfigured: row.apiKeyConfigured === true,
+    ...(typeof row.keyProviderId === "string" && row.keyProviderId !== "" ? { keyProviderId: row.keyProviderId } : {}),
     models: Array.isArray(row.models) ? row.models.filter((m): m is string => typeof m === "string") : [],
     defaultModel: String(row.defaultModel ?? ""),
     defaults: {
@@ -154,6 +156,7 @@ async function applyConfirmedChange(
     if (!supportsImagegen(meta) || !supportsChanges(meta) || backend.imagegenProviders === undefined || backend.createChange === undefined || backend.decideChange === undefined) {
       return { status: "unsupported", reason: NEEDS_NEWER }
     }
+    if (args.keyProviderId !== undefined && !supportsProviderKeyReuse(meta)) return { status: "unsupported", reason: "这个 VoxLoom 版本还不能共用密钥，请先更新。" }
     const { change } = await backend.createChange({ tool, args })
     if (change.state === "pending") {
       const noFields = !Array.isArray(change.fields) || change.fields.length === 0
@@ -179,6 +182,8 @@ export async function updateImagegenProvider(
   input: {
     botId: string
     providerId: string
+    /** Use the key of this chat provider. With the other fields it also adds a provider, without asking for a key. */
+    keyProviderId?: string
     label?: string
     adapter?: ImagegenAdapterKind
     baseUrl?: string
@@ -193,6 +198,7 @@ export async function updateImagegenProvider(
 ): Promise<ImagegenProvidersListOutcome> {
   const args: Record<string, unknown> = {
     providerId: input.providerId,
+    ...(input.keyProviderId === undefined ? {} : { keyProviderId: input.keyProviderId }),
     ...(input.label === undefined ? {} : { label: input.label }),
     ...(input.adapter === undefined ? {} : { adapter: input.adapter }),
     ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
@@ -204,7 +210,7 @@ export async function updateImagegenProvider(
     ...(input.setDefault === undefined ? {} : { setDefault: input.setDefault }),
     ...(input.revision === undefined ? {} : { revision: input.revision }),
   }
-  return await applyConfirmedChange(registry, input.botId, UPDATE_IMAGEGEN_PROVIDER_TOOL, args, UPDATE_ALLOWED_KEYS, "the image provider update")
+  return await applyConfirmedChange(registry, input.botId, UPDATE_IMAGEGEN_PROVIDER_TOOL, args, input.keyProviderId === undefined ? UPDATE_ALLOWED_KEYS : new Set([...UPDATE_ALLOWED_KEYS, "apiKey"]), "the image provider update")
 }
 
 export async function rotateImagegenProviderKey(

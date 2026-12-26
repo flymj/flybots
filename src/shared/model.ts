@@ -256,6 +256,8 @@ export interface BotCapabilities {
   runUploads?: boolean
   /** The server supports operator-configured image generation providers (`supportsImagegen`). */
   imagegen?: boolean
+  /** Image generation and realtime voice can use the key a chat provider already has (`supportsProviderKeyReuse`). */
+  providerKeyReuse?: boolean
   /** Contacts with people on other computers (`supportsContacts`). */
   contacts?: boolean
   /** 1-click direct chat with active contacts (`supportsContactChat`). */
@@ -965,6 +967,8 @@ export interface ImagegenProviderView {
   adapter: ImagegenAdapterKind
   baseUrl?: string
   apiKeyConfigured: boolean
+  /** The chat provider whose key it uses; absent when it has one of its own. */
+  keyProviderId?: string
   models: string[]
   defaultModel: string
   defaults: {

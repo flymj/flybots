@@ -2,6 +2,7 @@ import { useState } from "react"
 import type { ImagegenDefaultView, ImagegenProviderView, ImagegenQuality } from "../../shared/model.ts"
 import { hostOf, withManualModel } from "../state/model-config.ts"
 import { PagedTable } from "./PagedTable.tsx"
+import { KeyLine } from "./KeyLine.tsx"
 import { Pill, RemoveButton, Segments } from "./SettingsKit.tsx"
 
 export interface ImagegenDraft { label: string; baseUrl: string; models: string[]; defaultModel: string; size: string; quality: ImagegenQuality }
@@ -20,11 +21,15 @@ interface Props {
   onEdit(draft: ImagegenDraft | null): void
   onSave(draft: ImagegenDraft): Promise<boolean>
   onRotateKey(): void
+  /** The chat provider whose key it uses, and those on the same server whose key it could use. */
+  keyLabel?: string | undefined
+  keySources?: ReadonlyArray<{ providerId: string; label: string }>
+  onShareKey?(providerId: string): void
   onRemove(): void
 }
 
 /** An image provider, the same shape as a chat model provider. */
-export function ImagegenProviderPane({ provider: p, current, canManage, edited, busy, onEdit, onSave, onRotateKey, onRemove }: Props) {
+export function ImagegenProviderPane({ provider: p, current, canManage, edited, busy, onEdit, onSave, onRotateKey, keyLabel, keySources = [], onShareKey, onRemove }: Props) {
   const [part, setPart] = useState<"models" | "connection">("models")
   const [manual, setManual] = useState("")
   const [asking, setAsking] = useState(false)
@@ -57,8 +62,8 @@ export function ImagegenProviderPane({ provider: p, current, canManage, edited, 
         <label className="field"><span>默认尺寸</span><select value={draft.size} disabled={locked} onChange={(event) => edit({ size: event.target.value })}>{[...new Set([draft.size, ...SIZES])].map((size) => <option key={size} value={size}>{size === "auto" ? "自动" : size}</option>)}</select></label>
         <label className="field"><span>默认画质</span><select value={draft.quality} disabled={locked} onChange={(event) => edit({ quality: event.target.value as ImagegenQuality })}>{QUALITIES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
         <label className="field"><span>名称</span><input type="text" value={draft.label} disabled={locked} onChange={(event) => edit({ label: event.target.value })} /></label>
-        <label className="field"><span>接口地址</span><input type="text" value={draft.baseUrl} disabled={locked} spellCheck={false} onChange={(event) => edit({ baseUrl: event.target.value })} /></label>
-        <div className="settings-foot"><span>API 密钥 <span className="muted">{p.apiKeyConfigured ? "已保存" : "还没有"}</span></span>{canManage && <button type="button" disabled={busy} onClick={onRotateKey}>{p.apiKeyConfigured ? "更换密钥…" : "填写密钥…"}</button>}</div>
+        <label className="field"><span>接口地址</span><input type="text" value={draft.baseUrl} disabled={locked || p.keyProviderId !== undefined} spellCheck={false} onChange={(event) => edit({ baseUrl: event.target.value })} /></label>
+        <KeyLine configured={p.apiKeyConfigured} shared={p.keyProviderId === undefined ? undefined : keyLabel ?? p.keyProviderId} sources={keySources} canManage={canManage} busy={busy || edited !== null} onRotate={onRotateKey} onShare={onShareKey} />
         {canManage && <div className="settings-actions is-start"><RemoveButton label="删除服务商" confirm="确认删除" asking={asking} busy={busy} onAsk={setAsking} onRemove={() => { setAsking(false); onRemove() }} /></div>}
       </div>}
       {imagegenChanged(p, edited) && <div className="settings-save">

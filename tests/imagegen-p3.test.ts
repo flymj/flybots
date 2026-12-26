@@ -149,4 +149,22 @@ describe("imagegen IPC validators & main-process admin (P3)", () => {
     expect(removed.status).toBe("ok")
     if (removed.status === "ok") expect(removed.providers).toHaveLength(0)
   })
+
+  test("a provider with a chat provider's key is added without a key window, and only then may the key line change", async () => {
+    const sent: unknown[] = []
+    const change = { ...pendingKeyChange("update_imagegen_provider"), fields: [] }
+    let reuse = true
+    const backend = {
+      meta: async () => ({ capabilities: { imagegen: true, changes: true, ...(reuse ? { providerKeyReuse: true } : {}) } }),
+      createChange: async (input: unknown) => { sent.push(input); return { change } },
+      decideChange: async (_id: string, input: { decision: string }) => { sent.push(input.decision); return { ...change, state: "applied" } },
+      imagegenProviders: async () => ({ revision: 2, defaultImagegen: null, providers: [{ providerId: "p-image", label: "P", adapter: "openai", apiKeyConfigured: true, keyProviderId: "p", models: ["m"], defaultModel: "m", defaults: { size: "auto", quality: "auto" } }] }),
+    } as unknown as Partial<AgentBackend>
+    const input = parsers[CHANNELS.imagegenUpdate]({ botId: "voxloom", providerId: "p-image", keyProviderId: "p", label: "P", adapter: "openai", baseUrl: "https://gateway.example/v1", models: ["m"] })
+    expect(await updateImagegenProvider(mockRegistry(backend), input)).toMatchObject({ status: "ok", providers: [{ keyProviderId: "p" }] })
+    expect(sent).toMatchObject([{ args: { keyProviderId: "p" } }, "approve"])
+    await expect(updateImagegenProvider(mockRegistry(backend), { botId: "voxloom", providerId: "p-image", label: "Q" })).rejects.toThrow("nothing was applied")
+    reuse = false
+    expect(await updateImagegenProvider(mockRegistry(backend), input)).toMatchObject({ status: "unsupported" })
+  })
 })

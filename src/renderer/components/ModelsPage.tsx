@@ -3,6 +3,7 @@ import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT, modelsLoading } from "../stat
 import { isChanged, keptCapabilities, modelOf, modelsWithoutProvider, type ProviderDraft } from "../state/model-config.ts"
 import type { AppStatus, BotView, ImagegenDefaultView, ImagegenProviderView, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 import { imagegenChanged, ImagegenProviderPane, type ImagegenDraft } from "./ImagegenProviderPane.tsx"
+import { keySources } from "../../shared/provider-services.ts"
 import type { VoiceSettingsView } from "../../shared/voice.ts"
 import { voiceChanged, VoiceProviderPane, type VoiceDraft } from "./VoiceProviderPane.tsx"
 import { ModelProviderPane } from "./ModelProviderPane.tsx"
@@ -228,6 +229,18 @@ export function ModelsPage({ bot, engines = [], onEngine, status, refreshKey = 0
     return true
   }
 
+  const shareImagegenKey = async (p: ImagegenProviderView, keyProviderId: string): Promise<void> => {
+    if (botId === null) return
+    setImagegenBusyId(p.providerId); setFeedback(null)
+    const r = await window.flybots.updateImagegenProvider({ botId, providerId: p.providerId, keyProviderId, ...(imagegenRevision === undefined ? {} : { revision: imagegenRevision }) })
+    setImagegenBusyId(null)
+    if (!r.ok) { warn(r.error); return }
+    if (r.value.status === "unsupported") { setFeedback({ tone: "warn", text: r.value.reason }); return }
+    setImagegenProviders(r.value.providers)
+    setImagegenRevision(r.value.revision)
+    say("已改用同一个密钥，原来单独保存的已删除。")
+  }
+
   const rotateImagegenKey = async (p: ImagegenProviderView): Promise<void> => {
     if (botId === null) return
     setImagegenBusyId(p.providerId); setFeedback(null)
@@ -297,6 +310,8 @@ export function ModelsPage({ bot, engines = [], onEngine, status, refreshKey = 0
   const defaultModel = list.find((model) => model.isDefault)
   const canPick = known.length > 0 || chatModels.length > 0
   const images = imagegenProviders ?? []
+  const sharing = bot.capabilities?.providerKeyReuse === true
+  const sourcesAt = (kind: "image" | "voice", at: string | undefined) => (sharing && at !== undefined ? keySources(known, kind, at) : [])
   const sources = [
     ...known.map((p) => ({ key: `chat:${p.providerId}`, label: p.label, count: p.models.length, changed: drafts[p.providerId] != null && isChanged(p, drafts[p.providerId]!), pane: <ModelProviderPane key={`chat:${p.providerId}`} provider={p} models={list} edited={drafts[p.providerId] ?? null} busy={providerBusyId === p.providerId}
       onEdit={(draft) => setDrafts((current) => ({ ...current, [p.providerId]: draft }))} onDiscover={() => discover(p)} onSave={(draft) => saveProvider(p, draft)}
@@ -305,10 +320,12 @@ export function ModelsPage({ bot, engines = [], onEngine, status, refreshKey = 0
   ]
   const imageSources = images.map((p) => ({ key: `image:${p.providerId}`, label: p.label, count: p.models.length, changed: imagegenChanged(p, imagegenDrafts[p.providerId] ?? null), pane: <ImagegenProviderPane key={`image:${p.providerId}`} provider={p} current={imagegenDefault} canManage={imagegenCanManage} edited={imagegenDrafts[p.providerId] ?? null} busy={imagegenBusyId === p.providerId}
     onEdit={(draft) => setImagegenDrafts((current) => ({ ...current, [p.providerId]: draft }))} onSave={(draft) => saveImagegenProvider(p, draft)}
+    keyLabel={known.find((item) => item.providerId === p.keyProviderId)?.label} keySources={sourcesAt("image", p.baseUrl)} onShareKey={(id) => { void shareImagegenKey(p, id) }}
     onRotateKey={() => { void rotateImagegenKey(p) }} onRemove={() => { void deleteImagegenProvider(p.providerId) }} /> }))
   const voices = voice?.providers ?? []
   const voiceSources = voices.map((p) => ({ key: `voice:${p.id}`, label: p.label, count: p.models.length, changed: voiceChanged(p, voiceDrafts[p.id] ?? null), pane: <VoiceProviderPane key={`voice:${p.id}`} provider={p} current={voice?.current ?? null} edited={voiceDrafts[p.id] ?? null} busy={voiceBusy}
     onEdit={(draft) => setVoiceDrafts((current) => ({ ...current, [p.id]: draft }))} onSave={(draft) => saveVoice(() => window.flybots.saveVoiceProvider({ id: p.id, protocol: p.protocol, ...draft }), p.label)}
+    keySources={sourcesAt("voice", p.url)} onShareKey={(providerId) => { void saveVoice(() => window.flybots.saveVoiceProvider({ id: p.id, label: p.label, protocol: p.protocol, url: p.url, models: p.models, voice: p.voice, from: { botId: bot.id, providerId } }), p.label) }}
     onRotateKey={() => { void saveVoice(() => window.flybots.changeVoiceKey(p.id), p.label) }} onRemove={() => { setPicked(null); void changeVoice(() => window.flybots.removeVoiceProvider(p.id), "已删除。") }} /> }))
   const everySource = [...sources, ...imageSources, ...voiceSources]
   const shown = everySource.find((source) => source.key === picked) ?? everySource[0]
@@ -362,7 +379,7 @@ export function ModelsPage({ bot, engines = [], onEngine, status, refreshKey = 0
         </div>}
         {imagegenUnsupported === null && imagegenProviders !== null && (images.length === 0 || (imagegenCanManage && onAddImagegen !== undefined)) && <SettingsRow title="生图服务商" detail="添加 OpenAI、阿里云百炼或 Google Gemini 后，Agent 可以直接在对话里画图。"
           control={imagegenCanManage && onAddImagegen !== undefined ? <button type="button" onClick={onAddImagegen}>添加…</button> : undefined} />}
-        {onAddVoice !== undefined && voice !== null && <SettingsRow title="实时语音" detail={voices.length === 0 ? "添加阿里云百炼或 OpenAI 的实时语音模型后，就能在对话里和 Agent 打电话。" : "只在这台电脑上使用，密钥也保存在这台电脑上。"} control={<button type="button" onClick={onAddVoice}>添加…</button>} />}
+        {onAddVoice !== undefined && voice !== null && <SettingsRow title="实时语音" detail={voices.length === 0 ? "添加阿里云百炼或 OpenAI 的实时语音模型后，就能在对话里和 Agent 打电话。" : "只在这台电脑上使用。可以共用对话服务商的密钥，也可以单独输入。"} control={<button type="button" onClick={onAddVoice}>添加…</button>} />}
         {imagegenUnsupported !== null && <SettingsRow title="生图服务商" detail={<span role="status">{imagegenUnsupported}</span>} />}
       </SettingsGroup>
 

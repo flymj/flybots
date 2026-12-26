@@ -5,6 +5,7 @@
 export type VoiceProtocol = "openai" | "qwen"
 export const VOICE_PROTOCOLS: readonly VoiceProtocol[] = ["qwen", "openai"]
 
+export interface VoiceKeySource { botId: string; providerId: string; /** Its name when it was chosen. */ label: string }
 export interface VoiceProviderView {
   id: string
   label: string
@@ -12,12 +13,14 @@ export interface VoiceProviderView {
   url: string
   models: string[]
   voice: string
+  /** The chat provider whose key it uses: the engine that keeps the key opens the connection. Absent when it has a key of its own here. */
+  from?: VoiceKeySource
   hasKey: boolean
 }
 export interface VoiceDefault { id: string; model: string }
 export interface VoiceSettingsView { providers: VoiceProviderView[]; current: VoiceDefault | null }
 
-export interface VoiceProviderInput { /** Absent: a new one. */ id?: string; label: string; protocol: VoiceProtocol; url: string; models: string[]; voice: string }
+export interface VoiceProviderInput { /** Absent: a new one. */ id?: string; label: string; protocol: VoiceProtocol; url: string; models: string[]; voice: string; /** Use this chat provider's key; the address is then the provider's own. */ from?: { botId: string; providerId: string } }
 /** `awaiting_key`: nothing is saved until the key is typed in the secure-input window; it ends with `changeId`. */
 export type VoiceSaveOutcome = { status: "saved"; settings: VoiceSettingsView } | { status: "awaiting_key"; changeId: string } | { status: "busy"; message: string }
 

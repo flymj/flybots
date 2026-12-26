@@ -329,3 +329,61 @@ browserTest("realtime voice stands beside the chat providers: models, the defaul
     await dialog.waitFor({ state: "detached" })
   })
 })
+
+const sharedKeys = voiceModels
+  .replace('import { AddVoiceDialog }', 'import { AddImagegenDialog } from "../src/renderer/components/AddImagegenDialog.tsx"\n  import { AddVoiceDialog }')
+  .replace('let providers = [', `let images = [{ providerId: "old", label: "旧的生图", adapter: "bailian", baseUrl: "https://dashscope.aliyuncs.com", apiKeyConfigured: true, models: ["qwen-image-3.0"], defaultModel: "qwen-image-3.0", defaults: { size: "1024x1024", quality: "standard" } }]
+  const imageList = () => ok({ status: "ok", revision: 7, defaultImagegen: null, providers: images, canManage: true })
+  let providers = [
+    { providerId: "plan", label: "编程套餐", baseUrl: "https://coding.dashscope.aliyuncs.com/v1", apiFormat: "openai", apiKeyConfigured: true, models: ["qwen-coder"], sharedModels: [] },
+    { providerId: "bailian", label: "我的百炼", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", apiFormat: "openai", apiKeyConfigured: true, models: ["qwen-max"], sharedModels: [] },`)
+  .replace('listImagegenProviders: () => ok({ status: "unsupported", reason: "none" }),', `listImagegenProviders: imageList,
+    discoverStoredProvider: () => ok({ status: "listed", models: ["b", "gpt-image-9", "gpt-realtime-9"] }),
+    updateImagegenProvider: (input) => { window.updates.push(input); images = [...images.filter((p) => p.providerId !== input.providerId), { ...images.find((p) => p.providerId === input.providerId), ...input, apiKeyConfigured: true, defaults: { size: "1024x1024", quality: "standard" } }]; return imageList() },`)
+  .replace("capabilities: {}", "capabilities: { imagegen: true, providerKeyReuse: true }")
+  .replace('return input.id === undefined ? ok({ status: "awaiting_key", changeId: "k1" })', 'return input.id === undefined && input.from === undefined ? ok({ status: "awaiting_key", changeId: "k1" })')
+  .replace("const [adding, setAdding] = useState(false)", "const [adding, setAdding] = useState(false)\n    const [picture, setPicture] = useState(false)\n    const [refresh, setRefresh] = useState(0)")
+  .replace(/onAddImagegen=\{noop\} (?=onModelChanged=\{noop\} voice)/u, "refreshKey={refresh} onAddImagegen={() => setPicture(true)} ")
+  .replace("{adding && <AddVoiceDialog ", '<AddImagegenDialog open={picture} botId="voxloom" shareKeys onClose={() => setPicture(false)} onConfigured={() => setRefresh((n) => n + 1)} />\n      {adding && <AddVoiceDialog botId="voxloom" ')
+
+browserTest("pictures and voice use the key a chat provider already has, and nobody types it again", async () => {
+  await withPage(sharedKeys, async (page) => {
+    const updates = () => page.evaluate(() => (window as any).updates)
+    const shot = async (name: string): Promise<void> => { if (process.env.FLYBOTS_SHOTS) await page.screenshot({ path: `${process.env.FLYBOTS_SHOTS}/${name}.png` }) }
+    await page.setViewportSize({ width: 1000, height: 860 })
+    await page.locator(".settings-item", { hasText: "生图服务商" }).getByRole("button", { name: "添加…" }).click()
+    const picture = page.getByRole("dialog", { name: "添加生图服务商" })
+    const key = picture.getByLabel("密钥")
+    expect(await key.locator("option").allTextContents()).toEqual(["用“我的百炼”的密钥", "用“One”的密钥", "用“Two”的密钥", "另外输入一个密钥"])
+    await picture.getByText("编程套餐（Coding Plan）的密钥只能用于编程模型").waitFor()
+    await picture.getByRole("checkbox", { name: "qwen-image-3.0-pro" }).waitFor()
+    await shot("add-image")
+    // Another server says itself which models it has.
+    await key.selectOption({ label: "用“One”的密钥" })
+    await picture.getByRole("checkbox", { name: "gpt-image-9" }).waitFor()
+    expect(await picture.getByRole("checkbox", { name: "gpt-realtime-9" }).count()).toBe(0)
+    await key.selectOption({ label: "用“我的百炼”的密钥" })
+    await picture.getByRole("checkbox", { name: "qwen-image-3.0-pro" }).waitFor()
+    await picture.getByRole("button", { name: "添加", exact: true }).last().click()
+    await picture.getByText("用的是“我的百炼”的密钥").waitFor()
+    expect((await updates())[0]).toMatchObject({ providerId: "bailian-image", keyProviderId: "bailian", adapter: "bailian", baseUrl: "https://dashscope.aliyuncs.com" })
+    await picture.getByRole("button", { name: "完成" }).click()
+
+    // One that was set up with a key of its own can change over.
+    const sources = page.getByRole("navigation", { name: "服务商" })
+    await sources.getByRole("button", { name: /^旧的生图/ }).click()
+    await page.getByRole("button", { name: "图片和连接" }).click()
+    await page.getByRole("button", { name: "改用“我的百炼”的密钥" }).click()
+    await page.locator(".settings-foot").getByText("用的是“我的百炼”的密钥").waitFor()
+    expect((await updates())[1]).toEqual({ botId: "voxloom", providerId: "old", keyProviderId: "bailian", revision: 7 })
+    await shot("shared-key")
+
+    await page.locator(".settings-item", { hasText: "实时语音" }).getByRole("button", { name: "添加…" }).click()
+    const voice = page.getByRole("dialog", { name: "添加实时语音模型" })
+    expect(await voice.getByLabel("模型 ID").inputValue()).toBe("qwen3.5-omni-flash-realtime")
+    await shot("add-voice")
+    await voice.getByRole("button", { name: "添加", exact: true }).click()
+    await voice.waitFor({ state: "detached" })
+    expect((await updates())[2]).toMatchObject({ protocol: "qwen", from: { botId: "voxloom", providerId: "bailian" } })
+  })
+})

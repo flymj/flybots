@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react"
 import type { ImagegenAdapterKind, ImagegenQuality } from "../../shared/model.ts"
 import { Modal } from "./BundleDialogs.tsx"
+import { servicesOf } from "../../shared/provider-services.ts"
+import { useKeySource } from "../hooks/use-key-source.ts"
+import { KeySourceField } from "./KeySourceField.tsx"
 import { Segments, SettingsDetails, SettingsSwitch } from "./SettingsKit.tsx"
 
 interface AdapterPreset {
@@ -64,12 +67,23 @@ const QUALITY_CHOICES: readonly { value: ImagegenQuality; label: string }[] = [
 interface Props {
   open: boolean
   botId: string | null
+  /** The engine can use the key of a chat provider for pictures. */
+  shareKeys?: boolean
   onClose(): void
   onConfigured(): void
 }
 
-/** Add an image generation provider (OpenAI, Bailian, or Gemini). API key is always entered in the secure-input window. */
-export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props) {
+/** An id nobody has yet: adding must not replace a provider that is already there. */
+const freeId = (wanted: string, taken: readonly string[]): string => {
+  let id = wanted
+  for (let n = 2; taken.includes(id); n += 1) id = `${wanted}-${n}`
+  return id
+}
+
+/** Add an image generation provider (OpenAI, Bailian, or Gemini), with the key of a configured chat provider or one typed in the secure-input window. */
+export function AddImagegenDialog({ open, botId, shareKeys = false, onClose, onConfigured }: Props) {
+  const keys = useKeySource(open && shareKeys ? botId : null, "image")
+  const shared = keys.source
   const [adapter, setAdapter] = useState<AdapterPreset["adapter"]>("openai")
   const [providerId, setProviderId] = useState(PRESETS[0]!.providerId)
   const [label, setLabel] = useState(PRESETS[0]!.label)
@@ -100,6 +114,20 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
     setCustomModel("")
     setError(null)
   }
+
+  // A chosen provider says which service it is and what it is called.
+  useEffect(() => {
+    if (shared === null) return
+    const service = servicesOf(shared)!
+    applyPreset(service.image!.adapter)
+    setProviderId(`${shared.providerId.slice(0, 110)}-image`)
+    setLabel(shared.label); setBaseUrl(service.image!.baseUrl)
+    if (!service.official) { setModels([]); setDefaultModel("") }
+  }, [shared?.providerId, open])
+  useEffect(() => {
+    if (shared === null || !keys.found?.length) return
+    setModels(keys.found.slice(0, 64)); setDefaultModel(keys.found[0]!)
+  }, [keys.found])
 
   useEffect(() => {
     if (!open) {
@@ -145,6 +173,7 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
 
   const canSubmit =
     phase === "form" &&
+    keys.sources !== null &&
     providerId.trim() !== "" &&
     label.trim() !== "" &&
     baseUrl.trim() !== "" &&
@@ -155,7 +184,7 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
     setPhase("creating")
     setError(null)
     setNotice(null)
-    const r = await window.flybots.addImagegenProvider({
+    const values = {
       botId,
       providerId: providerId.trim(),
       label: label.trim(),
@@ -167,7 +196,22 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
       quality,
       ...(preset.watermarkOption ? { watermark } : {}),
       setDefault,
-    })
+    }
+    if (shared !== null) {
+      const listed = await window.flybots.listImagegenProviders(botId)
+      const taken = listed.ok && listed.value.status === "ok" ? listed.value.providers.map((p) => p.providerId) : []
+      const added = await window.flybots.updateImagegenProvider({ ...values, providerId: freeId(values.providerId, taken), keyProviderId: shared.providerId })
+      if (!added.ok || added.value.status === "unsupported") {
+        setPhase("form")
+        setError(added.ok ? (added.value as { reason: string }).reason : added.error.message)
+        return
+      }
+      setPhase("done")
+      setNotice(`已添加，用的是“${shared.label}”的密钥。现在可以在对话里让 Agent 画图。`)
+      onConfigured()
+      return
+    }
+    const r = await window.flybots.addImagegenProvider(values)
     if (!r.ok) {
       setPhase("form")
       setError(r.error.message)
@@ -182,26 +226,29 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
     setPhase("awaiting_key")
   }
 
-  const candidateModels = [...new Set([...preset.models, ...models])]
+  const known = shared === null || servicesOf(shared)!.official
+  const candidateModels = [...new Set([...(known ? preset.models : keys.found ?? []), ...models])]
   const busy = phase === "creating" || phase === "awaiting_key"
 
   return (
     <Modal title="添加生图服务商" busy={busy} onClose={onClose}>
       {phase === "done" ? <p role="status">{notice}</p> : (
         <div className="settings-form">
-          <p className="muted">添加后，Agent 可以直接在对话里画图。密钥在下一步的安全窗口里输入，Flybots 不保存。</p>
-          <Segments label="服务商类型" value={adapter} onChange={applyPreset} options={PRESETS.map((item) => ({ value: item.adapter, label: item.name, disabled: busy }))} />
+          <p className="muted">添加后，Agent 可以直接在对话里画图。{shared === null && "密钥在下一步的安全窗口里输入，Flybots 不保存。"}</p>
+          <KeySourceField state={keys} disabled={busy} />
+          {shared === null && <Segments label="服务商类型" value={adapter} onChange={applyPreset} options={PRESETS.map((item) => ({ value: item.adapter, label: item.name, disabled: busy }))} />}
           <label className="field">
             <span>名称</span>
             <input type="text" value={label} disabled={busy} onChange={(e) => setLabel(e.target.value)} />
           </label>
-          <label className="field">
+          {shared === null && <label className="field">
             <span>接口地址</span>
             <input type="text" value={baseUrl} disabled={busy} spellCheck={false} onChange={(e) => setBaseUrl(e.target.value)} />
             <span className="muted field-hint">{preset.urlHint}</span>
-          </label>
+          </label>}
           <div className="field">
             <span>模型（已选 {models.length}）</span>
+            {!known && candidateModels.length === 0 && <span className="muted field-hint">{keys.found === null ? "正在读取它的模型…" : "没有在它的模型列表里认出生图模型。如果你确定它有，可以在下面填写名称。"}</span>}
             <div className="settings-rows settings-pick">
               {candidateModels.map((id) => <div className="model-line" key={id}><label>
                 <input type="checkbox" checked={models.includes(id)} disabled={busy} onChange={(e) => toggleModel(id, e.target.checked)} /><span>{id}</span>
@@ -249,7 +296,7 @@ export function AddImagegenDialog({ open, botId, onClose, onConfigured }: Props)
       <div className="settings-modal-foot">
         {phase === "done" ? <button type="button" className="primary" onClick={onClose}>完成</button> : <>
           <button type="button" disabled={phase === "creating"} onClick={onClose}>{phase === "awaiting_key" ? "先关闭，稍后再输入" : "取消"}</button>
-          <button type="button" className="primary" disabled={!canSubmit} onClick={() => { void submit() }}>下一步：输入密钥…</button>
+          <button type="button" className="primary" disabled={!canSubmit} onClick={() => { void submit() }}>{shared === null ? "下一步：输入密钥…" : "添加"}</button>
         </>}
       </div>
     </Modal>
