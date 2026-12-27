@@ -316,13 +316,13 @@ final class A2aImportService {
         }
     }
 
-    func paste() throws -> [String: Any] {
+    func paste() throws -> String {
         guard let text = UIPasteboard.general.string,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw QcaFailure(code: "empty_pasteboard",
                              message: "The pasteboard has no text. Copy the connection from the Agent owner's Share dialog, then try again.", status: 0)
         }
-        return try importConnection(text)
+        return text
     }
 
     func remove(_ botId: String) throws {

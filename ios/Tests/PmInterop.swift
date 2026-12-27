@@ -9,6 +9,11 @@ import CryptoKit
         fflush(stdout)
         guard let origin = readLine(), let text = readLine() else { throw PMError.invalid }
         var book = PMBook()
+        guard PMCard.isInvitation(" \n" + text + "\n"),
+              !PMCard.isInvitation(#"{"format":"flybots.a2a.v1"}"#),
+              !PMCard.isInvitation("https://example.org/fly.pm.v1."),
+              PMCard.isInvitation("fly.pm.v2.invalid"),
+              (try? book.add("fly.pm.v2.invalid")) == nil, book.contacts.isEmpty else { throw PMError.invalid }
         let contactId = try book.add(text)
         let duplicate = try book.add(text)
         guard duplicate == contactId, book.contacts.count == 1,

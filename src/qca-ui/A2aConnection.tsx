@@ -23,14 +23,15 @@ export function A2aImportDialog({ api, scan, paste, onClose }: {
       <h2>{title}</h2>
       <p className="qdialog-sub peer-instructions">
         {peer ? <>Ask the owner of <strong>{peer.name}</strong> for a fresh Share card if its address or key changed.</>
+          : scan ? "Scan or paste an Aerie PM invitation or a Flybots Share card from someone you trust."
           : "Get the agent’s A2A Share card from someone you trust. No Qoder account is needed."}
       </p>
       <div className="peer-import" aria-busy={busy}>
         {scan && <button type="button" disabled={busy} aria-label="Scan QR" onClick={() => api.a2aImport?.("scan")}>
-          <Icon name="scan" size={21} /><span>Scan QR<small>Use the camera to read the Share card.</small></span>
+          <Icon name="scan" size={21} /><span>Scan QR<small>Point the camera at the agent’s QR code.</small></span>
         </button>}
         {paste && <button type="button" disabled={busy} aria-label="Paste connection" onClick={() => api.a2aImport?.("paste")}>
-          <Icon name="copy" size={21} /><span>Paste connection<small>Copy the connection from the Share card first.</small></span>
+          <Icon name="copy" size={21} /><span>Paste connection<small>Copy the connection from the owner first.</small></span>
         </button>}
       </div>
       {busy && <div className="peer-status" role="status"><span className="spinner" aria-hidden="true" />Importing…</div>}

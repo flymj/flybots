@@ -9,7 +9,7 @@
 // the core module after this file was first loaded).
 import type { AgentModelOption } from "../shared/agent-settings.ts"
 import type { QcaAttachment } from "../qca-ui/gateway.ts"
-import type { A2aBot, A2aImportResult, AccountState } from "../qca-ui/a2a-model.ts"
+import type { A2aBot, AgentImportOutcome, AccountState } from "../qca-ui/a2a-model.ts"
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { verifyA2aImport } from "./a2a-transport.ts"
 import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
@@ -58,8 +58,8 @@ export interface MobileQcaPlugin {
   /** Opens the OS-owned PM sheet. No card, address, key or result crosses the bridge. */
   pmLinks(): Promise<void>
   a2aBots(): Promise<{ bots: A2aBot[] }>
-  a2aScan(): Promise<A2aImportResult>
-  a2aPaste(): Promise<A2aImportResult>
+  a2aScan(): Promise<AgentImportOutcome>
+  a2aPaste(): Promise<AgentImportOutcome>
   a2aFinishImport(options: { pendingId: string; accept: boolean }): Promise<void>
   a2aRemove(options: { botId: string }): Promise<void>
   a2aRequest(options: A2aRequestInput): Promise<A2aRequestResult>

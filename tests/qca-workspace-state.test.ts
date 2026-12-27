@@ -1526,6 +1526,22 @@ describe("a2a foreground reconcile (Task 4 spec)", () => {
 })
 
 describe("a2a import navigation guard (hook)", () => {
+  for (const method of ["scan", "paste"] as const) {
+    test(`a native PM ${method} closes the importer without replacing a bot or losing a draft`, async () => {
+      const open = async () => ({ pmOpened: true as const })
+      await withForegroundWorkspace(async ({ api }) => {
+        const bots = api().state.a2a?.bots
+        api().dispatch({ type: "draft", sessionId: "a2a-sess", text: "keep this" })
+        api().dispatch({ type: "a2aImport", open: true })
+        api().a2aImport?.(method)
+        await settle()
+        expect(api().state.a2a?.import).toEqual({ open: false, busy: false })
+        expect(api().state.a2a?.bots).toEqual(bots)
+        expect(api().state.selectedSessionId).toBe("a2a-sess")
+        expect(api().state.drafts["a2a-sess"]).toBe("keep this")
+      }, { a2aScan: open, a2aPaste: open })
+    })
+  }
   test("refreshing the selected peer resumes its existing task and preserves the draft", async () => {
     await withForegroundWorkspace(async ({ api }) => {
       api().dispatch({ type: "draft", sessionId: "a2a-sess", text: "continue here" })

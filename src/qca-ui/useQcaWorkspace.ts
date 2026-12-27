@@ -361,6 +361,7 @@ export type WorkspaceAction =
   | { type: "a2aImportStarted" }
   | { type: "a2aImportError"; message: string }
   | { type: "a2aImportOk"; bot: A2aBot }
+  | { type: "pmImportOpened" }
   | { type: "a2aRemoved"; botId: string }
   | { type: "a2aRunStarted"; sessionId: string; runId: string; revision: number }
   | { type: "a2aAnswerDraft"; sessionId: string; runId: string; question: string; text: string }
@@ -847,6 +848,10 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "a2aImportError": {
       const held = state.a2a ?? emptyA2aList()
       return { ...state, a2a: { ...held, import: { ...held.import, busy: false, error: action.message } } }
+    }
+    case "pmImportOpened": {
+      const held = state.a2a ?? emptyA2aList()
+      return { ...state, a2a: { ...held, import: { open: false, busy: false } } }
     }
     case "a2aImportOk": {
       const held = state.a2a ?? emptyA2aList()
@@ -2062,7 +2067,12 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     if (!method || stateRef.current.a2a?.import.busy) return
     dispatch({ type: "a2aImportStarted" })
     void method.call(gateway).then(
-      ({ bot }) => {
+      result => {
+        if ("pmOpened" in result) {
+          dispatch({ type: "pmImportOpened" })
+          return
+        }
+        const { bot } = result
         // A re-import replaces the stored credential: the cached backend must go.
         a2aBackends.current.delete(bot.id)
         a2aAgents.current.delete(bot.id)

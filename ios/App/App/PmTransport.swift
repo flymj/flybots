@@ -38,6 +38,12 @@ struct PMCard: Codable, Equatable {
     let expires: Int64
     var fingerprint: String { (try? Data(pmURL: publicKey, size: 32).pmFingerprint) ?? "" }
 
+    // This only selects the importer. Even an unsupported PM version must
+    // stay out of the HTTPS credential replacement path.
+    static func isInvitation(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("fly.pm.")
+    }
+
     static func parse(_ invitation: String) throws -> (PMCard, String) {
         let prefix = "fly.pm.v1."
         guard invitation.hasPrefix(prefix), invitation.utf8.count <= 2048 else { throw PMError.invalid }

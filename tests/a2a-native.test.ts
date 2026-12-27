@@ -183,6 +183,15 @@ describe("the native transport keeps the credential boundary", () => {
 })
 
 describe("the native import stores secrets and returns a bot view only", () => {
+  test("the common scanner and pasteboard route invitations to the native PM book", () => {
+    const plugin = read("FlybotsQcaPlugin.swift")
+    expect(plugin).toContain("self.importAgent(text)")
+    expect(plugin).toContain("self.importAgent(self.a2aImport.paste())")
+    expect(plugin).toContain("PMCard.isInvitation(text)")
+    expect(plugin).toContain('return ["pmOpened": true]')
+    expect(plugin).toContain("try a2aImport.importConnection(text)")
+  })
+
   test("paste reads the system pasteboard; scan uses the QR metadata output", () => {
     const source = read("A2aImport.swift")
     expect(source).toContain("UIPasteboard.general.string")

@@ -549,22 +549,41 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     // The web layer can present the native sheet, but cannot read its contacts, keys or messages.
     @objc func pmLinks(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
-        guard call.options.keys.isEmpty, let host = bridge?.viewController, host.presentedViewController == nil else {
-            call.reject("Close the current sheet and try again.", "unavailable")
+        guard call.options.keys.isEmpty else {
+            call.reject("Open Agent links without parameters.", "invalid_request")
             return
         }
-        do {
-            let store = try PMStore()
-            let view = PMLinksView(store: store) { [weak host] in
-                guard let sheet = host?.presentedViewController, sheet.presentedViewController == nil,
-                      await Self.cameraAllowed() else { return nil }
-                return await Self.scan(from: sheet, hint: "Scan the Agent invitation from the owner.")
-            }
-            host.present(UIHostingController(rootView: view), animated: true)
-            call.resolve()
-        } catch {
-            call.reject("Unlock your phone and try opening Agent links again.", "unavailable")
+        run(call) { try self.presentPMLinks(); return [:] }
+    }
+
+    private func presentPMLinks(invitation: String? = nil) throws {
+        guard let host = bridge?.viewController, host.presentedViewController == nil else {
+            throw QcaFailure(code: "unavailable", message: "Close the current sheet and try again.", status: 0)
         }
+        guard let store = try? PMStore() else {
+            throw QcaFailure(code: "unavailable", message: "Unlock your phone and try opening Agent links again.", status: 0)
+        }
+        var selected: String?
+        if let invitation {
+            selected = store.importInvitation(invitation)
+            guard selected != nil else {
+                throw QcaFailure(code: "invalid_request", message: store.notice, status: 0)
+            }
+        }
+        let view = PMLinksView(store: store, selected: selected) { [weak host] in
+            guard let sheet = host?.presentedViewController, sheet.presentedViewController == nil,
+                  await Self.cameraAllowed() else { return nil }
+            return await Self.scan(from: sheet, hint: "Scan the Agent invitation from the owner.")
+        }
+        host.present(UIHostingController(rootView: view), animated: true)
+    }
+
+    private func importAgent(_ text: String) throws -> [String: Any] {
+        if PMCard.isInvitation(text) {
+            try presentPMLinks(invitation: text)
+            return ["pmOpened": true]
+        }
+        return try a2aImport.importConnection(text)
     }
 
     @objc func a2aScan(_ call: CAPPluginCall) {
@@ -587,7 +606,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             do {
-                call.resolve(try self.a2aImport.importConnection(text))
+                call.resolve(try self.importAgent(text))
             } catch let failure as QcaFailure {
                 call.reject(failure.message, failure.code)
             } catch let failure as KeychainStore.KeychainFailure {
@@ -600,7 +619,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func a2aPaste(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
-        run(call) { try self.a2aImport.paste() }
+        run(call) { try self.importAgent(self.a2aImport.paste()) }
     }
 
     @objc func a2aFinishImport(_ call: CAPPluginCall) {

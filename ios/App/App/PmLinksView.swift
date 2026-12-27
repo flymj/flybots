@@ -54,6 +54,10 @@ import CryptoKit
         catch { notice = "Could not save. Check device storage and unlock the phone." }
         return false
     }
+    func importInvitation(_ text: String) -> String? {
+        var id: String?
+        return change({ id = try $0.add(text) }) ? id : nil
+    }
     func retryOfficial() {
         readinessGate.reset()
         officialAvailable = false
@@ -117,12 +121,16 @@ import CryptoKit
     @State private var selected: String?
     @State private var custom = ""
     @State private var drafts: [String:String] = [:]
+    init(store: PMStore, selected: String? = nil, scan: @escaping @MainActor () async -> String?) {
+        self.store = store
+        _selected = State(initialValue: selected)
+        self.scan = scan
+    }
     private var contact: PMContact? { store.book.contacts.first { $0.id == selected } }
 
     private func add(_ text: String?) {
         guard let text else { store.notice = "Scan a PM invitation or copy it before adding."; return }
-        var id: String?
-        if store.change({ id = try $0.add(text) }) { selected = id }
+        if let id = store.importInvitation(text) { selected = id }
     }
     private func network(_ value: String) {
         if store.change({
@@ -140,7 +148,13 @@ import CryptoKit
                 if let contact {
                     Section {
                         Text(contact.card.fingerprint).font(.caption.monospaced())
-                        Text(contact.state == "pending" ? "Waiting for the owner to authorize this device" : contact.state.capitalized)
+                        if contact.state == "pending" && contact.proof != nil {
+                            Text(contact.card.expires <= PMIdentity.now
+                                ? "Invitation expired before pairing. Ask the owner for a new code."
+                                : "Saved on this phone. The pairing request has not reached the owner yet.")
+                        } else {
+                            Text(contact.state == "pending" ? "Waiting for the owner to authorize this device" : contact.state.capitalized)
+                        }
                         Button("Refresh") { Task { await store.refresh(contact.id, retry: true) } }.disabled(store.syncing)
                     }
                     if contact.state == "active" { Section("New request") { composer(contact, nil) } }

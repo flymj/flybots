@@ -22,6 +22,9 @@ export type A2aBot = {
 /** A QR scan or pasteboard import returns the bot view only — never the connection string's key or pin. */
 export type A2aImportResult = { bot: A2aBot }
 
+/** PM invitations open a native contact. Its address and proof never enter the web layer. */
+export type AgentImportOutcome = A2aImportResult | { pmOpened: true }
+
 /** What the badge beside a name says. */
 export const peerKind = (bot: A2aBot): string => bot.kind === "account" ? "Account" : "A2A"
 
