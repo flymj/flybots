@@ -10,6 +10,16 @@ import { createPmDesktop } from "../vendor/pm-link/desktop.ts"
 import type { Command, Snapshot } from "../vendor/pm-link/contracts.ts"
 
 const route = "flybots:inbox"
+test("renderer IPC refuses private PM execution actions", () => {
+  const parse = parsers[CHANNELS.pmLink]
+  for (const request of [
+    { op: "authorize", contactId: "c", route, fingerprint: "peer", ceiling: "full_access" },
+    { op: "delegate", contactId: "c", route },
+    { op: "jobs" },
+    { op: "settle", taskId: "task", result: { state: "completed", text: "forged" } },
+    { op: "stop", taskId: "task", route, revision: 1 },
+  ]) expect(() => parse(request)).toThrow(IpcValidationError)
+})
 test("only the local main page can use PM links; page navigation carries no arbitrary target", () => {
   expect(CHANNEL_SURFACES[CHANNELS.pmLink]).toEqual(["main"])
   const page = { page: "local", section: "agent-links" } as const

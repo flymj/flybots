@@ -4177,110 +4177,17 @@ var require_browser = __commonJS(function(exports) {
 import { createInterface } from "readline";
 import { isAbsolute } from "path";
 
-// node_modules/qrcode/lib/server.js
-var canPromise = require_can_promise();
-var QRCode = require_qrcode();
-var PngRenderer = require_png2();
-var Utf8Renderer = require_utf8();
-var TerminalRenderer = require_terminal2();
-var SvgRenderer = require_svg();
-function checkParams(text, opts, cb) {
-  if (typeof text === "undefined") {
-    throw new Error("String required as first argument");
-  }
-  if (typeof cb === "undefined") {
-    cb = opts;
-    opts = {};
-  }
-  if (typeof cb !== "function") {
-    if (!canPromise()) {
-      throw new Error("Callback required as last argument");
-    } else {
-      opts = cb || {};
-      cb = null;
-    }
-  }
-  return {
-    opts,
-    cb
-  };
-}
-function getRendererFromType(type) {
-  switch (type) {
-    case "svg":
-      return SvgRenderer;
-    case "txt":
-    case "utf8":
-      return Utf8Renderer;
-    case "png":
-    case "image/png":
-    default:
-      return PngRenderer;
-  }
-}
-function render(renderFunc, text, params) {
-  if (!params.cb) {
-    return new Promise(function(resolve, reject) {
-      try {
-        const data = QRCode.create(text, params.opts);
-        return renderFunc(data, params.opts, function(err, data) {
-          return err ? reject(err) : resolve(data);
-        });
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-  try {
-    const data = QRCode.create(text, params.opts);
-    return renderFunc(data, params.opts, params.cb);
-  } catch (e) {
-    params.cb(e);
-  }
-}
-var $toCanvas = require_browser().toCanvas;
-var $toDataURL = function toDataURL(text, opts, cb) {
-  const params = checkParams(text, opts, cb);
-  const renderer = getRendererFromType(params.opts.type);
-  return render(renderer.renderToDataURL, text, params);
-};
+// sdk/pm-link/execution.ts
+import { randomUUID as randomUUID2 } from "crypto";
 
-// sdk/pm-link/engine.ts
-import { randomUUID as randomUUID3 } from "crypto";
-
-// src/p2p/relay-client.ts
-import tls from "tls";
-import { isIP } from "net";
-
-// src/accounts/personal-tools/a2a-tls.ts
-import { createHash, X509Certificate } from "crypto";
-function normalizeCertPin(raw) {
-  const normalized = raw.trim().toLowerCase().replace(/:/g, "");
-  return /^[0-9a-f]{64}$/u.test(normalized) ? normalized : null;
-}
-function certSha256Hex(der) {
-  return createHash("sha256").update(der).digest("hex");
-}
-function verifyPinnedCertificate(rawDer, expectedPin, now = Date.now()) {
-  if (rawDer === undefined || rawDer.byteLength === 0)
-    return { ok: false, reason: "missing_cert" };
-  let x509;
-  try {
-    x509 = new X509Certificate(rawDer);
-  } catch {
-    return { ok: false, reason: "missing_cert" };
-  }
-  const validFrom = Date.parse(x509.validFrom);
-  const validTo = Date.parse(x509.validTo);
-  if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || now < validFrom || now > validTo) {
-    return { ok: false, reason: "cert_expired" };
-  }
-  const actualPin = certSha256Hex(rawDer);
-  return actualPin === expectedPin ? { ok: true } : { ok: false, reason: "pin_mismatch" };
-}
+// sdk/pm-link/ledger.ts
+import { Database } from "bun:sqlite";
+import { randomUUID } from "crypto";
+import { join } from "path";
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync2 } from "fs";
 
 // src/groups/identity.ts
-import { createHash as createHash2, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 
 // src/storage/publish-exclusive.ts
@@ -4336,7 +4243,7 @@ var ENGINE_ID_PATTERN = /^eng_[A-Za-z0-9_-]{22}$/u;
 var KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 var SIG_PATTERN = /^[A-Za-z0-9_-]{86}$/u;
 function fingerprintOf(publicKey) {
-  const hex = createHash2("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex").slice(0, 16);
+  const hex = createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex").slice(0, 16);
   return hex.match(/.{4}/gu).join("-");
 }
 var publicKeyObject = (publicKey) => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: publicKey }, format: "jwk" });
@@ -4392,7 +4299,7 @@ function canonicalJson(value) {
   const record = value;
   return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
 }
-var sha256Hex = (text) => createHash2("sha256").update(text, "utf8").digest("hex");
+var sha256Hex = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 var LINK_AUTH_WINDOW_MS = 5 * 60000;
 
 // src/p2p/crypto.ts
@@ -4421,6 +4328,33 @@ function isLanHost(hostname) {
   return !isLoopbackHost(host) && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9-]+)*$/u.test(host) && (!host.includes(".") || /\.(local|lan|internal|home\.arpa)$/u.test(host));
 }
 var plainHttpAllowed = (hostname) => isLoopbackHost(hostname) || isLanHost(hostname);
+
+// src/accounts/personal-tools/a2a-tls.ts
+import { createHash as createHash2, X509Certificate } from "crypto";
+function normalizeCertPin(raw) {
+  const normalized = raw.trim().toLowerCase().replace(/:/g, "");
+  return /^[0-9a-f]{64}$/u.test(normalized) ? normalized : null;
+}
+function certSha256Hex(der) {
+  return createHash2("sha256").update(der).digest("hex");
+}
+function verifyPinnedCertificate(rawDer, expectedPin, now = Date.now()) {
+  if (rawDer === undefined || rawDer.byteLength === 0)
+    return { ok: false, reason: "missing_cert" };
+  let x509;
+  try {
+    x509 = new X509Certificate(rawDer);
+  } catch {
+    return { ok: false, reason: "missing_cert" };
+  }
+  const validFrom = Date.parse(x509.validFrom);
+  const validTo = Date.parse(x509.validTo);
+  if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || now < validFrom || now > validTo) {
+    return { ok: false, reason: "cert_expired" };
+  }
+  const actualPin = certSha256Hex(rawDer);
+  return actualPin === expectedPin ? { ok: true } : { ok: false, reason: "pin_mismatch" };
+}
 
 // src/p2p/crypto.ts
 var P2P_ORIGIN_PREFIX = "vxp2p://";
@@ -4541,7 +4475,325 @@ function decryptTunnelFrame(key, dir, seq, streamId, kind, encoded) {
   return Buffer.concat([decipher.update(body), decipher.final()]);
 }
 
+// sdk/pm-link/policy.ts
+var OFFICIAL = "https://voxloom.cloud.run";
+var OFFICIAL_RELEASED = false;
+function validateNetwork(value) {
+  if (value.mode === "off" || value.mode === "official")
+    return { mode: value.mode };
+  if (value.mode !== "custom" || typeof value.url !== "string")
+    throw new Error("invalid_network");
+  const url = normalizeRelayUrl(value.url);
+  if (!url || new URL(url).hostname.replace(/\.$/, "") === new URL(OFFICIAL).hostname)
+    throw new Error("invalid_custom_relay");
+  const certPin = normalizeRelayCertPin(value.certPin);
+  if (value.certPin !== undefined && (!certPin || !url.startsWith("https://")))
+    throw new Error("invalid_pin");
+  return { mode: "custom", url, ...certPin ? { certPin } : {} };
+}
+function initialNetwork(old) {
+  if (old === undefined)
+    return { mode: "official" };
+  if (old.enabled !== true || !old.url)
+    return { mode: "off" };
+  try {
+    if (normalizeRelayUrl(old.url) === OFFICIAL && old.certPin === undefined)
+      return { mode: "official" };
+    return validateNetwork({ ...old, mode: "custom", url: old.url });
+  } catch {
+    return { mode: "off" };
+  }
+}
+
+// sdk/pm-link/ledger.ts
+var terminal = (s) => ["completed", "failed", "cancelled", "rejected"].includes(s);
+function check(test, reason = "invalid_request") {
+  if (!test)
+    throw new Error(reason);
+}
+function stringValue(value, max = 4096) {
+  check(typeof value === "string" && value.trim() && value.length <= max && !value.includes("\x00"));
+  return value;
+}
+function id(value) {
+  check(typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value));
+  return value;
+}
+function validateRoute(role, route) {
+  if (role === "flybots")
+    check(route === "flybots:inbox", "route_mismatch");
+  else {
+    const { namespace, workspace, session } = JSON.parse(stringValue(route, 8192));
+    check(stringValue(namespace, 512) && stringValue(workspace).startsWith("/") && stringValue(session, 512) && JSON.stringify({ namespace, workspace, session }) === route, "route_mismatch");
+  }
+  return route;
+}
+
+class Ledger {
+  home;
+  role;
+  db;
+  identity;
+  agentId;
+  constructor(home, role, old) {
+    this.home = home;
+    this.role = role;
+    check(role === "aerie" || role === "flybots");
+    mkdirSync2(home, { recursive: true, mode: 448 });
+    chmodSync2(home, 448);
+    this.identity = loadEngineIdentity(join(home, "instance-key"));
+    const path = join(home, "pm.sqlite");
+    this.db = new Database(path, { create: true });
+    chmodSync2(path, 384);
+    this.db.exec("PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;" + "CREATE TABLE IF NOT EXISTS records(kind TEXT, k TEXT, value TEXT NOT NULL, PRIMARY KEY(kind,k));" + "CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, at INTEGER, event TEXT, subject TEXT, revision INTEGER, routeHash TEXT)");
+    this.agentId = this.atomic(() => {
+      const { id: engineId, publicKey } = this.identity;
+      const previous = this.get("instance");
+      if (previous) {
+        check(previous.engineId === engineId && previous.publicKey === publicKey && previous.role === role, "identity_mismatch");
+        return previous.agentId;
+      }
+      const agentId = "pm_" + randomUUID();
+      this.put("instance", { agentId, engineId, publicKey, role });
+      this.put("network", initialNetwork(old));
+      return agentId;
+    });
+  }
+  atomic(fn) {
+    return this.db.transaction(fn).immediate();
+  }
+  get(kind, key = "-") {
+    const row = this.db.query("SELECT value FROM records WHERE kind=? AND k=?").get(kind, key);
+    return row ? JSON.parse(row.value) : null;
+  }
+  all(kind) {
+    return this.db.query("SELECT value FROM records WHERE kind=? ORDER BY rowid DESC").all(kind).map((row) => JSON.parse(row.value));
+  }
+  put(kind, value, key = "-") {
+    this.db.run("INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,k) DO UPDATE SET value=excluded.value", [kind, key, JSON.stringify(value)]);
+  }
+  drop(kind, key = "-") {
+    this.db.run("DELETE FROM records WHERE kind=? AND k=?", [kind, key]);
+  }
+  log(event, subject, rev = 0, route = "") {
+    this.db.run("INSERT INTO audit(at,event,subject,revision,routeHash) VALUES(?,?,?,?,?)", [Date.now(), event, subject, rev, route ? sha256Hex(route) : ""]);
+  }
+  save(task, event) {
+    check(task.messages.length <= 128, "history_limit");
+    this.put("tasks", task, task.id);
+    this.log(event, task.id, task.revision, task.route);
+  }
+  bound(route) {
+    const binding = this.get("binding");
+    check(binding && binding.route === validateRoute(this.role, route), "route_mismatch");
+    return binding;
+  }
+  revoke(link) {
+    link.state = "revoked";
+    delete link.proof;
+    this.put("links", link, link.id);
+    this.log("revoked", link.id);
+    for (const work of this.all("tasks")) {
+      if (work.contactId !== link.id || terminal(work.state))
+        continue;
+      work.state = "cancelled";
+      delete work.pending;
+      delete work.cancel;
+      work.revision++;
+      this.save(work, "access_revoked");
+    }
+  }
+  receipt(link, message) {
+    const seen = this.get("receipts", link.id + "/" + message.messageId);
+    if (!seen)
+      return null;
+    check(seen.digest === sha256Hex(canonicalJson(message)), "message_conflict");
+    const work = this.get("tasks", seen.taskId);
+    check(work && work.contactId === link.id, "invalid_receipt");
+    return work;
+  }
+  record(link, message, work) {
+    this.put("receipts", { digest: sha256Hex(canonicalJson(message)), taskId: work.id }, link.id + "/" + message.messageId);
+  }
+}
+
+// sdk/pm-link/execution.ts
+function authorize(db, grant) {
+  check(db.role === "aerie", "not_authorized");
+  const binding = db.bound(grant.route);
+  const link = db.get("links", id(grant.contactId));
+  check(link && link.direction === "in" && link.agentId === binding.agentId && link.fingerprint === grant.fingerprint && !link.ceiling && (link.state === "active" || link.state === "pending" && link.expires > Date.now()), "not_authorized");
+  check(grant.ceiling === "request_approval" || grant.ceiling === "full_access", "invalid_policy");
+  link.ceiling = grant.ceiling;
+  link.state = "active";
+  db.put("links", link, link.id);
+  db.log("delegate_" + grant.ceiling, link.id, 0, grant.route);
+}
+function stop(db, cmd) {
+  db.bound(cmd.route);
+  const work = db.get("tasks", id(cmd.taskId));
+  check(work?.execution && work.direction === "in" && work.route === cmd.route && !terminal(work.state) && work.revision === cmd.revision, "stale_decision");
+  work.revision++;
+  work.state = "cancelled";
+  db.save(work, "owner_stop");
+}
+function jobFor(db, taskId) {
+  if (db.role !== "aerie")
+    return;
+  const entry = db.get("executions", taskId);
+  const task = entry && db.get("tasks", taskId);
+  const msg = task?.messages[0];
+  const link = task && db.get("links", task.contactId);
+  if (!entry || !task?.execution || !task.route || !link || link.direction !== "in" || task.direction !== "in" || msg?.author !== "requester" || entry.taskId !== task.id)
+    return;
+  const binding = db.get("binding");
+  const cancel = terminal(task.state) || link.state !== "active" || link.ceiling !== entry.ceiling || binding?.route !== task.route || binding.agentId !== link.agentId;
+  return {
+    route: task.route,
+    taskId,
+    messageId: msg.messageId,
+    contextId: task.contextId,
+    contactId: link.id,
+    fingerprint: link.fingerprint,
+    text: msg.text,
+    ceiling: entry.ceiling,
+    cancel
+  };
+}
+function jobs(db) {
+  return db.all("executions").reverse().flatMap((row) => jobFor(db, row.taskId) ?? []);
+}
+var progress = {
+  working: "The PM is working on your request.",
+  approval: "Waiting for tool approval on the owner\u2019s Mac.",
+  question: "Waiting for an answer on the owner\u2019s Mac.",
+  failed: "The PM could not complete this task. The owner can review it in Aerie.",
+  cancelled: "The PM stopped this task."
+};
+function publicAnswer(text) {
+  if (typeof text !== "string")
+    return "";
+  return text.replace(/\0/g, "").trim().replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, "[private key removed]").replace(/\b(Bearer\s+|(?:password|token|api[_-]?key|secret)\s*[:=]\s*["']?)[^\s"']+/gi, "$1[redacted]").replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_[\w]{20,}|fly\.pm\.v1\.[\w-]+)/g, "[redacted]");
+}
+function settle(db, taskId, result) {
+  db.atomic(() => {
+    const job = jobFor(db, taskId);
+    if (!job)
+      return;
+    const task = db.get("tasks", taskId);
+    if (job.cancel && result.state !== "cancelled")
+      return;
+    const previous = task.execution;
+    let state = result.state;
+    check(["working", "approval", "question", "completed", "failed", "cancelled"].includes(state));
+    const answer = state === "completed" ? publicAnswer(result.text) : "";
+    if (state === "completed" && !answer)
+      state = "failed";
+    const sessionId = result.sessionId ?? previous.sessionId;
+    const runId = result.runId ?? previous.runId;
+    if (sessionId)
+      check(!previous.sessionId || previous.sessionId === sessionId, "session_mismatch");
+    if (previous.state === state && previous.runId === runId && previous.sessionId === sessionId)
+      return;
+    task.execution = { state, ...sessionId ? { sessionId } : {}, ...runId ? { runId } : {} };
+    task.state = state === "completed" || state === "failed" || state === "cancelled" ? state : "working";
+    if (terminal(task.state))
+      db.drop("executions", task.id);
+    if (!job.cancel && state !== previous.state) {
+      const append = (text) => task.messages.push({ messageId: randomUUID2(), author: "owner", text: stringValue(text) });
+      if (state === "completed") {
+        let remaining = answer;
+        while (remaining && task.messages.length < 127) {
+          const cut = /[\uD800-\uDBFF]/.test(remaining[4095] ?? "") ? 4095 : 4096;
+          const part = remaining.slice(0, cut);
+          if (part.trim())
+            append(part);
+          remaining = remaining.slice(cut);
+        }
+        if (remaining.trim())
+          append("The answer is too long for this conversation. Ask the PM for a shorter version.");
+      } else if (terminal(task.state) || task.messages.length < 96)
+        append(progress[state]);
+    }
+    task.revision++;
+    db.save(task, "pm_" + state);
+  });
+}
+
+// node_modules/qrcode/lib/server.js
+var canPromise = require_can_promise();
+var QRCode = require_qrcode();
+var PngRenderer = require_png2();
+var Utf8Renderer = require_utf8();
+var TerminalRenderer = require_terminal2();
+var SvgRenderer = require_svg();
+function checkParams(text, opts, cb) {
+  if (typeof text === "undefined") {
+    throw new Error("String required as first argument");
+  }
+  if (typeof cb === "undefined") {
+    cb = opts;
+    opts = {};
+  }
+  if (typeof cb !== "function") {
+    if (!canPromise()) {
+      throw new Error("Callback required as last argument");
+    } else {
+      opts = cb || {};
+      cb = null;
+    }
+  }
+  return {
+    opts,
+    cb
+  };
+}
+function getRendererFromType(type) {
+  switch (type) {
+    case "svg":
+      return SvgRenderer;
+    case "txt":
+    case "utf8":
+      return Utf8Renderer;
+    case "png":
+    case "image/png":
+    default:
+      return PngRenderer;
+  }
+}
+function render(renderFunc, text, params) {
+  if (!params.cb) {
+    return new Promise(function(resolve, reject) {
+      try {
+        const data = QRCode.create(text, params.opts);
+        return renderFunc(data, params.opts, function(err, data) {
+          return err ? reject(err) : resolve(data);
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+  try {
+    const data = QRCode.create(text, params.opts);
+    return renderFunc(data, params.opts, params.cb);
+  } catch (e) {
+    params.cb(e);
+  }
+}
+var $toCanvas = require_browser().toCanvas;
+var $toDataURL = function toDataURL(text, opts, cb) {
+  const params = checkParams(text, opts, cb);
+  const renderer = getRendererFromType(params.opts.type);
+  return render(renderer.renderToDataURL, text, params);
+};
+
+// sdk/pm-link/engine.ts
+import { randomUUID as randomUUID4 } from "crypto";
+
 // src/p2p/relay-client.ts
+import tls from "tls";
+import { isIP } from "net";
 var DEFAULT_CONNECT_TIMEOUT_MS = 1e4;
 var DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
 var DEFAULT_HEARTBEAT_MS = 25000;
@@ -5375,161 +5627,13 @@ class P2pRelayClient {
   }
 }
 
-// sdk/pm-link/ledger.ts
-import { Database } from "bun:sqlite";
-import { randomUUID } from "crypto";
-import { join } from "path";
-import { chmodSync as chmodSync2, mkdirSync as mkdirSync2 } from "fs";
-
-// sdk/pm-link/policy.ts
-var OFFICIAL = "https://voxloom.cloud.run";
-var OFFICIAL_RELEASED = false;
-function validateNetwork(value) {
-  if (value.mode === "off" || value.mode === "official")
-    return { mode: value.mode };
-  if (value.mode !== "custom" || typeof value.url !== "string")
-    throw new Error("invalid_network");
-  const url = normalizeRelayUrl(value.url);
-  if (!url || new URL(url).hostname.replace(/\.$/, "") === new URL(OFFICIAL).hostname)
-    throw new Error("invalid_custom_relay");
-  const certPin = normalizeRelayCertPin(value.certPin);
-  if (value.certPin !== undefined && (!certPin || !url.startsWith("https://")))
-    throw new Error("invalid_pin");
-  return { mode: "custom", url, ...certPin ? { certPin } : {} };
-}
-function initialNetwork(old) {
-  if (old === undefined)
-    return { mode: "official" };
-  if (old.enabled !== true || !old.url)
-    return { mode: "off" };
-  try {
-    if (normalizeRelayUrl(old.url) === OFFICIAL && old.certPin === undefined)
-      return { mode: "official" };
-    return validateNetwork({ ...old, mode: "custom", url: old.url });
-  } catch {
-    return { mode: "off" };
-  }
-}
-
-// sdk/pm-link/ledger.ts
-var terminal = (s) => ["completed", "failed", "cancelled", "rejected"].includes(s);
-function check(test, reason = "invalid_request") {
-  if (!test)
-    throw new Error(reason);
-}
-function stringValue(value, max = 4096) {
-  check(typeof value === "string" && value.trim() && value.length <= max && !value.includes("\x00"));
-  return value;
-}
-function id(value) {
-  check(typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value));
-  return value;
-}
-function validateRoute(role, route) {
-  if (role === "flybots")
-    check(route === "flybots:inbox", "route_mismatch");
-  else {
-    const { namespace, workspace, session } = JSON.parse(stringValue(route, 8192));
-    check(stringValue(namespace, 512) && stringValue(workspace).startsWith("/") && stringValue(session, 512) && JSON.stringify({ namespace, workspace, session }) === route, "route_mismatch");
-  }
-  return route;
-}
-
-class Ledger {
-  home;
-  role;
-  db;
-  identity;
-  agentId;
-  constructor(home, role, old) {
-    this.home = home;
-    this.role = role;
-    check(role === "aerie" || role === "flybots");
-    mkdirSync2(home, { recursive: true, mode: 448 });
-    chmodSync2(home, 448);
-    this.identity = loadEngineIdentity(join(home, "instance-key"));
-    const path = join(home, "pm.sqlite");
-    this.db = new Database(path, { create: true });
-    chmodSync2(path, 384);
-    this.db.exec("PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;" + "CREATE TABLE IF NOT EXISTS records(kind TEXT, k TEXT, value TEXT NOT NULL, PRIMARY KEY(kind,k));" + "CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, at INTEGER, event TEXT, subject TEXT, revision INTEGER, routeHash TEXT)");
-    this.agentId = this.atomic(() => {
-      const { id: engineId, publicKey } = this.identity;
-      const previous = this.get("instance");
-      if (previous) {
-        check(previous.engineId === engineId && previous.publicKey === publicKey && previous.role === role, "identity_mismatch");
-        return previous.agentId;
-      }
-      const agentId = "pm_" + randomUUID();
-      this.put("instance", { agentId, engineId, publicKey, role });
-      this.put("network", initialNetwork(old));
-      return agentId;
-    });
-  }
-  atomic(fn) {
-    return this.db.transaction(fn).immediate();
-  }
-  get(kind, key = "-") {
-    const row = this.db.query("SELECT value FROM records WHERE kind=? AND k=?").get(kind, key);
-    return row ? JSON.parse(row.value) : null;
-  }
-  all(kind) {
-    return this.db.query("SELECT value FROM records WHERE kind=? ORDER BY rowid DESC").all(kind).map((row) => JSON.parse(row.value));
-  }
-  put(kind, value, key = "-") {
-    this.db.run("INSERT INTO records VALUES(?,?,?) ON CONFLICT(kind,k) DO UPDATE SET value=excluded.value", [kind, key, JSON.stringify(value)]);
-  }
-  drop(kind, key = "-") {
-    this.db.run("DELETE FROM records WHERE kind=? AND k=?", [kind, key]);
-  }
-  log(event, subject, rev = 0, route = "") {
-    this.db.run("INSERT INTO audit(at,event,subject,revision,routeHash) VALUES(?,?,?,?,?)", [Date.now(), event, subject, rev, route ? sha256Hex(route) : ""]);
-  }
-  save(task, event) {
-    check(task.messages.length <= 128, "history_limit");
-    this.put("tasks", task, task.id);
-    this.log(event, task.id, task.revision, task.route);
-  }
-  bound(route) {
-    const binding = this.get("binding");
-    check(binding && binding.route === validateRoute(this.role, route), "route_mismatch");
-    return binding;
-  }
-  revoke(link) {
-    link.state = "revoked";
-    delete link.proof;
-    this.put("links", link, link.id);
-    this.log("revoked", link.id);
-    for (const work of this.all("tasks")) {
-      if (work.contactId !== link.id || terminal(work.state))
-        continue;
-      work.state = "cancelled";
-      delete work.pending;
-      delete work.cancel;
-      work.revision++;
-      this.save(work, "access_revoked");
-    }
-  }
-  receipt(link, message) {
-    const seen = this.get("receipts", link.id + "/" + message.messageId);
-    if (!seen)
-      return null;
-    check(seen.digest === sha256Hex(canonicalJson(message)), "message_conflict");
-    const work = this.get("tasks", seen.taskId);
-    check(work && work.contactId === link.id, "invalid_receipt");
-    return work;
-  }
-  record(link, message, work) {
-    this.put("receipts", { digest: sha256Hex(canonicalJson(message)), taskId: work.id }, link.id + "/" + message.messageId);
-  }
-}
-
 // sdk/pm-link/protocol.ts
-import { randomUUID as randomUUID2 } from "crypto";
+import { randomUUID as randomUUID3 } from "crypto";
 var tag = "fly.pm.v1";
 var base = "/api/pm-link/v1/";
 function invitation(db, name) {
   const { id: engineId, publicKey } = db.identity;
-  const card = { tag, engineId, publicKey, agentId: db.agentId, id: randomUUID2(), expires: Date.now() + 600000, name: stringValue(name, 80) };
+  const card = { tag, engineId, publicKey, agentId: db.agentId, id: randomUUID3(), expires: Date.now() + 600000, name: stringValue(name, 80) };
   const proof = db.identity.sign(canonicalJson(card));
   db.put("invitation", { id: card.id, expires: card.expires, proofHash: sha256Hex(proof) });
   return tag + "." + Buffer.from(JSON.stringify({ ...card, proof })).toString("base64url");
@@ -5584,7 +5688,7 @@ function project(t) {
     contextId: t.contextId,
     history,
     status: { state: states[t.state], ...last?.role === "ROLE_AGENT" ? { message: last } : {} },
-    metadata: { "fly.pm.revision": t.revision, "fly.pm.ownerApproval": t.state === "submitted" ? "pending" : t.state === "rejected" ? "denied" : "resolved" }
+    metadata: { "fly.pm.revision": t.revision, "fly.pm.ownerApproval": t.state === "submitted" || t.execution?.state === "approval" && t.state === "working" ? "pending" : t.state === "rejected" ? "denied" : "resolved" }
   };
 }
 function obj(value) {
@@ -5639,7 +5743,7 @@ function receive(db, link, raw, route) {
   } else {
     check(db.all("tasks").filter((t) => t.contactId === link.id && !terminal(t.state)).length < 16, "capacity");
     work = {
-      id: randomUUID2(),
+      id: randomUUID3(),
       contactId: link.id,
       direction: "in",
       contextId: msg.contextId,
@@ -5651,6 +5755,11 @@ function receive(db, link, raw, route) {
   }
   check(work.messages.length < 127 && !work.messages.some((m) => m.messageId === msg.messageId));
   work.messages.push({ messageId: msg.messageId, text: msg.text, author: "requester" });
+  if (!msg.taskId && db.role === "aerie" && link.ceiling) {
+    work.execution = { state: "queued" };
+    work.state = "working";
+    db.put("executions", { taskId: work.id, ceiling: link.ceiling }, work.id);
+  }
   db.record(link, msg, work);
   db.save(work, msg.taskId ? "reply" : "received");
   return work;
@@ -5689,7 +5798,7 @@ function dispatch(db, peer, path, request) {
         version: "1",
         protocolVersion: "1.0",
         supportedMethods: ["SendMessage", "GetTask", "CancelTask"],
-        approvalMode: "local-owner"
+        approvalMode: link.ceiling ? "delegated-pm" : "local-owner"
       } } : {}
     };
   check(link.state === "active" && request.op === "rpc", "denied");
@@ -5742,6 +5851,7 @@ function decide(db, cmd) {
   const task = db.get("tasks", id(cmd.taskId));
   check(task && task.route === cmd.route && task.direction === "in" && db.get("links", task.contactId)?.state === "active", "route_mismatch");
   check(task.revision === cmd.revision, "stale_decision");
+  check(!task.execution, "pm_managed");
   const action = cmd.action;
   if (action === "accept" || action === "decline") {
     check(task.state === "submitted", "not_pending");
@@ -5751,7 +5861,7 @@ function decide(db, cmd) {
     if (action === "question" || action === "progress")
       check(task.messages.length < 125, "history_limit");
     task.state = action === "question" ? "input" : action === "complete" ? "completed" : action === "fail" ? "failed" : "working";
-    task.messages.push({ messageId: randomUUID3(), author: "owner", text: stringValue(cmd.text) });
+    task.messages.push({ messageId: randomUUID4(), author: "owner", text: stringValue(cmd.text) });
   }
   task.revision++;
   db.save(task, action);
@@ -5765,7 +5875,7 @@ function queue(db, cmd) {
   const known = receipt ? db.get("tasks", receipt.taskId) : null;
   const taskId = cmd.taskId === undefined ? undefined : id(cmd.taskId);
   const work = taskId ? db.get("tasks", taskId) : null;
-  const contextId = known?.contextId ?? work?.contextId ?? randomUUID3();
+  const contextId = known?.contextId ?? work?.contextId ?? randomUUID4();
   const message = { messageId, text, contextId, ...taskId ? { taskId } : {} };
   if (db.receipt(link, message))
     return;
@@ -5774,7 +5884,7 @@ function queue(db, cmd) {
   } else {
     check(db.all("tasks").filter((t) => t.contactId === link.id && !terminal(t.state)).length < 16, "capacity");
   }
-  const task = work ?? { id: randomUUID3(), direction: "out", contactId: link.id, state: "queued", messages: [], revision: 0, contextId };
+  const task = work ?? { id: randomUUID4(), direction: "out", contactId: link.id, state: "queued", messages: [], revision: 0, contextId };
   task.messages.push({ messageId, text, author: "requester" });
   task.pending = message;
   db.record(link, message, task);
@@ -5838,8 +5948,8 @@ class PmEngine {
       network,
       binding,
       connection: network.mode === "off" ? "off" : !this.#client ? "unreleased" : this.#client.connected ? "online" : "connecting",
-      contacts: db.all("links").map(({ id, name, fingerprint, direction, state }) => ({ id, name, fingerprint, direction, state })),
-      tasks: db.all("tasks").filter((t) => t.direction === "out" || t.route === route).map(({ id, contextId, contactId, direction, state, revision, messages, pending, cancel }) => ({
+      contacts: db.all("links").map(({ id, name, fingerprint, direction, state, ceiling }) => ({ id, name, fingerprint, direction, state, ...ceiling && state === "active" ? { delegated: true } : {} })),
+      tasks: db.all("tasks").filter((t) => t.direction === "out" || t.route === route).map(({ id, contextId, contactId, direction, state, revision, messages, pending, cancel, execution }) => ({
         id,
         contextId,
         contactId,
@@ -5847,6 +5957,7 @@ class PmEngine {
         state,
         revision,
         messages,
+        ...execution ? { execution } : {},
         ...cancel ? { delivery: "cancelling" } : pending ? { delivery: "pending" } : {}
       })),
       ...this.#warning ? { warning: this.#warning } : {}
@@ -5886,6 +5997,12 @@ class PmEngine {
           break;
         case "import":
           importInvite(db, cmd.invite);
+          break;
+        case "authorize":
+          authorize(db, cmd);
+          break;
+        case "stop":
+          stop(db, cmd);
           break;
         case "grant":
         case "revoke": {
@@ -6029,7 +6146,7 @@ class PmEngine {
       },
       configuration: { returnImmediately: true }
     } : { id: work.id };
-    const rpc = { jsonrpc: "2.0", id: randomUUID3(), method, params };
+    const rpc = { jsonrpc: "2.0", id: randomUUID4(), method, params };
     const reply = await this.#post(client, link, { op: "rpc", rpc });
     if (client !== this.#client || !reply)
       return;
@@ -6063,20 +6180,20 @@ class PmEngine {
 process.umask(63);
 var engine;
 var timer;
-function stop() {
+function stop2() {
   if (timer)
     clearInterval(timer);
   engine?.close();
   process.exit(0);
 }
-process.on("SIGTERM", stop);
-process.on("SIGINT", stop);
-process.stdout.on("error", stop);
+process.on("SIGTERM", stop2);
+process.on("SIGINT", stop2);
+process.stdout.on("error", stop2);
 var lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   let id;
   try {
-    if (Buffer.byteLength(line) > 32768)
+    if (Buffer.byteLength(line) > 2 * 1024 * 1024)
       throw new Error("oversize");
     const packet = JSON.parse(line);
     if (!engine) {
@@ -6091,6 +6208,15 @@ for await (const line of lines) {
     id = packet.id;
     if (!Number.isSafeInteger(id))
       throw new Error("invalid_request");
+    if (packet.op === "jobs" || packet.op === "settle") {
+      if (engine.ledger.role !== "aerie")
+        throw new Error("not_authorized");
+      if (packet.op === "settle")
+        settle(engine.ledger, packet.taskId, packet.result);
+      process.stdout.write(JSON.stringify({ id, jobs: packet.op === "jobs" ? jobs(engine.ledger) : [] }) + `
+`);
+      continue;
+    }
     const snapshot = await engine.call(packet.command);
     const qr = snapshot.invite ? await $toDataURL(snapshot.invite, { margin: 4, scale: 5 }).catch(() => {
       return;
@@ -6105,4 +6231,4 @@ for await (const line of lines) {
 `);
   }
 }
-stop();
+stop2();
