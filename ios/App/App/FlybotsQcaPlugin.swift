@@ -44,6 +44,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "accountSignIn", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "accountSignOut", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aBots", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "pmLinks", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aScan", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aPaste", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aFinishImport", returnType: CAPPluginReturnPromise),
@@ -542,6 +543,27 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             if scanner.presentingViewController == nil {
                 continuation.resume(returning: nil)
             }
+        }
+    }
+
+    // The web layer can present the native sheet, but cannot read its contacts, keys or messages.
+    @objc func pmLinks(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard call.options.keys.isEmpty, let host = bridge?.viewController, host.presentedViewController == nil else {
+            call.reject("Close the current sheet and try again.", "unavailable")
+            return
+        }
+        do {
+            let store = try PMStore()
+            let view = PMLinksView(store: store) { [weak host] in
+                guard let sheet = host?.presentedViewController, sheet.presentedViewController == nil,
+                      await Self.cameraAllowed() else { return nil }
+                return await Self.scan(from: sheet, hint: "Scan the Agent invitation from the owner.")
+            }
+            host.present(UIHostingController(rootView: view), animated: true)
+            call.resolve()
+        } catch {
+            call.reject("Unlock your phone and try opening Agent links again.", "unavailable")
         }
     }
 

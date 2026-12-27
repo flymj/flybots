@@ -31,6 +31,9 @@
 		FB5B00000000000000000A01 /* AccountSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000A01 /* AccountSession.swift */; };
 		FB5B000000000000000000AF /* A2aFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A000000000000000000AF /* A2aFiles.swift */; };
 		FB5B0000000000000000000C /* A2aImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000C /* A2aImport.swift */; };
+		FB5B0000000000000000DE00 /* PmTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE00 /* PmTransport.swift */; };
+		FB5B0000000000000000DE01 /* PmHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE01 /* PmHistory.swift */; };
+		FB5B0000000000000000DE02 /* PmLinksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE02 /* PmLinksView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -62,6 +65,9 @@
 		FB5A00000000000000000A01 /* AccountSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSession.swift; sourceTree = "<group>"; };
 		FB5A000000000000000000AF /* A2aFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aFiles.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000000C /* A2aImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aImport.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000DE00 /* PmTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmTransport.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000DE01 /* PmHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmHistory.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000DE02 /* PmLinksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmLinksView.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000007 /* AppDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppDebug.entitlements; sourceTree = "<group>"; };
 		FB5A00000000000000000008 /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -123,6 +129,9 @@
 				FB5A00000000000000000A01 /* AccountSession.swift */,
 				FB5A000000000000000000AF /* A2aFiles.swift */,
 				FB5A0000000000000000000C /* A2aImport.swift */,
+				FB5A0000000000000000DE00 /* PmTransport.swift */,
+				FB5A0000000000000000DE01 /* PmHistory.swift */,
+				FB5A0000000000000000DE02 /* PmLinksView.swift */,
 				FB5A00000000000000000007 /* AppDebug.entitlements */,
 				FB5A00000000000000000008 /* AppRelease.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
@@ -278,6 +287,9 @@
 				FB5B00000000000000000A01 /* AccountSession.swift in Sources */,
 				FB5B000000000000000000AF /* A2aFiles.swift in Sources */,
 				FB5B0000000000000000000C /* A2aImport.swift in Sources */,
+				FB5B0000000000000000DE00 /* PmTransport.swift in Sources */,
+				FB5B0000000000000000DE01 /* PmHistory.swift in Sources */,
+				FB5B0000000000000000DE02 /* PmLinksView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

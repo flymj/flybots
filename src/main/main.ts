@@ -2,6 +2,9 @@
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { createPmDesktop } from "../../vendor/pm-link/desktop.ts"
+import { invitationViewer, pmLinkHandler, verifyPmHelper } from "./pm-link.ts"
+import { legacyPmNetwork } from "./pm-link-policy.ts"
 import { NoticeBatch } from "./notice-batch.ts"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
@@ -78,6 +81,8 @@ if (singleInstance) {
   backupAppFiles(userData, `${app.getVersion()} ${build?.commit ?? ""}`.trim())
 }
 let mainWindow: BrowserWindow | null = null
+let pmLink: ReturnType<typeof createPmDesktop> | null = null
+let invitationWindow: BrowserWindow | null = null
 let quickWindow: BrowserWindow | null = null
 let secureWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -441,7 +446,21 @@ const desktop: DesktopHooks = {
   hideQuick: () => hideQuick(),
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
-  showPage: (page) => showPage(page),
+  showPage: (page, section) => showPage(page, section),
+  pmLink: pmLinkHandler(async command => {
+    if (!pmLink) throw new Error("pm_helper_unavailable")
+    const snapshot = await pmLink.call(command)
+    if (command.op === "disable") closeInvitation()
+    return snapshot
+  }, async ({ message, detail, button }) => {
+    const win = mainWindow
+    if (!win || win.isDestroyed() || mainPage !== "local") return false
+    const seq = pageSwitchSeq
+    const answer = await dialog.showMessageBox(win, {
+      title: "Agent links", type: "question", message, detail, buttons: [button, "取消"], cancelId: 1, defaultId: 1,
+    })
+    return answer.response === 0 && mainWindow === win && !win.isDestroyed() && seq === pageSwitchSeq
+  }),
   fullscreenStatus: () => isWindowFullscreen(mainWindow) || fullscreenGuard.guarding,
   exitFullscreen: () => {
     fullscreenGuard.clear()
@@ -751,14 +770,39 @@ function sendFullscreen(win: BrowserWindow): void {
   win.webContents.send(EVENT_FULLSCREEN_CHANGED, isWindowFullscreen(win) || fullscreenGuard.guarding)
 }
 
-function switchMainPage(win: BrowserWindow, page: AppPage): void {
+function closeInvitation(): void {
+  if (invitationWindow && !invitationWindow.isDestroyed()) invitationWindow.destroy()
+  invitationWindow = null
+}
+
+function showInvitationQr(png: string): void {
+  const parent = mainWindow
+  if (!parent || parent.isDestroyed() || !parent.isVisible() || mainPage !== "local") return
+  closeInvitation()
+  const { url, webPreferences } = invitationViewer(png)
+  const win = new BrowserWindow({
+    parent, title: "Flybots · 一次性邀请", width: 432, height: 530, show: false, resizable: false, webPreferences,
+  })
+  invitationWindow = win
+  denyNavigation(win.webContents, () => {})
+  const timer = setTimeout(() => { if (invitationWindow === win) closeInvitation() }, 10 * 60_000)
+  win.once("closed", () => {
+    clearTimeout(timer)
+    if (invitationWindow === win) invitationWindow = null
+  })
+  win.once("ready-to-show", () => { if (!win.isDestroyed()) win.show() })
+  void win.loadURL(url).catch(() => { if (!win.isDestroyed()) win.destroy() })
+}
+
+function switchMainPage(win: BrowserWindow, page: AppPage, section?: "agent-links"): void {
   if (mainPage === page) return
+  closeInvitation()
   mainPage = page
   surfaces.set(win, page === "qca" ? "qca" : "app")
   paintWindow(win, { skipIfFullscreen: true })
   fullscreenGuard.beforePageSwitch(win)
   const seq = ++pageSwitchSeq
-  void win.loadFile(pageFile(page)).catch(() => { /* superseded or failed navigation */ }).finally(() => {
+  void win.loadFile(pageFile(page), section ? { hash: section } : {}).catch(() => { /* superseded or failed navigation */ }).finally(() => {
     if (seq !== pageSwitchSeq) return
     if (win.isDestroyed()) { fullscreenGuard.clear(); return }
     fullscreenGuard.afterPageSwitch(win)
@@ -779,6 +823,8 @@ function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWi
   win.webContents.on("dom-ready", syncFullscreen)
   win.webContents.on("did-finish-load", syncFullscreen)
   win.once("ready-to-show", () => { if (options.show && !win.isVisible()) win.show() })
+  win.on("hide", closeInvitation)
+  win.on("closed", closeInvitation)
   win.on("close", (event) => {
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })
     if (decision === "hide") { event.preventDefault(); win.hide() } else if (decision === "quit") app.quit()
@@ -800,11 +846,11 @@ function showMain(): BrowserWindow {
 }
 
 /** Loads one of the main window's two pages into the existing window (or creates it). The renderer never names a URL: the main process maps the typed page to its own file. */
-function showPage(page: AppPage): void {
+function showPage(page: AppPage, section?: "agent-links"): void {
   hideQuick()
   if (mainWindow === null || mainWindow.isDestroyed()) { mainWindow = createMainWindow({ show: true, page }); return }
   const win = mainWindow
-  switchMainPage(win, page)
+  switchMainPage(win, page, section)
   revealWindow(win)
 }
 
@@ -1047,7 +1093,7 @@ function registerIpc(): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
       const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }) : null
-      if (surface === null) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
+      if (surface === null || (channel === CHANNELS.pmLink && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })
   }
@@ -1059,6 +1105,14 @@ if (singleInstance) {
   app.on("activate", () => { showMain() })
 
   void app.whenReady().then(async () => {
+    let oldSettings: unknown = {}
+    try { if (existsSync(settingsFile)) oldSettings = JSON.parse(readFileSync(settingsFile, "utf8")) } catch { oldSettings = null }
+    const legacy = legacyPmNetwork(oldSettings, process.env)
+    if (process.platform === "darwin") pmLink = createPmDesktop({ home: join(userData, "pm-link"), role: "flybots", resources: process.resourcesPath, packaged: app.isPackaged, ...(legacy ? { legacy } : {}),
+      clipboard,
+      showInvitationQr,
+      ...(app.isPackaged ? { beforeSpawn: () => verifyPmHelper(process.resourcesPath) }
+        : { helperPath: join(app.getAppPath(), "vendor", "pm-link", "helper.mjs") }) })
     // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
     powerMonitor.on("resume", () => lanPublisher.refresh(true))
     // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. The one exception is the microphone, for the chat window, while its voice call is open.
@@ -1167,6 +1221,8 @@ if (singleInstance) {
     if (quitting) return
     event.preventDefault()
     quitting = true
+    closeInvitation()
+    pmLink?.close()
     releaseUpdater.cleanup()
     clearUnread()
     shortcuts.dispose()

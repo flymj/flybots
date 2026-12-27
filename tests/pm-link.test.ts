@@ -1,0 +1,111 @@
+import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { join } from "node:path"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers, surfaceOfUrl } from "../src/shared/ipc.ts"
+import { invitationViewer, pmLinkHandler, verifyPmHelper } from "../src/main/pm-link.ts"
+import { checkPmSdk } from "../scripts/stage-pm-link.ts"
+import { createPmDesktop } from "../vendor/pm-link/desktop.ts"
+import type { Command, Snapshot } from "../vendor/pm-link/contracts.ts"
+
+const route = "flybots:inbox"
+test("only the local main page can use PM links; page navigation carries no arbitrary target", () => {
+  expect(CHANNEL_SURFACES[CHANNELS.pmLink]).toEqual(["main"])
+  const page = { page: "local", section: "agent-links" } as const
+  expect(parsers[CHANNELS.appPage](page)).toEqual(page)
+  for (const bad of [{ ...page, page: "qca" }, { ...page, section: "../elsewhere" }, { ...page, invite: "private" }]) {
+    expect(() => parsers[CHANNELS.appPage](bad)).toThrow(IpcValidationError)
+  }
+  const parse = parsers[CHANNELS.pmLink]
+  for (const valid of [{ op: "status" }, { op: "import" }, { op: "grant", contactId: "local-1", route },
+    { op: "send", contactId: "local-1", messageId: "m1", text: "hello" },
+    { op: "configure", network: { mode: "custom", url: "https://relay.example", certPin: "a".repeat(64) } },
+    { op: "decide", taskId: "t", action: "accept", route, revision: 1 }] satisfies Command[]) expect(parse(valid)).toEqual(valid)
+  for (const bad of [null, { op: "import", invite: "private" }, { op: "export", route: "other", name: "x" },
+    { op: "send", contactId: "c", text: "hi" }, { op: "send", contactId: "c", messageId: "m", text: "x".repeat(4097) },
+    { op: "configure", network: { mode: "custom", url: "https://x:secret@relay.example" } },
+    { op: "configure", network: { mode: "custom", url: "https://voxloom.cloud.run" } },
+    { op: "configure", network: { mode: "off", certPin: "ignored" } }, { op: "grant", contactId: "c" },
+    { op: "decide", taskId: "t", route, action: "approve", revision: 1 }, { op: "run" }]) {
+    expect(() => parse(bad)).toThrow(IpcValidationError)
+  }
+})
+
+test("native confirmation precedes reading invitations, publishing or changing a grant and custom address", async () => {
+  const snapshot: Snapshot = {
+    role: "flybots", fingerprint: "self", binding: { route, name: "owner", agentId: "app" },
+    network: { mode: "off" }, connection: "off", tasks: [],
+    contacts: [{ id: "c", name: "peer", direction: "in", state: "pending", fingerprint: "peer-print" }],
+  }
+  const received: Command[] = []
+  let prompt = ""
+  const denied = pmLinkHandler(async command => { received.push(command); return snapshot }, async input => { prompt = input.detail; return false })
+  const changes: Command[] = [{ op: "import" }, { op: "export", name: "Me", route }, { op: "copyIdentity" }, { op: "disable" },
+    { op: "configure", network: { mode: "custom", url: "https://relay.example" } },
+    { op: "grant", contactId: "c", route }, { op: "revoke", contactId: "c", route }]
+  for (const command of changes) {
+    await expect(denied(command)).rejects.toThrow("已取消")
+    if (command.op === "grant" || command.op === "revoke") expect(prompt).toContain("peer-print")
+  }
+  expect(received).toEqual([{ op: "status" }, { op: "status" }])
+  const allowed = pmLinkHandler(async command => { received.push(command); return snapshot }, async () => true)
+  await allowed({ op: "grant", contactId: "c", route })
+  expect(received.at(-1)).toEqual({ op: "grant", contactId: "c", route })
+})
+
+test("the app rejects missing and changed helpers", () => {
+  const home = mkdtempSync(join(tmpdir(), "flybots-pm-check-"))
+  try {
+    expect(() => verifyPmHelper(home)).toThrow()
+    const path = join(home, "pm-link")
+    writeFileSync(path, "ok", { mode: 0o700 })
+    writeFileSync(join(home, "pm-link.json"), JSON.stringify({ version: 1, size: 2, sha256: createHash("sha256").update("ok").digest("hex") }))
+    verifyPmHelper(home)
+    writeFileSync(path, "no")
+    expect(() => verifyPmHelper(home)).toThrow("pm_helper_mismatch")
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+test("the invitation viewer refuses HTML, external addresses, malformed and oversized image inputs", () => {
+  for (const png of [null, "https://example.test/x.png", "data:image/svg+xml,<svg/>", "data:image/png;base64,Zm9v",
+    "data:image/png;base64,AAA\"><script>", "data:image/png;base64," + "A".repeat(2_000_000)]) {
+    expect(() => invitationViewer(png)).toThrow("invalid_invitation_image")
+  }
+})
+
+test("vendored helper keeps credentials and invitation in main, preserves network off and restores the same inbox", async () => {
+  checkPmSdk()
+  const home = mkdtempSync(join(tmpdir(), "flybots-pm-"))
+  let clipboard = "", displayed = ""
+  const open = () => createPmDesktop({
+    role: "flybots", home, packaged: false, resources: "", helperPath: join(import.meta.dir, "../vendor/pm-link/helper.mjs"),
+    legacy: { enabled: false }, clipboard: { readText: () => clipboard, writeText(value) { clipboard = value } },
+    showInvitationQr: png => { displayed = png },
+  })
+  let app = open()
+  try {
+    const exported = await app.call({ op: "export", route, name: "Test" })
+    expect(exported.network).toEqual({ mode: "off" })
+    const viewer = invitationViewer(displayed)
+    expect(viewer.webPreferences).toMatchObject({ javascript: false, devTools: false, sandbox: true,
+      contextIsolation: true, webSecurity: true, nodeIntegration: false })
+    expect(viewer.webPreferences).not.toHaveProperty("preload")
+    expect(viewer.webPreferences.partition).not.toStartWith("persist:")
+    expect(surfaceOfUrl(viewer.url, { main: "file:///index.html", quick: "file:///quick.html", secure: "file:///secure.html", qca: "file:///qca.html" })).toBeNull()
+    expect(decodeURIComponent(viewer.url)).toContain("default-src 'none'; img-src data:")
+    expect(decodeURIComponent(viewer.url)).toContain(displayed)
+    expect(decodeURIComponent(viewer.url)).not.toContain(clipboard)
+    expect(clipboard.length).toBeGreaterThan(40)
+    expect(JSON.stringify(exported)).not.toContain(clipboard)
+    for (const name of ["invite", "engineId", "publicKey", "certPin"]) expect(exported).not.toHaveProperty(name)
+    app.close()
+    app = open()
+    const restored = await app.call({ op: "status" })
+    expect(restored.fingerprint).toBe(exported.fingerprint)
+    expect(restored.binding).toEqual(exported.binding)
+  } finally {
+    app.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

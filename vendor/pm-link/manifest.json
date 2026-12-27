@@ -1,0 +1,13 @@
+{
+  "protocol": "fly.pm.v1",
+  "generator": "voxloom/scripts/export-pm-link.ts",
+  "bun": "1.4.2",
+  "sha256": {
+    "helper.mjs": "e637c5c7892e7c8ff2469d83bb30b147a5dd143830909c0d6ffcef0d54599882",
+    "contracts.ts": "e7d5490c799ba2a3d4387e502c83ae94e347a07553e56650e313227be95ae0a9",
+    "desktop.ts": "ebf67638d3eff0b47a02130012858699da6f5d1fca8ddfca513f25d1783e69df",
+    "Panel.tsx": "e3ae56cd9914e221a02d8f9140afb7eca0e5eebf13d0c4f325a8c45ce76c9fd4",
+    "Panel.css": "15b7e30e9c5ca8db6826e284186f014a56b564ae9e4abb7256271eea09a4e2ea",
+    "THIRD_PARTY.txt": "fd8968e5bed849d83c7a68652b2e78ae4fbd435b43620af2e46fefd9a21c3c83"
+  }
+}

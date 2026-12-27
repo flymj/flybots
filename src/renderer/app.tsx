@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
+import { PmPanel } from "../../vendor/pm-link/Panel.tsx"
 import { flushSync } from "react-dom"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
@@ -120,7 +121,9 @@ const draftKey = (id: string | null, ref: string | undefined, thread: string | n
 export function App() {
   const [contactThreads] = useState(() => new ContactThreads())
   const [teamThreads] = useState(() => new ContactThreads())
-  const [showsTeams, setShowsTeams] = useState(false)
+  const pmLink = window.flybots.pmLink
+  const [startInLinks] = useState(() => !!pmLink && window.location.hash === "#agent-links")
+  const [peopleTab, setPeopleTab] = useState<"contacts" | "teams" | "links">(startInLinks ? "links" : "contacts")
   const [networkSettings, setNetworkSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general")
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
@@ -173,7 +176,7 @@ export function App() {
   const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
   const clearDutyRequest = useCallback((nonce: number) => setDutyRequest(current => current?.nonce === nonce ? null : current), [])
   const sharingInProgress = useRef(false)
-  const [state, rawDispatch] = useReducer(appReducer, initialState)
+  const [state, rawDispatch] = useReducer(appReducer, startInLinks ? { ...initialState, view: "contacts" as const } : initialState)
   const navigation = useRef(0)
   const dispatch = useCallback((action: AppAction) => {
     if (navigates(action)) navigation.current += 1
@@ -1109,7 +1112,10 @@ export function App() {
   const engineChoice = { engines: enginesOf(state.bots), onEngine: setPickedEngine }
   const localHost = state.bots.find(entry => entry.id === "voxloom")
   const localAgents = shownGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
-  const openContacts = () => { setShowsTeams(false); show("contacts") }
+  const openContacts = () => { setPeopleTab("contacts"); show("contacts") }
+  const openLinks = () => { setPeopleTab("links"); show("contacts") }
+  const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} links={peopleTab === "links"}
+    onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...(pmLink && { onLinks: openLinks })} />
   const publishAgent = (target: AgentView) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
@@ -1134,9 +1140,12 @@ export function App() {
           unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
         }} />
         <nav className="sidebar-menu" aria-label="工作区">
+          {pmLink && <button type="button" className="row" aria-current={state.view === "contacts" && peopleTab === "links" ? "page" : undefined} onClick={openLinks}>
+            <Icon name="inbox" size={17} />Agent links (PM)
+          </button>}
           {pages.filter((page) => page.group === undefined).map(({ view, label, icon }) => {
             const waiting = view === "contacts" ? people.waiting : view === "changes" ? totalChangesBadge : 0
-            return <button key={view} type="button" className="row" aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>
+            return <button key={view} type="button" className="row" aria-current={state.view === view && !(view === "contacts" && peopleTab === "links") ? "page" : undefined} onClick={() => view === "contacts" && peopleTab === "links" ? openContacts() : show(view)}>
               <Icon name={icon} size={17} />{label}
               {waiting > 0 && <span className="badge" aria-label={view === "contacts" ? `${waiting} 个申请或邀请等你处理` : `${waiting} 项等你确认`}>{waiting}</span>}
             </button>
@@ -1190,11 +1199,19 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage key={engineBot?.id} bot={engineBot} {...engineChoice} status={statusFor(state.status, engineBot?.id ?? null)} refreshKey={modelsRefreshKey} onAddModel={engineSecrets ? () => { void addModel.open(engineBot.id, "status") } : undefined} onAddImagegen={engineSecrets && engineBot.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={engineSecrets ? () => addModel.openTOne(engineBot.id, "status") : undefined} onModelChanged={reloadAfterModel} voice={voiceSettings} onVoice={setVoiceSettings} onAddVoice={() => setAddVoiceOpen(true)} />}
         {state.view === "extensions" && <ExtensionsPage key={engineBot?.id} bot={engineBot} {...engineChoice} agents={engineIsSelected ? state.agents : state.railGroups[engineBot.id]?.agents ?? []} refreshKey={extensionsRefreshKey} oauthEntries={engineOAuth.entries} onAuthorizeOAuth={engineOAuthSupported ? (serverId) => { void engineOAuth.authorize(serverId) } : undefined} onChanged={() => { if (engineBot !== null) void readAgents(engineBot.id, false, true); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
+        {state.view === "contacts" && peopleTab === "links" && pmLink && <section className="contacts-workspace" aria-label="Agent links (PM)">
+          <header className="ct-toolbar">{peopleTabs}</header>
+          <div className="ct-agent-links"><PmPanel route="flybots:inbox" call={async command => {
+            const response = await pmLink(command)
+            if (!response.ok) throw new Error(response.error.message)
+            return response.value
+          }} /></div>
+        </section>}
+        {state.view === "contacts" && peopleTab === "teams" && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
           (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}
-          tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
-        {state.view === "contacts" && !showsTeams && <ContactsPanel agentsOf={(id) => state.railGroups[id]?.agents ?? []} threads={contactThreads}
-          tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
+          tabs={peopleTabs} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
+        {state.view === "contacts" && peopleTab === "contacts" && <ContactsPanel agentsOf={(id) => state.railGroups[id]?.agents ?? []} threads={contactThreads}
+          tabs={peopleTabs}
           onOpenNetwork={() => showNetworkSettings()}
           onOpenGroup={(targetBotId, groupId) => { void groups.readList(); openGroup(targetBotId, groupId) }} />}
         {state.view === "computers" && <ComputersPage status={state.status} bots={state.bots} readBots={readBots} />}

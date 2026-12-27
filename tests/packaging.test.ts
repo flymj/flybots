@@ -52,6 +52,11 @@ describe("electron-builder configuration", () => {
       expect(config.asar).toBe(true)
       expect(config.files).toEqual(expect.arrayContaining(["dist/**", "package.json", "assets/**", "!**/node_modules/**"]))
       expect(config.extraResources).toEqual([
+        ...(name === "electron-builder.yml" ? [
+          { from: ".package/pm-link", to: "pm-link" },
+          { from: ".package/pm-link.json", to: "pm-link.json" },
+          { from: "vendor/pm-link/THIRD_PARTY.txt", to: "licenses/pm-link/THIRD_PARTY.txt" },
+        ] : []),
         { from: ".package/voxloom", to: "voxloom" },
         { from: ".package/desktop-tools", to: "desktop-tools" },
         { from: "assets/ime", to: "licenses/ime", filter: ["LICENSE*", "NOTICE*", "SOURCE*", "dict.manifest.json"] },

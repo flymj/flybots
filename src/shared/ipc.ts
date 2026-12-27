@@ -128,6 +128,7 @@ export const UNREAD_MAX = 9999
 export const CHANNELS = {
   appStatus: "flybots:app.status",
   appPage: "flybots:app.page",
+  pmLink: "flybots:pm-link",
   unreadReport: "flybots:unread.report",
   fullscreenStatus: "flybots:window.fullscreenStatus",
   fullscreenExit: "flybots:window.fullscreenExit",
@@ -655,7 +656,8 @@ export interface Payloads {
   [CHANNELS.fullscreenStatus]: undefined
   [CHANNELS.fullscreenExit]: undefined
   /** The main window's two pages: the QCA workspace (default) and the complete local VoxLoom app. The page names one; the main process loads the file. */
-  [CHANNELS.appPage]: { page: AppPage }
+  [CHANNELS.appPage]: { page: AppPage; section?: "agent-links" }
+  [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Command
   /** How many things in the chat window have new activity (the one number the app icon shows). The page is the source; main never counts. */
   [CHANNELS.unreadReport]: { count: number }
   [CHANNELS.botsList]: { botId?: string }
@@ -1042,6 +1044,7 @@ export interface Responses {
   [CHANNELS.fullscreenStatus]: boolean
   [CHANNELS.fullscreenExit]: undefined
   [CHANNELS.appPage]: { page: AppPage }
+  [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Snapshot
   [CHANNELS.unreadReport]: undefined
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
@@ -1384,6 +1387,7 @@ const SECURE: readonly Surface[] = ["secure"]
 /** The two pages the main window can show. The QCA workspace gets the QCA shell and the page switch, never the management channels. */
 const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
+  [CHANNELS.pmLink]: MAIN,
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN, [CHANNELS.a2aGrantsList]: MAIN, [CHANNELS.a2aGrantsSet]: MAIN,
@@ -1994,13 +1998,85 @@ function robotChat(raw: unknown, what: string): { botId: string; conversation: s
   return { botId: opaque(r.botId, "botId"), conversation: r.conversation }
 }
 
+const pmId = (value: unknown) => pattern(value, "identifier", /^[a-zA-Z0-9_-]{1,128}$/u)
+function pmCommand(raw: unknown): Payloads[typeof CHANNELS.pmLink] {
+  const invalid = () => new IpcValidationError("Invalid Agent links request.")
+  const op = (raw as { op?: unknown } | null)?.op
+  const request = (...fields: string[]) => record(raw, "pm-link", ["op", ...fields])
+  const route = (r: Rec) => {
+    if (r.route !== "flybots:inbox") throw invalid()
+    return "flybots:inbox"
+  }
+  const body = (value: unknown) => {
+    const result = text(value, "message", 4096)
+    if (result.includes("\0")) throw invalid()
+    return result
+  }
+  switch (op) {
+    case "status": case "sync": case "import": case "disable": case "copyIdentity":
+      request()
+      return { op }
+    case "export": {
+      const r = request("route", "name")
+      const name = text(r.name, "name", 80).trim()
+      if (/[\p{Cc}\p{Cf}]/u.test(name)) throw invalid()
+      return { op, name, route: route(r) }
+    }
+    case "grant": case "revoke": {
+      const r = request("route", "contactId")
+      return { op, route: route(r), contactId: pmId(r.contactId) }
+    }
+    case "configure": {
+      const rawNetwork = request("network").network
+      const network = record(rawNetwork, "network", ["mode", "url", "certPin"])
+      if (network.mode === "official" || network.mode === "off") {
+        record(rawNetwork, "network", ["mode"])
+        return { op, network: { mode: network.mode } }
+      }
+      if (network.mode !== "custom") throw invalid()
+      const url = text(network.url, "relay", 512)
+      if (!/^(?:https?|wss?):\/\/[^\s\p{Cc}\p{Cf}\\/?#@]+\/?$/iu.test(url)) throw invalid()
+      let parsed: URL
+      try { parsed = new URL(url) } catch { throw invalid() }
+      if (parsed.hostname.replace(/\.$/u, "") === "voxloom.cloud.run") throw invalid()
+      const certPin = network.certPin === undefined ? undefined : pattern(network.certPin, "pin", /^(?:[a-f\d]{64}|(?:[a-f\d]{2}:){31}[a-f\d]{2})$/iu)
+      if (certPin && !["https:", "wss:"].includes(parsed.protocol)) throw invalid()
+      return { op, network: { mode: "custom", url, ...(certPin ? { certPin } : {}) } }
+    }
+    case "send": {
+      const r = request("contactId", "messageId", "taskId", "text")
+      return { op, contactId: pmId(r.contactId), messageId: pmId(r.messageId), text: body(r.text),
+        ...(r.taskId === undefined ? {} : { taskId: pmId(r.taskId) }) }
+    }
+    case "decide": {
+      const r = request("taskId", "route", "revision", "action", "text")
+      const { action, revision } = r
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw invalid()
+      const target = { taskId: pmId(r.taskId), route: route(r), revision }
+      if (action === "accept" || action === "decline") {
+        if (r.text !== undefined) throw invalid()
+        return { op, action, ...target }
+      }
+      if (action !== "progress" && action !== "question" && action !== "complete" && action !== "fail") throw invalid()
+      return { op, action, ...target, text: body(r.text) }
+    }
+    case "cancel": return { op, taskId: pmId(request("taskId").taskId) }
+    default: throw invalid()
+  }
+}
+
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
+  [CHANNELS.pmLink]: pmCommand,
   [CHANNELS.appStatus]: nothing,
   [CHANNELS.fullscreenStatus]: nothing,
   [CHANNELS.fullscreenExit]: nothing,
   [CHANNELS.appPage]: (raw) => {
-    const r = record(raw, "app.page", ["page"])
+    const r = record(raw, "app.page", ["page", "section"])
     if (r.page !== "qca" && r.page !== "local") throw new IpcValidationError("page must be qca or local")
+    if (r.section !== undefined) {
+      if (r.page !== "local" || r.section !== "agent-links") throw new IpcValidationError("Unknown local section.")
+      return { page: r.page, section: r.section }
+    }
     return { page: r.page }
   },
   [CHANNELS.unreadReport]: (raw) => {
@@ -3532,9 +3608,10 @@ function assertNoForbiddenHistoryKeys(value: unknown, depth = 0): void {
 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
 export interface FlybotsApi {
+  pmLink?(command: Payloads[typeof CHANNELS.pmLink]): Promise<Result<Responses[typeof CHANNELS.pmLink]>>
   status(): Promise<Result<AppStatus>>
   /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
-  appPage(page: AppPage): Promise<Result<{ page: AppPage }>>
+  appPage(page: AppPage, section?: "agent-links"): Promise<Result<{ page: AppPage }>>
   /** Tells the main process how many things have new activity, for the badge on the app icon. One whole number, nothing else. */
   reportUnread(count: number): Promise<Result<undefined>>
   fullscreenStatus(): Promise<Result<boolean>>

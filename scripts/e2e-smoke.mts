@@ -118,7 +118,19 @@ async function caseSettings(): Promise<void> {
     // One page shows at a time; the others are mounted and hidden.
     const panel = page.getByRole("region", { name: "设置", exact: true }).locator(".app-settings-panel:visible")
     const names = async (rows: string) => (await page.locator(rows).allTextContents()).map(text => text.trim()).join(",")
-    check((await names(".sidebar-menu .row:visible")).replace(",待确认", "") === "会话,联系人,Qoder 云端,设置", "the sidebar names each place once")
+    const desktopLinks = process.platform === "darwin"
+    const expected = (desktopLinks ? "Agent links (PM)," : "") + "会话,联系人,Qoder 云端,设置"
+    check((await names(".sidebar-menu .row:visible")).replace(",待确认", "") === expected, "the sidebar names each place once")
+    if (desktopLinks) {
+      await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "Agent links (PM)", exact: true }).click()
+      const links = page.getByRole("region", { name: "Agent links", exact: true })
+      await links.getByRole("button", { name: "Add from clipboard" }).waitFor()
+      check(await links.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "Agent links fits at 800×600")
+      await page.locator(".ct-tabs").getByRole("button", { name: "好友" }).click()
+      await page.locator(".ct-tabs").getByRole("button", { name: "Agent links", exact: true }).click()
+      await links.waitFor()
+      await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "会话", exact: true }).click()
+    }
     await openPage(page, "通用")
     await panel.getByRole("radio", { name: "跟随系统" }).waitFor()
     check((await names(".settings-menu section .row")).replace(",模型,技能与工具", "") === "通用,输入与快捷键,我的电脑,分享与网络,引擎与备份", "the settings menu lists every settings page")
@@ -163,6 +175,14 @@ async function caseSettings(): Promise<void> {
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor()
     await menu.getByRole("button", { name: "返回", exact: true }).click()
     check(await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "联系人" }).getAttribute("aria-current") === "page", "back returns to the page the settings were opened from")
+    if (desktopLinks) {
+      await page.getByRole("button", { name: "Qoder 云端", exact: true }).click()
+      const open = page.getByRole("button", { name: "Agent links (PM)", exact: true })
+      await page.waitForURL(/\/qca\.html$/u)
+      await open.click()
+      await page.waitForURL(/\/index\.html#agent-links$/u)
+      await page.getByRole("region", { name: "Agent links", exact: true }).waitFor()
+    }
   } finally { await app.close() }
 }
 

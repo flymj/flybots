@@ -95,6 +95,14 @@ beforeEach(() => {
 })
 
 describe("the bridge is typed-only", () => {
+  test("PM links opens the native sheet with no payload and ignores any native response", async () => {
+    const { FlybotsQca } = await import("../src/mobile/plugin.ts")
+    handlers.set("pmLinks", async () => ({ ...smuggled, invite: "private-card" }))
+    const result = await (FlybotsQca.pmLinks as (arg: unknown) => Promise<void>)(smuggled)
+    expect(payloadOf("pmLinks")).toEqual({})
+    expect(result).toBeUndefined()
+  })
+
   test("A2A retries a file-only send and reopens both directions offline for preview and save", async () => {
     const botId = "a2a-1"
     const picked = { handle: "h", name: "sent.bin", sizeBytes: 2, mediaType: "application/octet-stream" }

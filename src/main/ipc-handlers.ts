@@ -551,7 +551,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
-    [CHANNELS.appPage]: handler(CHANNELS.appPage, async ({ page }) => { desktop.showPage(page); return { page } }),
+    [CHANNELS.appPage]: handler(CHANNELS.appPage, async ({ page, section }) => { desktop.showPage(page, section); return { page } }),
+    [CHANNELS.pmLink]: handler(CHANNELS.pmLink, async (command) => {
+      if (!desktop.pmLink) throw new AgentApiError("unavailable", "Agent links need the desktop app.", 0)
+      return desktop.pmLink(command)
+    }),
     [CHANNELS.unreadReport]: handler(CHANNELS.unreadReport, async ({ count }) => { desktop.setUnreadCount(count); return undefined }),
     [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
     [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),

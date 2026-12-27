@@ -195,7 +195,7 @@ export function ChatLink({ row, selected, onOpen }: {
   </button>
 }
 
-export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats = [], onOpenChat, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onImportA2a, onDeleteA2a, onRefreshA2a, onSignIn }: {
+export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats = [], onOpenChat, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onOpenPmLinks, onImportA2a, onDeleteA2a, onRefreshA2a, onSignIn }: {
   windowControl?: ReactNode
   state: WorkspaceState
   rows: WorkspaceBotRow[]
@@ -213,6 +213,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   onSignIn?: () => void
   /** Desktop only: opens the complete local VoxLoom app. Absent on mobile, where there is no local page. */
   onOpenLocal?: () => void
+  onOpenPmLinks?: () => Promise<void>
   /** Present when the platform offers A2A import (QR scan / paste). */
   onImportA2a?: () => void
   /** Present when the platform can remove an imported A2A connection: its rows can be swiped aside to delete. */
@@ -222,6 +223,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   const searching = state.search.trim() !== ""
   const credential = state.credentials[state.region]
   const disconnected = credential && credential.state !== "connected"
+  const [linksState, setLinksState] = useState<"idle" | "opening" | "failed">("idle")
   const empty = !view?.bots.length && !state.a2a?.bots.length
   const [openSwipeId, setOpenSwipeId] = useState<string | null>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -416,6 +418,13 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
         </li>)}
       </ul>
       <footer className="botlist-foot">
+        {onOpenPmLinks && <button type="button" className="local-chip" disabled={linksState === "opening"} onClick={() => {
+          setLinksState("opening")
+          void onOpenPmLinks().then(() => setLinksState("idle"), () => setLinksState("failed"))
+        }}>
+          <Icon name="inbox" /><span className="account-label">Agent links (PM)</span><Icon name="chevron-right" size={15} />
+        </button>}
+        {linksState === "failed" && <small role="alert">Could not open Agent links. Try again or update Flybots.</small>}
         {onOpenLocal && (
           <button type="button" className="local-chip" onClick={onOpenLocal} aria-label="Local agents" title="Open the complete local VoxLoom app">
             <Icon name="monitor" />

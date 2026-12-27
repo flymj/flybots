@@ -12,6 +12,10 @@
   overflow-wrap: anywhere;
 }
 .ct-dialog { overflow-wrap: anywhere; }
+.ct-agent-links { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 32px; }
+.ct-agent-links .pm-link { max-width: 780px; margin-inline: auto; }
+.ct-agent-links .pm-link :is(input, textarea, button) { border-color: var(--line); border-radius: 8px; }
+.ct-agent-links .pm-link :is(button:hover, button[aria-pressed="true"]) { color: var(--accent); border-color: var(--accent); }
 :is(.contacts-workspace, .ct-dialog) :is(h1, h2, h3, p) { margin: 0; }
 :is(.contacts-workspace, .ct-dialog) button {
   display: inline-flex;

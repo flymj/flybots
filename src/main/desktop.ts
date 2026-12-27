@@ -21,7 +21,8 @@ export interface DesktopHooks {
   /** Brings the main window forward. */
   showMain(): void
   /** Shows the main window on one of its two pages (the QCA workspace or the local VoxLoom app) and brings it forward. */
-  showPage(page: AppPage): void
+  showPage(page: AppPage, section?: "agent-links"): void
+  pmLink?(command: import("../../vendor/pm-link/contracts.ts").Command): Promise<import("../../vendor/pm-link/contracts.ts").Snapshot>
   /** The chat window's count of things with new activity (already clamped), shown as a hint on the app icon. */
   setUnreadCount(count: number): void
   fullscreenStatus(): boolean

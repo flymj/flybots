@@ -21,13 +21,14 @@ import { WorkspaceHome } from "./WorkspaceHome.tsx"
 // On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
 const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
 
-export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure, onOpenLocal, onOpenCollaboration, onSecureEnded }: {
+export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded }: {
   windowControl?: ReactNode
   dictation?: ComposerDictation | undefined
   gateway: WorkspaceGateway
   streamFailure?: { sessionId: string; message: string }
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
   onOpenLocal?: () => void
+  onOpenPmLinks?: () => Promise<void>
   onOpenCollaboration?: OpenCollaboration
   /** Desktop only: subscribe to the secure-input window closing, so a freshly stored Qoder token is picked up. Returns an unsubscribe. */
   onSecureEnded?: (listener: () => void) => () => void
@@ -58,6 +59,10 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
   const openChat = ({ session }: ChatRow) => dispatch({ type: "openConversation", botId: session.botId, sessionId: session.id })
   const openLocal = onOpenLocal && (() => {
     if (!hasUnsentWork(state) || window.confirm("Switch to local agents? Unsent drafts and attachments in this workspace will be discarded.")) onOpenLocal()
+  })
+  // Only desktop changes pages. The iOS sheet keeps drafts and attachments in the current workspace.
+  const openPmLinks = onOpenPmLinks && (async () => {
+    if (!onOpenLocal || !hasUnsentWork(state) || window.confirm("Open Agent links? Unsent drafts and attachments in this workspace will be discarded.")) await onOpenPmLinks()
   })
   useEffect(() => { setTab("bots") }, [state.region])
   useEffect(() => {
@@ -146,6 +151,7 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
           onAccount={() => dispatch({ type: "account", open: true })}
           onRetry={api.refreshCatalog}
           {...(openLocal && { onOpenLocal: openLocal })}
+          {...(openPmLinks && { onOpenPmLinks: openPmLinks })}
           {...(api.a2aRetry && { onRefreshA2a: api.a2aRetry })}
           {...(api.a2aImport !== undefined ? { onImportA2a: () => dispatch({ type: "a2aImport", open: true }) } : {})}
           {...(api.accountSignIn && { onSignIn: api.accountSignIn })}

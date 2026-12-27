@@ -44,8 +44,9 @@ const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> 
   ipcRenderer.invoke(channel, payload).catch(() => ({ ok: false, error: { code: "unavailable", message: "The app's main process did not answer." } }))
 
 const api: FlybotsApi = {
+  ...(process.platform === "darwin" && { pmLink: (command) => call(CHANNELS.pmLink, command) }),
   status: () => call(CHANNELS.appStatus),
-  appPage: (page) => call(CHANNELS.appPage, { page }),
+  appPage: (page, section) => call(CHANNELS.appPage, { page, ...(section && { section }) }),
   reportUnread: (count) => call(CHANNELS.unreadReport, { count }),
   fullscreenStatus: () => call(CHANNELS.fullscreenStatus),
   exitFullscreen: () => call(CHANNELS.fullscreenExit),

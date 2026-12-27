@@ -55,6 +55,8 @@ export interface MobileQcaPlugin {
   // A2A (Task 1): the key and certificate pin are attached natively; these
   // calls carry typed references and request bodies only. SSE frames arrive
   // on the `a2aFrame` channel, routed by streamId.
+  /** Opens the OS-owned PM sheet. No card, address, key or result crosses the bridge. */
+  pmLinks(): Promise<void>
   a2aBots(): Promise<{ bots: A2aBot[] }>
   a2aScan(): Promise<A2aImportResult>
   a2aPaste(): Promise<A2aImportResult>
@@ -91,6 +93,7 @@ const ALLOWED_KEYS = {
   accountState: [],
   accountSignIn: [],
   accountSignOut: [],
+  pmLinks: [],
   a2aBots: [],
   a2aScan: [],
   a2aPaste: [],
@@ -147,6 +150,7 @@ export const FlybotsQca: MobileQcaPlugin = {
   accountState: guarded("accountState") as unknown as MobileQcaPlugin["accountState"],
   accountSignIn: guarded("accountSignIn") as unknown as MobileQcaPlugin["accountSignIn"],
   accountSignOut: guarded("accountSignOut") as unknown as MobileQcaPlugin["accountSignOut"],
+  pmLinks: async () => { await guarded("pmLinks")({}) },
   a2aBots: guarded("a2aBots") as MobileQcaPlugin["a2aBots"],
   a2aScan: async () => verifyA2aImport(FlybotsQca, await native().a2aScan()),
   a2aPaste: async () => verifyA2aImport(FlybotsQca, await native().a2aPaste()),

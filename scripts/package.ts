@@ -19,6 +19,8 @@ import { build } from "./build.ts"
 import { createInterface } from "node:readline/promises"
 import { BUNDLED_RUNTIME_REVISION, BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, readSourceRevision, SERVER_TARGETS, serverVoxloomBinary, stageLinuxFiles, stageServerEngines, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
 import { stageDesktopTools } from "./lib/desktop-tools.ts"
+import { stagePmLink } from "./stage-pm-link.ts"
+import { verifyPmHelper } from "../src/main/pm-link.ts"
 
 const root = resolve(import.meta.dir, "..")
 const stage = join(root, ".package")
@@ -86,6 +88,10 @@ if (voxloom !== null && voxloomArg === undefined && (buildVoxloom || !existsSync
 // 1. The app itself.
 console.log("package: building dist/")
 await build()
+if (platform === "macos") {
+  // Match the existing package identity. The integrity manifest covers the final signed helper.
+  stagePmLink(onMac ? path => run("/usr/bin/codesign", ["--force", "--sign", identity, path]) : undefined)
+}
 if (!existsSync(join(root, "assets", "icons", "512x512.png")) || !existsSync(join(root, "assets", "icon.icns"))) fail("the app icons are missing; run `bun scripts/make-tray-icons.ts`")
 
 // 2. The VoxLoom sidecar, as an input.
@@ -131,6 +137,7 @@ if (platform === "linux") {
   run(builder, ["--config", "electron-builder.yml", "--mac", "dir", "--arm64", "--publish", "never", ...(local ? [`-c.electronDist=${electronDist}`] : [])], { env: builderEnv })
   const app = join(release, "mac-arm64", `Flybots.app`)
   if (!existsSync(app)) fail(`electron-builder did not produce ${app}`)
+  verifyPmHelper(join(app, "Contents", "Resources"))
   if (!onMac) {
     console.log(`package: built the unsigned ${app} on a non-macOS system (the configuration loaded and electron-builder accepted it).`)
     if (validateOnly) process.exit(0)
@@ -139,6 +146,7 @@ if (platform === "linux") {
   }
   run("/usr/bin/codesign", ["--force", "--deep", "--sign", identity, app])
   run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app])
+  verifyPmHelper(join(app, "Contents", "Resources"))
   const name = `Flybots-${version}-macOS15-arm64`
   const folder = join(release, name)
   rmSync(folder, { recursive: true, force: true })

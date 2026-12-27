@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client"
 import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
 import { mobileDictation } from "./dictation.ts"
-import { mobileGateway, type StreamFailure } from "./gateway.ts"
+import { FlybotsQca, mobileGateway, type StreamFailure } from "./gateway.ts"
 
 import { MobileMarkdown } from "../qca-ui/MessageImages.tsx"
 import { MobileAgentMarkdown } from "../qca-ui/MobileAgentMarkdown.tsx"
@@ -32,7 +32,8 @@ function MobileRoot() {
       viewport.removeEventListener("scroll", fit)
     }
   }, [])
-  return <QcaWorkspace dictation={mobileDictation} gateway={gatewayRef.current} {...(streamFailure !== undefined ? { streamFailure } : {})} />
+  return <QcaWorkspace dictation={mobileDictation} gateway={gatewayRef.current} onOpenPmLinks={() => FlybotsQca.pmLinks()}
+    {...(streamFailure !== undefined ? { streamFailure } : {})} />
 }
 
 createRoot(document.getElementById("root")!).render(<MobileMarkdown.Provider value={MobileAgentMarkdown}><MobileRoot /></MobileMarkdown.Provider>)
