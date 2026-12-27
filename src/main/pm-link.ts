@@ -5,6 +5,11 @@ import type { Command, Snapshot } from "../../vendor/pm-link/contracts.ts"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 
 /** Only a checked helper PNG can enter this in-memory, script-free viewer. No Flybots preload or shared profile. */
+export function closeInvitationKey(input: { type: string; key: string; isAutoRepeat: boolean; meta: boolean; control: boolean; alt: boolean; shift: boolean }) {
+  if (input.type !== "keyDown" || input.isAutoRepeat || input.alt || input.shift) return false
+  return input.key === "Escape" ? !input.meta && !input.control : input.key.toLowerCase() === "w" && input.meta !== input.control
+}
+
 export function invitationViewer(png: unknown) {
   const prefix = "data:image/png;base64,"
   if (typeof png !== "string" || png.length > 2_000_000 || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/u.test(png)) {
@@ -14,13 +19,18 @@ export function invitationViewer(png: unknown) {
   if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
       bytes.toString("latin1", 12, 16) !== "IHDR" || bytes.readUInt32BE(16) !== bytes.readUInt32BE(20) ||
       bytes.readUInt32BE(16) === 0 || bytes.readUInt32BE(16) > 2048) throw new Error("invalid_invitation_image")
+  // A plain link intercepted locally, without enabling scripts or loading a destination.
+  const closeUrl = "https://pm-invitation.invalid/close"
   const html = `<!doctype html><html lang="zh"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <title>Flybots · 一次性邀请</title>
-    <style>body{margin:16px;text-align:center;font:14px system-ui;color:#222;background:white}h1{font-size:19px}img{width:min(100%,380px);image-rendering:pixelated;-webkit-user-drag:none}</style>
+    <style>body{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:8px;height:100vh;margin:0;padding:12px;text-align:center;font:13px system-ui;color:#222;background:white}
+    h1,p{margin:0}h1{font-size:19px}img{min-height:0;flex:1;width:min(100%,380px);object-fit:contain;-webkit-user-drag:none}
+    a{padding:7px 28px;border:1px solid #aaa;border-radius:8px;color:inherit;text-decoration:none}</style>
     <h1>用 Flybots 扫码添加</h1><p>邀请已复制。请只分享给可信的人，授权前先核对指纹。</p>
-    <img alt="Agent 邀请二维码" src="${prefix}${bytes.toString("base64")}"></html>`
+    <img alt="Agent 邀请二维码" src="${prefix}${bytes.toString("base64")}"><a href="${closeUrl}">关闭</a></html>`
   return {
+    closeUrl,
     url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
     webPreferences: { partition: "pm-invitations", javascript: false, devTools: false, sandbox: true,
       contextIsolation: true, webSecurity: true, nodeIntegration: false, spellcheck: false },

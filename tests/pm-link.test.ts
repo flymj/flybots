@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers, surfaceOfUrl } from "../src/shared/ipc.ts"
-import { invitationViewer, pmLinkHandler, verifyPmHelper } from "../src/main/pm-link.ts"
+import { closeInvitationKey, invitationViewer, pmLinkHandler, verifyPmHelper } from "../src/main/pm-link.ts"
 import { checkPmSdk } from "../scripts/stage-pm-link.ts"
 import { createPmDesktop } from "../vendor/pm-link/desktop.ts"
 import type { Command, Snapshot } from "../vendor/pm-link/contracts.ts"
@@ -105,6 +105,13 @@ test("vendored helper keeps credentials and invitation in main, preserves networ
     expect(surfaceOfUrl(viewer.url, { main: "file:///index.html", quick: "file:///quick.html", secure: "file:///secure.html", qca: "file:///qca.html" })).toBeNull()
     expect(decodeURIComponent(viewer.url)).toContain("default-src 'none'; img-src data:")
     expect(decodeURIComponent(viewer.url)).toContain(displayed)
+    expect(decodeURIComponent(viewer.url)).toContain(`href="${viewer.closeUrl}">关闭</a>`)
+    const input = { type: "keyDown", key: "Escape", meta: false, control: false, alt: false, shift: false, isAutoRepeat: false }
+    expect(closeInvitationKey(input)).toBe(true)
+    expect(closeInvitationKey({ ...input, key: "w", meta: true })).toBe(true)
+    expect(closeInvitationKey({ ...input, key: "W", control: true })).toBe(true)
+    expect(closeInvitationKey({ ...input, key: "w" })).toBe(false)
+    expect(closeInvitationKey({ ...input, key: "w", meta: true, shift: true })).toBe(false)
     expect(decodeURIComponent(viewer.url)).not.toContain(clipboard)
     expect(clipboard.length).toBeGreaterThan(40)
     expect(JSON.stringify(exported)).not.toContain(clipboard)

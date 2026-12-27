@@ -3,7 +3,7 @@
 import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { createPmDesktop } from "../../vendor/pm-link/desktop.ts"
-import { invitationViewer, pmLinkHandler, verifyPmHelper } from "./pm-link.ts"
+import { closeInvitationKey, invitationViewer, pmLinkHandler, verifyPmHelper } from "./pm-link.ts"
 import { legacyPmNetwork } from "./pm-link-policy.ts"
 import { NoticeBatch } from "./notice-batch.ts"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
@@ -779,14 +779,28 @@ function showInvitationQr(png: string): void {
   const parent = mainWindow
   if (!parent || parent.isDestroyed() || !parent.isVisible() || mainPage !== "local") return
   closeInvitation()
-  const { url, webPreferences } = invitationViewer(png)
+  const { url, closeUrl, webPreferences } = invitationViewer(png)
+  const area = screen.getDisplayMatching(parent.getBounds()).workArea
   const win = new BrowserWindow({
-    parent, title: "Flybots · 一次性邀请", width: 432, height: 530, show: false, resizable: false, webPreferences,
+    parent, title: "Flybots · 一次性邀请", width: Math.min(432, area.width), height: Math.min(530, area.height),
+    show: false, resizable: false, fullscreenable: false, maximizable: false, webPreferences,
   })
   invitationWindow = win
   denyNavigation(win.webContents, () => {})
+  win.webContents.on("will-navigate", (event, target) => {
+    event.preventDefault()
+    if (target === closeUrl && invitationWindow === win) closeInvitation()
+  })
+  win.webContents.on("before-input-event", (event, input) => {
+    if (invitationWindow !== win || !closeInvitationKey(input)) return
+    event.preventDefault()
+    closeInvitation()
+  })
+  const closeWithParent = () => { if (invitationWindow === win) closeInvitation() }
+  parent.on("close", closeWithParent)
   const timer = setTimeout(() => { if (invitationWindow === win) closeInvitation() }, 10 * 60_000)
   win.once("closed", () => {
+    parent.removeListener("close", closeWithParent)
     clearTimeout(timer)
     if (invitationWindow === win) invitationWindow = null
   })
