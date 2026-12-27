@@ -129,9 +129,16 @@ h1 span {
 .status::after { content:""; position:absolute; top: 1%; width: 28%; aspect-ratio: 3.5; left:36%; background:#09090c; border-radius: 40px }
 .status svg { width: 20% }
 .glass::after { content:""; position:absolute; bottom: 1.2%; width: 34%; left:33%; height: .65%; background:#222; border-radius: 40px }
-.collection { max-width: 1720px; margin: auto; padding: 0 16px 16px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px }
-.product { position:relative; isolation:isolate; overflow:hidden; text-align: center; padding: clamp(68px,7.2vw,110px) 16px; background: linear-gradient(150deg,#faf8fe,#ebe6f9); --glow: #9c7be6 }
+.collection { max-width: 1720px; margin: auto; padding: 0 16px 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px }
+.product { position:relative; isolation:isolate; overflow:hidden; text-align: center; padding: clamp(64px,6.6vw,100px) 22px; background: linear-gradient(150deg,#faf8fe,#ebe6f9); --glow: #9c7be6; border-radius: 22px }
 .product:nth-child(2) { background: linear-gradient(150deg,#f7fcfa,#deefeb); --glow:#45ae9f }
+.product:nth-child(3) { background: linear-gradient(150deg,#fff9f4,#f7e8dc); --glow:#de7a42 }
+.product:nth-child(4) { background: linear-gradient(150deg,#f5f9ff,#e2ecfb); --glow:#4f84e8 }
+.product:nth-child(5) { background: linear-gradient(150deg,#f9f7ff,#ebe5fb); --glow:#7a68dc }
+.product:nth-child(6) { background: linear-gradient(150deg,#f6faf8,#e1eee8); --glow:#3e9d7d }
+.product .ver-tag { display:inline-block; margin-bottom:14px; padding:3px 11px; border-radius:999px; font-size:12px; font-weight:600; color:#5a5a62; background:rgb(255 255 255 / 78%); border:1px solid #00000012 }
+.product-actions { display:flex; align-items:center; justify-content:center; gap:18px; flex-wrap:wrap; margin-top:20px }
+.product-actions .product-link { margin-top:0 }
 .product::before { content:""; position:absolute; pointer-events:none; z-index:-1; top: 10%; left: 25%; width: 50%; height: 49%; border-radius: 50%; filter: blur(50px); background:radial-gradient(ellipse, var(--glow),transparent 70%); opacity:.38 }
 .product > img { margin: 0 auto 22px; width:clamp(88px,9vw,130px); filter:drop-shadow(0 13px 14px #16102620) }
 .product h2 { font-size:clamp(38px,3.75vw,60px); letter-spacing: -.03em }
@@ -139,6 +146,9 @@ h1 span {
 .product button { display:inline-flex; gap:8px; align-items:center; min-height:44px; font-weight:500; margin-top:22px }
 .product button span { color:white; background:var(--ink); border-radius:50%; width:21px; height:21px; line-height:20px; text-align:center }
 .product button:hover { text-decoration:underline }
+.product-link { display:inline-flex; gap:8px; align-items:center; min-height:44px; font-weight:500; margin-top:22px }
+.product-link span { color:white; background:var(--ink); border-radius:50%; width:21px; height:21px; line-height:20px; text-align:center }
+.product-link:hover { text-decoration:underline }
 h2 { font-size:clamp(36px,4vw,61px); line-height: 1.19 }
 h3 { font-size: 23px; line-height:1.4; letter-spacing:-.025em }
 .kicker { color: var(--rust); font-weight: 600; font-size: 19px; margin-bottom:16px }

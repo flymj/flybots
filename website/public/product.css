@@ -1,0 +1,310 @@
+/* Additional layout & visual styles for the detailed Flybots 0.2.0 page.
+ * Loaded after ../style.css; strictly external (CSP default-src 'self'). */
+
+.version-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  margin-bottom: 18px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 560;
+  color: #8b3315;
+  background: #ffede1;
+  border: 1px solid #f4cbb1;
+  letter-spacing: 0.01em;
+}
+.version-badge strong { font-weight: 680 }
+
+.section-head {
+  max-width: 780px;
+}
+.section-head-center {
+  max-width: 760px;
+  margin-inline: auto;
+  text-align: center;
+}
+
+/* Capabilities 6-card grid */
+.capabilities {
+  background: #fff;
+}
+.cap-grid {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+}
+.cap-card {
+  background: var(--soft);
+  border: 1px solid #e7e7eb;
+  border-radius: 22px;
+  padding: 28px 26px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cap-tag {
+  display: inline-block;
+  width: fit-content;
+  font-size: 12px;
+  font-weight: 620;
+  letter-spacing: 0.03em;
+  color: var(--rust);
+  background: #fff;
+  border: 1px solid #e6d7ce;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+.cap-card h3 {
+  font-size: 20px;
+  margin-top: 4px;
+}
+.cap-card p {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+
+/* What's new in 0.2.0 */
+.whats-new {
+  background: linear-gradient(180deg, #faf7f4 0%, var(--soft) 100%);
+  border-top: 1px solid #ececef;
+  border-bottom: 1px solid #ececef;
+}
+.release-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 16px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.release-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.release-meta code {
+  background: #fff;
+  border: 1px solid #e2e2e7;
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.highlight-grid {
+  margin-top: 40px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 18px;
+}
+.highlight-item {
+  background: #fff;
+  border: 1px solid #e6e6ea;
+  border-radius: 20px;
+  padding: 26px 26px 24px;
+}
+.highlight-item.span-2 {
+  grid-column: 1 / -1;
+}
+.highlight-item h3 {
+  font-size: 19px;
+  margin-bottom: 8px;
+}
+.highlight-item p {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.72;
+  text-wrap: pretty;
+}
+
+/* Deployment modes & security */
+.architecture {
+  background: #fff;
+}
+.mode-grid {
+  margin-top: 44px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+}
+.mode-card {
+  border-radius: 22px;
+  border: 1px solid #e4e4e8;
+  background: #fff;
+  padding: 28px 24px;
+  box-shadow: 0 6px 24px #18181c08;
+}
+.mode-num {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rust);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+.mode-card h3 {
+  font-size: 20px;
+  margin-bottom: 10px;
+}
+.mode-card p {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.7;
+}
+.mode-card ul {
+  margin: 14px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.75;
+}
+.mode-card li + li {
+  margin-top: 4px;
+}
+
+.security-band {
+  margin-top: 32px;
+  border-radius: 22px;
+  background: var(--ink);
+  color: #f4f4f6;
+  padding: 28px 30px;
+}
+.security-band h3 {
+  font-size: 19px;
+  color: #fff;
+  margin-bottom: 14px;
+}
+.security-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px 28px;
+}
+.security-list li {
+  font-size: 14px;
+  line-height: 1.65;
+  color: #d2d2d8;
+  padding-left: 16px;
+  position: relative;
+}
+.security-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e67e45;
+}
+.security-list strong {
+  color: #fff;
+  font-weight: 600;
+}
+
+/* Install & verify helper block under downloads */
+.install-guide {
+  margin-top: 26px;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #e4e4e8;
+  border-radius: 22px;
+  padding: 24px clamp(20px, 3.5vw, 36px);
+}
+.install-guide h3 {
+  font-size: 18px;
+  margin-bottom: 14px;
+}
+.install-steps {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 18px 26px;
+}
+.install-steps h4 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.install-steps p {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.code-block {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f5f5f7;
+  border: 1px solid #e4e4e8;
+  font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: #1d1d20;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+@media (max-width: 940px) {
+  .cap-grid,
+  .mode-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 740px) {
+  .cap-grid,
+  .highlight-grid,
+  .mode-grid,
+  .security-list,
+  .install-steps {
+    grid-template-columns: 1fr;
+  }
+  .highlight-item.span-2 {
+    grid-column: auto;
+  }
+  .security-band {
+    padding: 22px 20px;
+  }
+}
+
+/* Shared extensions for multi-product pages */
+.hero-icon {
+  margin: 0 auto 20px;
+  width: 88px;
+  height: 88px;
+  border-radius: 20px;
+  filter: drop-shadow(0 12px 22px #19191b1f);
+}
+.files-pair {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.pill.secondary {
+  background: #efeff2;
+  color: var(--ink);
+}
+.pill.secondary:hover {
+  background: #e2e2e7;
+}
+@media (max-width: 940px) {
+  .cap-grid, .mode-grid { grid-template-columns: repeat(2, 1fr) }
+}
+@media (max-width: 740px) {
+  .cap-grid, .mode-grid, .highlight-grid, .security-list, .install-steps { grid-template-columns: 1fr }
+  .files-pair { align-items: flex-start }
+  .files-row { justify-content: flex-start }
+}

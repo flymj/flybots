@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Facet Desktop 0.3.0 是 Prism 推出的 AI 原生 Markdown 编辑器，支持逐处审阅 AI 修改、KaTeX/Mermaid/PPT/Draw.io 预览、Mac 本机语音听写与 KnowLoom 知识库直连。">
+  <title>Facet Desktop 0.3.0 － AI 原生 Markdown 编辑器</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../product.css">
+  <script defer src="../site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+      <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
+      <a href="#top" class="brand">Facet</a>
+      <div class="nav-links" id="navigation">
+        <a href="#capabilities">核心能力</a>
+        <a href="#whats-new">0.3.0 亮点</a>
+        <a href="#download">下载安装</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <a class="pill nav-download" href="#download">下载</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <img class="hero-icon" src="icon.svg" alt="" width="88" height="88">
+        <div><span class="version-badge"><strong>macOS 0.3.0</strong> · Developer ID + Hardened Runtime 签名</span></div>
+        <h1 id="hero-heading">AI 原生的<span>本地 Markdown 编辑器。</span></h1>
+        <p>直接在本地文件夹里阅读和写作 Markdown，让 AI 协助润色、重构与配图，每一处改动由你逐条审阅确认。<br class="phone-break">支持公式、流程图、PPT 幻灯片、本机语音输入与一键直连 KnowLoom 知识库。</p>
+        <div class="actions">
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 Facet Desktop 0.3.0</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="capabilities section" id="capabilities" aria-labelledby="capabilities-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">核心能力</p>
+          <h2 id="capabilities-heading">把 AI 融进写作流，<br class="phone-break">同时守住每一行文字的掌控权。</h2>
+        </div>
+        <div class="cap-grid">
+          <article class="cap-card">
+            <span class="cap-tag">逐处审阅</span>
+            <h3>⌘K 选区改写与可视化 Diff</h3>
+            <p>选中段落按下 ⌘K 或在侧栏 ⌘J 发起协作，AI 生成的修改以清晰的增删对比呈现，逐段接受或拒绝，绝不静默覆盖原稿。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">技术排版</span>
+            <h3>公式、Mermaid、PPT 与 Draw.io</h3>
+            <p>内置 KaTeX 数学公式、Mermaid 图表、Marp 幻灯片预览与本地 Draw.io 图纸支持，还能导出精美 PDF、Word 与 PowerPoint。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">知识与图片</span>
+            <h3>一键连接 KnowLoom 与图文提问</h3>
+            <p>自动发现本机 KnowLoom 服务，用 <code>@</code> 指定参考知识库只读查证；支持对文档中的图片直接提问分析。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">本机语音</span>
+            <h3>macOS 原生听写，说即所写</h3>
+            <p>内嵌编译的 macOS 原生语音识别模块，录音仅在内存中处理，说出口的想法实时落到光标处，也可直接语音给助手下指令。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">外部 Agent</span>
+            <h3>安全隔离接入 ACP 编码助手</h3>
+            <p>通过 ACP 与本机 MCP 工具接入外部 Agent 协助写作与整理，外部 Agent 运行在空临时目录中，改动同样先经你审阅。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">轻量瞬启</span>
+            <h3>字节码预编译 + 后台待命</h3>
+            <p>0.3.0 采用预编译字节码大幅提速启动，关闭窗口后在 Mac 后台轻量待命，从 Finder 双击任意 <code>.md</code> 文件瞬间打开。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="whats-new section" id="whats-new" aria-labelledby="whats-new-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">0.3.0 亮点</p>
+          <h2 id="whats-new-heading">全新界面、启动提速与正式签名升级。</h2>
+          <div class="release-meta">
+            <span>版本 <code>0.3.0</code></span>
+            <span>发布日期 <code>2026-12-28</code></span>
+            <span>Prism 仓库 Runtime 锁定 <code>084d286f</code></span>
+          </div>
+        </div>
+        <div class="highlight-grid">
+          <article class="highlight-item">
+            <h3>更清爽的写作界面与快捷键提示</h3>
+            <p>全面打磨 0.3.0 视觉层次与快捷键引导，内置跨文件夹个人记忆与自定义 <code>skills/</code> 写作指令模板。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>Developer ID + Hardened Runtime 正式签名</h3>
+            <p>告别临时签名，主应用、预编译服务内核与原生语音听写模块均通过 Developer ID 与 JIT 权限签名校验。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-heading">
+      <div class="narrow">
+        <img src="icon.svg" width="72" height="72" alt="" loading="lazy">
+        <h2 id="download-heading">下载 Facet Desktop</h2>
+        <p class="copy">Apple Silicon（arm64）正式签名版，支持直接关联打开系统 Markdown 文件。</p>
+        <ul class="packages">
+          <li>
+            <div>
+              <h3>macOS <span>0.3.0 最新</span></h3>
+              <p>Apple 芯片（arm64）· 内含本地写作内核、Draw.io 与 Mac 原生语音听写</p>
+              <small>DMG 207 MB · ZIP 179 MB · Developer ID + Hardened Runtime 签名</small>
+            </div>
+            <div class="files-pair">
+              <div class="files-row">
+                <a class="pill" download href="../downloads/Facet-0.3.0-macOS-arm64.dmg"><svg aria-hidden="true"><use href="#down"/></svg>下载 DMG</a>
+                <a class="pill secondary" download href="../downloads/Facet-0.3.0-macOS-arm64.zip">下载 ZIP</a>
+              </div>
+              <div class="files-row">
+                <a class="checksum" download href="../downloads/Facet-0.3.0-macOS-arm64.dmg.sha256">DMG SHA-256</a>
+                <a class="checksum" download href="../downloads/Facet-0.3.0-macOS-arm64.zip.sha256">ZIP SHA-256</a>
+              </div>
+            </div>
+            <p class="note">打开 DMG 将 <code>Facet.app</code> 拖入「应用程序」。本包已通过 Developer ID 签名（暂未在线公证），首次打开如遇提示请右键选择「打开」。</p>
+          </li>
+        </ul>
+        <div class="install-guide">
+          <h3>校验与常用快捷键</h3>
+          <div class="install-steps">
+            <div>
+              <h4>SHA-256 校验</h4>
+              <pre class="code-block">shasum -a 256 -c Facet-0.3.0-macOS-arm64.dmg.sha256</pre>
+            </div>
+            <div>
+              <h4>高效写作</h4>
+              <p><code>⌘K</code> 对选中内容发起 AI 改写审阅 · <code>⌘J</code> 打开助手侧栏 · <code>⌘Q</code> 完全退出后台待命。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <details>
+        <summary>Facet 和 Prism 是什么关系？</summary>
+        <p>Facet 是 Prism 项目推出的独立桌面 Markdown 写作与编辑客户端，专注轻量本地文件夹写作体验，并与 KnowLoom、Aerie 共享同一套知识库与 Agent 生态。</p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="../"><img src="../media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

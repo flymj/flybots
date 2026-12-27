@@ -1,0 +1,15 @@
+{
+  "schema_version": "flyclaw.ota.v1",
+  "product": "facet",
+  "version": "0.2.2",
+  "released_at": "2026-12-23T07:21:56.738Z",
+  "channel": "stable",
+  "artifacts": {
+    "darwin-arm64": {
+      "url": "Facet-0.2.2-macOS-arm64.zip",
+      "sha256": "33f9e8ac3b9a6877ce08b81062df7d4f4387d0437ca1755e778c7b9127113f30",
+      "size": 175879630
+    }
+  },
+  "signature": "Wd9H/GjxCTWenRIhGaaKI7Z1C1hvwbOElgAXLc92N1CPEx6LOAPL54/fmFhjDb8a3TusZIbpLLipLtZvSy95Dw=="
+}

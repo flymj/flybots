@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Orca 是并行调度多个编码 Agent 的桌面工作台。内网定制版在上游 Orca 基础上内置 Aerie agent 接入与中文输入法。下载 macOS Apple 芯片版。">
+  <title>Orca － 多个编码 Agent，一个工作台</title>
+  <link rel="icon" href="../media/orca.png" type="image/png">
+  <link rel="apple-touch-icon" href="../media/orca.png">
+  <link rel="stylesheet" href="../style.css">
+  <script defer src="../site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+      <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
+      <a href="#top" class="brand">Orca</a>
+      <div class="nav-links" id="navigation">
+        <a href="#intro">概览</a>
+        <a href="#features">特性</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <a class="pill nav-download" href="#download">下载</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <h1 id="hero-heading"><img src="../media/orca.png" alt="" width="92" height="92">Orca</h1>
+        <p>多个编码 Agent，一个工作台。<br class="phone-break">内网定制版内置 Aerie agent 接入与中文输入法。</p>
+        <div class="actions">
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 Orca</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="features" aria-labelledby="features-heading">
+      <p class="kicker">内网定制</p>
+      <h2 id="features-heading">并行跑多个 Agent，<br class="phone-break">各自独立的工作区。</h2>
+      <div class="guide">
+        <div class="stages">
+          <details name="orca-walkthrough" open>
+            <summary>多 Agent 并行</summary>
+            <p>在一个窗口里同时驱动多个编码 Agent，每个任务使用独立的 git worktree，互不干扰，随时对比和合并结果。</p>
+          </details>
+          <details name="orca-walkthrough">
+            <summary>Aerie agent 接入</summary>
+            <p>定制版内置 Aerie agent，与本机 Aerie CLI 环境直接协作；官方版 Orca 不包含此能力。</p>
+          </details>
+          <details name="orca-walkthrough">
+            <summary>内置中文输入法</summary>
+            <p>内置拼音与五笔输入，在应用内直接用中文下达任务，不依赖系统输入法切换。</p>
+          </details>
+        </div>
+        <div>
+          <p class="copy">Orca 由 stablyai 开源开发，内网定制版基于官方稳定 tag 重新构建，仅追加上面的本地能力。版本跟随上游评估后发布，不是每个上游版本都会更新。</p>
+          <p class="copy">定制分支与上游 tag 同步保存在内部 GitLab（luoti.mj/orca），可追溯每个发布版本的构建来源。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-heading">
+      <div class="narrow">
+        <img src="../media/orca.png" width="72" height="72" alt="" loading="lazy">
+        <h2 id="download-heading">下载 Orca</h2>
+        <p class="copy">选择适合这台电脑的版本。</p>
+        <ul class="packages">
+          <li>
+            <div><h3>macOS <span>内网定制版</span></h3><p>Apple 芯片 · macOS 13.4 或更高版本</p><small>1.4.323-local · DMG · 283 MB</small></div>
+            <div class="files">
+              <a class="pill" download href="../downloads/Orca-1.4.323-local-macOS-arm64.dmg" aria-label="下载 macOS 内网定制版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
+              <a class="checksum" download href="../downloads/Orca-1.4.323-local-macOS-arm64.dmg.sha256" aria-label="下载 macOS 校验文件">SHA-256</a>
+            </div>
+            <p class="note">基于上游 v1.4.323 构建（commit 906fa3ee028b），内含 Aerie agent 接入与内置输入法。未经 Apple 公证：打开 DMG 将 Orca 拖入「应用程序」，首次打开如被拦截，在「系统设置 → 隐私与安全性」中选择「仍要打开」。</p>
+          </li>
+        </ul>
+        <p class="note">Linux x86_64 版尚未在本站发布。</p>
+      </div>
+    </section>
+
+    <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <details>
+        <summary>这个版本和官方 Orca 有什么区别？</summary>
+        <p>内网定制版在官方稳定版基础上追加一个本地提交：Aerie agent 接入和内置拼音/五笔输入法。其余功能与对应官方 tag 一致。官方版不包含这些本地能力。</p>
+      </details>
+      <details>
+        <summary>会自动更新到官方版吗？</summary>
+        <p>不会。定制版跟随内网发布的节奏更新；直接更新到官方版会失去 Aerie agent 接入与内置输入法。新版本发布后会更新本页的下载链接。</p>
+      </details>
+      <details>
+        <summary>如何校验下载的安装包？</summary>
+        <p>将 DMG 和对应的 SHA-256 校验文件保存到同一目录，在该目录打开终端运行 <code>shasum -a 256 -c 文件名.sha256</code>。如果校验失败，请勿安装。</p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="../"><img src="../media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

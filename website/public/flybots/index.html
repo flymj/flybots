@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="Flybots 将本地与云端 AI 助手放在同一个工作区。通过 A2A 分享使用权，在另一台电脑上粘贴连接或用手机扫码。下载 macOS 和 Linux 桌面版。">
-  <title>Flybots － 你的 AI 助手，随你分享</title>
+  <meta name="description" content="Flybots 0.2.2 将本地 VoxLoom 助手、Aerie PM 远程派工、标准 A2A 与云端 Qoder 统一在同一工作区。提供 Developer ID 签名 macOS 正式版与 Linux 包下载。">
+  <title>Flybots 0.2.2 － 你的 AI 助手，随你分享</title>
   <link rel="icon" href="../media/flybots.png" type="image/png">
   <link rel="apple-touch-icon" href="../media/flybots.png">
   <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../product.css">
   <script defer src="../site.js"></script>
 </head>
 <body id="top">
@@ -22,9 +23,10 @@
       <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
       <a href="#top" class="brand">Flybots</a>
       <div class="nav-links" id="navigation">
-        <a href="#intro">概览</a>
-        <a href="#sharing">A2A 共享</a>
-        <a href="#quick">快速提问</a>
+        <a href="#capabilities">核心能力</a>
+        <a href="#whats-new">0.2.2 新特性</a>
+        <a href="#sharing">A2A 与 PM 共享</a>
+        <a href="#architecture">部署与安全</a>
         <a href="#faq">常见问题</a>
       </div>
       <a class="pill nav-download" href="#download">下载</a>
@@ -36,10 +38,11 @@
   <main>
     <section class="hero" id="intro" aria-labelledby="hero-heading">
       <div class="hero-copy">
+        <span class="version-badge"><strong>macOS 0.2.2</strong> · Developer ID 签名 · Linux 0.2.0</span>
         <h1 id="hero-heading">你的 AI 助手，<span>随你分享。</span></h1>
-        <p>在 Flybots 里，随时切换本地与云端助手。<br class="phone-break">通过 A2A，把好用的助手分享给朋友。</p>
+        <p>在一个安全隔离的桌面工作区里，统一管理本地 VoxLoom 助手、Aerie 远程 PM、标准 A2A 与云端 Qoder。<br class="phone-break">支持多电脑协同、团队好友群聊、细粒度 A2A 完整授权，以及一键部署 Linux 服务器。</p>
         <div class="actions">
-          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 Flybots</a>
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 Flybots 0.2.2</a>
           <a class="watch" href="../media/flybots.mp4" data-watch="0"><svg aria-hidden="true"><use href="#play"/></svg>观看 1 分钟演示</a>
         </div>
       </div>
@@ -70,25 +73,99 @@
       </figure>
     </section>
 
+    <section class="capabilities section" id="capabilities" aria-labelledby="capabilities-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">核心能力</p>
+          <h2 id="capabilities-heading">本地运行、多端协同，<br class="phone-break">把助手真正留在手里。</h2>
+          <p class="copy">Flybots 自带完整校验的 VoxLoom 引擎：既可单机离线运行，也可接入 Aerie PM、Qoder 云端、标准 A2A 节点或自建 Linux 主机。</p>
+        </div>
+        <div class="cap-grid">
+          <article class="cap-card">
+            <span class="cap-tag">统一聊天</span>
+            <h3>本地助手、Aerie PM 与 A2A 同屏对话</h3>
+            <p>导入 Aerie 分享的 PM 邀请后，PM 直接进入左侧 Agents 列表，与本地助手、Qoder 云端和外部 A2A 共用同一套流式对话、草稿与引用体验。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">记忆与附件</span>
+            <h3>持久记忆与多文件安全协作</h3>
+            <p>内置个人长期记忆、群组记忆与任务结果沉淀；支持拖拽、粘贴与选择本地图片和文档，多附件并排预览并可一键打包保存。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">多电脑协同</span>
+            <h3>主引擎共享与当前机器就地干活</h3>
+            <p>支持通过 SSH 一键部署 Linux x86_64/arm64 服务端引擎；登录同一账号服务器后，多台电脑共享助手与历史，并可在当前机器目录就地执行。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">A2A 精细授权</span>
+            <h3>按人授权工具与可撤销完整授权</h3>
+            <p>在「分享与网络 → 我的分享」或「联系人」中，可按单个调用方勾选免审 MCP 工具与参数白名单，或为完全信任的对象开启经系统确认的「完整授权」，撤销即时生效。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">表达与输入</span>
+            <h3>公式渲染与内置大词库中文输入法</h3>
+            <p>原生支持 LaTeX 数学公式与代码高亮；Linux 默认启用内置 Rime-ice 大词库中文输入法（macOS 默认使用系统输入法，可在设置切换）。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">可控与透明</span>
+            <h3>清晰的审批状态与实时撤销</h3>
+            <p>清楚区分「等待对方在 Mac 审批」与「处理中」状态，支持高风险操作审批卡片与单次读取防篡改剪贴板导入。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="whats-new section" id="whats-new" aria-labelledby="whats-new-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">版本亮点</p>
+          <h2 id="whats-new-heading">Flybots 0.2.2 带来了什么？</h2>
+          <p class="copy">全面升级 A2A / Aerie PM 跨端协同链路，内置最新签名版 VoxLoom 0.1.9 与 Flyclaw Runtime 084d286f。</p>
+          <div class="release-meta">
+            <span>macOS 版本 <code>0.2.2</code></span>
+            <span>发布日期 <code>2026-12-28</code></span>
+            <span>内置引擎 <code>VoxLoom 0.1.9</code></span>
+            <span>核心运行时 <code>Runtime 084d286f</code></span>
+          </div>
+        </div>
+        <div class="highlight-grid">
+          <article class="highlight-item">
+            <h3>Aerie PM 统一聊天与一步粘贴导入</h3>
+            <p>在左侧 Agents 点「导入… → 从剪贴板粘贴连接」，自动识别 Aerie 发出的 <code>fly.pm.v1</code> 邀请并直达会话；支持 Auto / 104 办公网 / Google Cloud 自动选路。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>实时状态投影与剪贴板防篡改</h3>
+            <p>精准区分「等待对方在 Mac 上审批或回复」与「对方 PM 正在处理中」，主进程单次读取并锁定导入句柄，避免确认期间剪贴板被篡改。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>升级 VoxLoom 0.1.9 与最新 Runtime 084d286f</h3>
+            <p>内置同源编译的 macOS arm64 主引擎及 Linux x64/arm64 服务端引擎，同步集成精确任务去重查找、撤销实时失效围栏与全量 A2A + 记忆特性。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>Developer ID 正式签名打包</h3>
+            <p>macOS 版同时提供 DMG 与 ZIP 安装包，全部组件使用 Developer ID Application 证书签名并附时间戳与 SHA-256 校验。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <section class="sharing section" id="sharing" aria-labelledby="sharing-heading">
       <div class="wrap">
-        <p class="kicker">A2A 共享</p>
+        <p class="kicker">A2A 与 PM 共享</p>
         <h2 id="sharing-heading">分享使用权，<br class="phone-break">助手留在你的电脑上。</h2>
         <div class="guide">
           <div class="stages">
             <details name="walkthrough" data-scene="invite" open>
-              <summary>从本机分享</summary>
-              <p>进入「Local agents」里的「连接」，在「网络设置」开启局域网共享，保存并按提示重启。然后在「我的分享」选中助手，点「分享 A2A」并确认发布。</p>
-              <p>连接和二维码都含有访问密钥，有效期 14 天。请只私发给你信任的人。</p>
+              <summary>从本机分享，或导入 Aerie PM</summary>
+              <p>在「设置 → 分享与网络」开启局域网共享后，可在「我的分享」生成二维码或连接；收到 Aerie 分享的 PM 邀请时，直接在左侧 Agents 点「导入… → 粘贴」即可自动识别进入会话。</p>
             </details>
             <details name="walkthrough" data-scene="paste">
-              <summary>粘贴连接，或用手机扫码</summary>
-              <p>在同一局域网内，复制收到的连接，打开 Flybots，选择「Import agent」和「Paste connection」。在手机端，也可以选择「Scan QR」扫码导入。</p>
-              <p>使用共享助手无需登录 Qoder。分享方的电脑需要保持在线。</p>
+              <summary>按需配置工具权限或完整授权</summary>
+              <p>默认对外开放对话、搜索、知识库与只读 MCP；需要开放写工具或「完整授权」时，在「我的分享 → 管理」或「联系人 → 工具权限」中按单个对象确认授权。</p>
             </details>
             <details name="walkthrough" data-scene="confirm">
-              <summary>随时撤销授权</summary>
-              <p>在「我的分享」里选择助手，找到对应的邀请，点击「撤销」并确认。使用这条连接的人将失去访问权限。</p>
+              <summary>随时撤销，运行中即时生效</summary>
+              <p>在「我的分享」或「联系人」中撤销授权后立即阻断后续访问，正在运行的任务也会实时失权。</p>
             </details>
             <a class="watch watch-step" href="../media/flybots.mp4#t=13" data-watch="13"><svg aria-hidden="true"><use href="#play"/></svg>看共享演示</a>
           </div>
@@ -108,18 +185,38 @@
       </div>
     </section>
 
-    <section class="quick section wrap" id="quick" aria-labelledby="quick-heading">
-      <figure class="quick-art">
-        <img src="../media/quick.png" width="1860" height="810" loading="lazy" alt="在快速提问窗口中，让写作助手把测试计划改成一句提醒">
-      </figure>
-      <div>
-        <p class="kicker">快速提问</p>
-        <h2 id="quick-heading">不切窗口，<br>随时问一句。</h2>
-        <p class="copy">写邮件时想换个说法？按下快捷键，唤起置顶小窗。按回车发送，再问一句就能接着聊。</p>
-        <dl class="keys">
-          <div><dt>Mac</dt><dd><kbd>⌘</kbd><kbd>Shift</kbd><kbd>空格</kbd></dd></div>
-          <div><dt>Linux</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>空格</kbd></dd></div>
-        </dl>
+    <section class="architecture section" id="architecture" aria-labelledby="architecture-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">部署模式与安全边界</p>
+          <h2 id="architecture-heading">从单机起步，按需扩展到团队服务器。</h2>
+        </div>
+        <div class="mode-grid">
+          <article class="mode-card">
+            <div class="mode-num">模式 01</div>
+            <h3>本机开箱即用</h3>
+            <p>内置经 SHA-256 校验的 VoxLoom 0.1.9 引擎，无需额外配置运行环境。</p>
+          </article>
+          <article class="mode-card">
+            <div class="mode-num">模式 02</div>
+            <h3>多电脑 + Linux 服务器</h3>
+            <p>内置 Linux x64/arm64 服务端引擎，通过 SSH 一键推送安装，多设备同步会话。</p>
+          </article>
+          <article class="mode-card">
+            <div class="mode-num">模式 03</div>
+            <h3>A2A / Aerie PM / 群聊</h3>
+            <p>模型密钥留在分享方设备，强制 64 位证书指纹固定与端到端加密隧道。</p>
+          </article>
+        </div>
+        <div class="security-band">
+          <h3>安全与隐私设计承诺</h3>
+          <ul class="security-list">
+            <li><strong>渲染进程零凭据：</strong>界面全程运行在无 Node 权限的沙盒中，API Key、Qoder PAT 与连接密钥仅存系统钥匙串与主进程内存。</li>
+            <li><strong>严格证书固定：</strong>A2A 连接必须严格匹配 64 位叶子证书 SHA-256 指纹，永不回退无证书校验连接。</li>
+            <li><strong>文件边界受控：</strong>附件读写均在主进程经原生系统对话框完成，界面不接触本地绝对路径。</li>
+            <li><strong>即时撤销保护：</strong>撤销 A2A 或 PM 授权后，运行中的外部任务立即失权并阻断敏感结果回传。</li>
+          </ul>
+        </div>
       </div>
     </section>
 
@@ -127,57 +224,71 @@
       <div class="narrow">
         <img src="../media/flybots.png" width="72" height="72" alt="" loading="lazy">
         <h2 id="download-heading">下载 Flybots</h2>
-        <p class="copy">选择适合这台电脑的版本。</p>
+        <p class="copy">macOS 0.2.2 内置 VoxLoom 0.1.9 与 Runtime 084d286f，Developer ID 正式签名；Linux 0.2.0 保持可用。</p>
         <ul class="packages">
           <li>
-            <div><h3>macOS <span>内测版</span></h3><p>Apple 芯片 · macOS 15 或更高版本</p><small>0.1.5 · ZIP · 189 MB</small></div>
-            <div class="files">
-              <a class="pill" download href="../downloads/Flybots-0.1.5-macOS15-arm64.zip" aria-label="下载 macOS 内测版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
-              <a class="checksum" download href="../downloads/Flybots-0.1.5-macOS15-arm64.zip.sha256" aria-label="下载 macOS 校验文件">SHA-256</a>
+            <div>
+              <h3>macOS <span>0.2.2 最新</span></h3>
+              <p>Apple 芯片（arm64）· macOS 15+ · 内置 VoxLoom 0.1.9 + Linux x64/arm64 服务端引擎</p>
+              <small>DMG 379 MB · ZIP 356 MB · Developer ID 签名</small>
             </div>
-            <p class="note">Mac 版尚未通过 Apple 公证。解压后将 Flybots 拖入「应用程序」，首次打开时系统可能会阻止运行。</p>
+            <div class="files-pair">
+              <div class="files-row">
+                <a class="pill" download href="../downloads/Flybots-0.2.2-macOS15-arm64.dmg"><svg aria-hidden="true"><use href="#down"/></svg>下载 DMG</a>
+                <a class="pill secondary" download href="../downloads/Flybots-0.2.2-macOS15-arm64.zip">下载 ZIP</a>
+              </div>
+              <div class="files-row">
+                <a class="checksum" download href="../downloads/Flybots-0.2.2-macOS15-arm64.dmg.sha256">DMG SHA-256</a>
+                <a class="checksum" download href="../downloads/Flybots-0.2.2-macOS15-arm64.zip.sha256">ZIP SHA-256</a>
+              </div>
+            </div>
+            <p class="note">打开 DMG 将 <code>Flybots.app</code> 拖入「应用程序」，或解压 ZIP 后移入「应用程序」。本包已使用 Developer ID 证书签名（暂未在线公证），首次打开如遇 Gatekeeper 提示，右键选择「打开」即可。</p>
           </li>
           <li>
-            <div><h3>Ubuntu 20.04</h3><p>Linux · x86_64</p><small>0.1.6 · TAR.GZ · 197 MB</small></div>
+            <div><h3>Ubuntu 20.04+ <span>0.2.0</span></h3><p>Linux · x86_64 · Electron 45.2.1 · 适用于 Ubuntu 20.04 / 22.04 / 24.04 及主流发行版</p><small>0.2.0 · TAR.GZ · 199 MB</small></div>
             <div class="files">
-              <a class="pill" download href="../downloads/Flybots-0.1.6-linux-x64-ubuntu2004.tar.gz" aria-label="下载 Ubuntu 20.04 版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
-              <a class="checksum" download href="../downloads/Flybots-0.1.6-linux-x64-ubuntu2004.tar.gz.sha256" aria-label="下载 Ubuntu 校验文件">SHA-256</a>
+              <a class="pill" download href="../downloads/Flybots-0.2.0-linux-x64-ubuntu2004.tar.gz"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
+              <a class="checksum" download href="../downloads/Flybots-0.2.0-linux-x64-ubuntu2004.tar.gz.sha256">SHA-256</a>
             </div>
           </li>
           <li>
-            <div><h3>CentOS 7</h3><p>Linux · x86_64</p><small>0.1.6 · TAR.GZ · 176 MB</small></div>
+            <div><h3>CentOS 7 <span>0.2.0</span></h3><p>Linux · x86_64 · Electron 28.3.3 · 兼容 GLIBC 2.17（CentOS 7 / RHEL 7）</p><small>0.2.0 · TAR.GZ · 179 MB</small></div>
             <div class="files">
-              <a class="pill" download href="../downloads/Flybots-0.1.6-linux-x64-centos7.tar.gz" aria-label="下载 CentOS 7 版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
-              <a class="checksum" download href="../downloads/Flybots-0.1.6-linux-x64-centos7.tar.gz.sha256" aria-label="下载 CentOS 校验文件">SHA-256</a>
+              <a class="pill" download href="../downloads/Flybots-0.2.0-linux-x64-centos7.tar.gz"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
+              <a class="checksum" download href="../downloads/Flybots-0.2.0-linux-x64-centos7.tar.gz.sha256">SHA-256</a>
             </div>
           </li>
         </ul>
-        <p class="note">Linux 需要 Python 3。解压后进入 <code>Flybots-0.1.6-linux-x64</code> 目录，运行 <code>./install.sh</code> 即可，无需 sudo。</p>
+        <div class="install-guide">
+          <h3>校验与安装速查</h3>
+          <div class="install-steps">
+            <div>
+              <h4>macOS SHA-256 校验</h4>
+              <pre class="code-block">shasum -a 256 -c Flybots-0.2.2-macOS15-arm64.dmg.sha256</pre>
+            </div>
+            <div>
+              <h4>Linux 安装（无需 sudo）</h4>
+              <pre class="code-block">tar -xzf Flybots-0.2.0-linux-x64-ubuntu2004.tar.gz
+cd Flybots-0.2.0-linux-x64 && ./install.sh</pre>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
     <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
       <h2 id="faq-heading">常见问题</h2>
       <details>
-        <summary>第一次使用，如何开始？</summary>
-        <p>打开 Flybots，选择「Local agents」使用本地 VoxLoom 助手。首次使用时先按提示添加模型服务。选择「Connect Qoder」可以连接云端工作区。如果已收到朋友的共享连接，直接选择「Import agent」即可。</p>
+        <summary>如何连接 Aerie Desktop 分享的 PM？</summary>
+        <p>在 Aerie Desktop 顶部点击「Share PM」复制邀请后，打开 Flybots 左侧 Agents 点「导入… → 从剪贴板粘贴连接」，系统会自动识别并建立加密配对；在 Aerie 的「Agents」页批准设备后即可直接对话派工。</p>
       </details>
       <details>
-        <summary>分享助手会把模型和配置复制给对方吗？</summary>
-        <p>通过 A2A 分享时，助手、模型和工具配置仍由分享方管理。对方的请求会发到运行助手的设备上处理。请根据助手可使用的工具和数据决定授权给谁。</p>
+        <summary>如何给分享出去的本地 Agent 开启完整授权？</summary>
+        <p>进入「设置 → 分享与网络 → 我的分享」，选中对应 Agent 后点某条邀请右侧的「管理」，勾选底部「完整授权」并完成系统弹窗确认即可（好友共享路径在「联系人 → 共享我的 Agent → 工具权限」）。</p>
       </details>
       <details>
-        <summary>为什么导入后连不上助手？</summary>
-        <p>确认双方设备在同一局域网内，分享方已开启局域网共享并保持 Flybots 运行。点击「Refresh」重试。如果授权已过期或地址变更后仍无法连接，请对方重新分享，再用「Update connection」更新。</p>
-      </details>
-      <details>
-        <summary>可以在 iPhone 上使用吗？</summary>
-        <p>iPhone 版仍在测试中，暂未开放下载。页面和演示视频展示了移动端的对话和扫码导入功能。</p>
-      </details>
-      <details>
-        <summary>如何校验下载的安装包？</summary>
-        <p>将安装包和对应的 SHA-256 校验文件保存到同一目录。在该目录打开终端，把下面命令里的「文件名」换成安装包的完整文件名（含扩展名）。如果校验失败，请勿安装。</p>
-        <p>macOS　<code>shasum -a 256 -c 文件名.sha256</code><br>Linux　<code>sha256sum -c 文件名.sha256</code></p>
+        <summary>0.2.2 的安装包为什么包含 Linux 引擎？</summary>
+        <p>为了让你在 Mac 端可以一键把同源版本的 VoxLoom 0.1.9 推送部署到个人或团队的 Linux x86_64 / arm64 服务器，无需在远端手动配置编译环境。</p>
       </details>
     </section>
   </main>

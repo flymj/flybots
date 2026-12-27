@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Aerie Desktop 0.5.37 是面向软件工程的多 Agent 与 PM 编码工作台，搭载全新 Agents 协作页、一键分享 PM、实时撤销围栏与最新 Flyclaw Runtime 084d286f。">
+  <title>Aerie Desktop 0.5.37 － 多 Agent 与 PM 编码工作台</title>
+  <link rel="icon" href="../media/aerie.png" type="image/png">
+  <link rel="apple-touch-icon" href="../media/aerie.png">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../product.css">
+  <script defer src="../site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+      <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
+      <a href="#top" class="brand">Aerie Desktop</a>
+      <div class="nav-links" id="navigation">
+        <a href="#capabilities">核心能力</a>
+        <a href="#whats-new">0.5.37 亮点</a>
+        <a href="#security">安全机制</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <a class="pill nav-download" href="#download">下载</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <img class="hero-icon" src="../media/aerie.png" alt="" width="88" height="88">
+        <div><span class="version-badge"><strong>macOS 0.5.37</strong> · Developer ID 签名 · Runtime 084d286f</span></div>
+        <h1 id="hero-heading">专注工程交付的<span>多 Agent 工作台。</span></h1>
+        <p>将主 PM 会话、Team 协作与全新 Agents 管理台融为一体。<br class="phone-break">支持本地隔离 worktree 并行编码、一键分享 PM 给 Flybots 跨端派工，以及毫秒级撤销保护。</p>
+        <div class="actions">
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 Aerie Desktop 0.5.37</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="capabilities section" id="capabilities" aria-labelledby="capabilities-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">核心能力</p>
+          <h2 id="capabilities-heading">克制、可信、高效率的<br class="phone-break">工程协作体验。</h2>
+          <p class="copy">Aerie 围绕真实软件工程构建：清晰区分主对话、多 Agent 协作与外部接入，所有操作可追溯、可随时干预。</p>
+        </div>
+        <div class="cap-grid">
+          <article class="cap-card">
+            <span class="cap-tag">全新工作台</span>
+            <h3>Conversation · Team · Agents 三维协同</h3>
+            <p>顶栏一级切换主会话、Team 看板与全新全高主从式 Agents 协作页，待审批请求通过角标和单行横幅安静提示，不再遮挡编码视野。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">一键分享 PM</span>
+            <h3>10 分钟二维码 + 冲突保护</h3>
+            <p>在任意本机 PM 会话标题栏点「Share PM」即可生成带实时倒计时的二维码并复制邀请；已有其他项目正在分享时阻止静默换绑。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">双闸门授权</span>
+            <h3>仅消息 / 本机审批 / 完整权限任选</h3>
+            <p>审批新设备时由主进程系统弹窗核对设备指纹、项目与权限上限，支持「仅消息」「本机工具审批」以及信任设备专属的「Allow full PM access」。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">实时撤销</span>
+            <h3>Ed25519 失效围栏 + Runtime 效应点阻断</h3>
+            <p>撤销设备或停用分享瞬间，主进程签名通知 Bridge 与 Flyclaw Runtime 实时拦截在途任务、待批检查点与未执行的工具调用。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">多引擎与隔离</span>
+            <h3>本机 ACP 引擎与独立子会话</h3>
+            <p>支持现代 Popover 引擎切换与多 Git Worktree 隔离开发；外部 PM 任务自动运行在独立 <code>a2a-pm</code> 子会话中，与主对话历史隔离且随时可点开接管。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">稳定交付</span>
+            <h3>内置签名 Runtime 与原生主机进程</h3>
+            <p>完整内嵌经严格验签的 Flyclaw Runtime、Desktop Bridge 与 Native Host，按需加载 MCP 工具并自动感知外部工具目录变化。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="whats-new section" id="whats-new" aria-labelledby="whats-new-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">0.5.37 亮点</p>
+          <h2 id="whats-new-heading">全新 Agents 体验与端到端安全加固。</h2>
+          <div class="release-meta">
+            <span>版本 <code>0.5.37</code></span>
+            <span>发布日期 <code>2026-12-28</code></span>
+            <span>绑定运行时 <code>Flyclaw Runtime 084d286f</code></span>
+          </div>
+        </div>
+        <div class="highlight-grid">
+          <article class="highlight-item">
+            <h3>Agents 一级主从工作台</h3>
+            <p>左栏统一收口 <strong>My PM</strong>（分享与审批）、<strong>Connected</strong>（已配对 PM + 标准 A2A 助手）与 <strong>Local engines</strong>（本机 ACP 引擎），右栏全高展示审批、对话与测试状态。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>网络设置收口为 4 档清晰选项</h3>
+            <p>支持 <code>Auto</code>（自动优先 104 办公网并按需回退云端中继）、<code>Work network (104)</code>、<code>Cloud relay</code> 与 <code>Off</code>，自定义中继与设备指纹折叠在高级选项内。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>精确去重查找（突破 500 条限制）</h3>
+            <p>接入 Runtime 新增的 <code>runtime.coding.source_task_lookup</code> 能力，按仓库、来源与去重键精确检索任务，彻底消除大仓库取消漏查问题。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>实时撤销与审批点 Fail-Closed</h3>
+            <p>Bridge 替换旧 30 秒签名窗口弱校验，结合 Runtime 审批入口与工具执行前的最终取消检查，让信任设备开启完整权限同样可控。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="architecture section" id="security" aria-labelledby="security-heading">
+      <div class="wrap">
+        <div class="security-band">
+          <h3 id="security-heading">Aerie 工程与安全承诺</h3>
+          <ul class="security-list">
+            <li><strong>本地策略权威：</strong>所有路由校验、审批上限读取与执行指令均经主进程 Ed25519 临时密钥签名，远端无法伪造工作区或提权。</li>
+            <li><strong>本机降权即停：</strong>将本机 PM 切回 <code>request_approval</code> 或只读模式时，运行中的外部全权限任务自动中止。</li>
+            <li><strong>项目路径不外泄：</strong>分享二维码与外部状态仅暴露公开显示名与设备指纹，本地仓库路径仅在本机可见。</li>
+            <li><strong>完整签名验证：</strong>主程序、Runtime Sidecar、Desktop Bridge、Native Host 与 PM Helper 均经 Developer ID 签名与清单哈希校验。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-heading">
+      <div class="narrow">
+        <img src="../media/aerie.png" width="72" height="72" alt="" loading="lazy">
+        <h2 id="download-heading">下载 Aerie Desktop</h2>
+        <p class="copy">Apple Silicon（arm64）正式签名版，已内嵌 Flyclaw Runtime 084d286f。</p>
+        <ul class="packages">
+          <li>
+            <div>
+              <h3>macOS <span>0.5.37 最新</span></h3>
+              <p>Apple 芯片（arm64）· macOS 15+ · Electron 桌面版（内置 Runtime 084d286f）</p>
+              <small>DMG 364 MB · ZIP 324 MB · Developer ID 签名</small>
+            </div>
+            <div class="files-pair">
+              <div class="files-row">
+                <a class="pill" download href="../downloads/Aerie-0.5.37-macOS-arm64.dmg"><svg aria-hidden="true"><use href="#down"/></svg>下载 DMG</a>
+                <a class="pill secondary" download href="../downloads/Aerie-0.5.37-macOS-arm64.zip">下载 ZIP</a>
+              </div>
+              <div class="files-row">
+                <a class="checksum" download href="../downloads/Aerie-0.5.37-macOS-arm64.dmg.sha256">DMG SHA-256</a>
+                <a class="checksum" download href="../downloads/Aerie-0.5.37-macOS-arm64.zip.sha256">ZIP SHA-256</a>
+              </div>
+            </div>
+            <p class="note">打开 DMG 将 <code>Aerie.app</code> 拖入「应用程序」即可使用，原有工作区与配置自动保留。首次打开如遇 Gatekeeper 提示，右键点击「打开」。</p>
+          </li>
+        </ul>
+        <div class="install-guide">
+          <h3>校验与快速上手</h3>
+          <div class="install-steps">
+            <div>
+              <h4>SHA-256 校验</h4>
+              <pre class="code-block">shasum -a 256 -c Aerie-0.5.37-macOS-arm64.dmg.sha256</pre>
+            </div>
+            <div>
+              <h4>配对 Flybots 远程派工</h4>
+              <p>打开本机项目 PM 会话 → 点击顶栏「Share PM」→ 在 Flybots（Mac/iPhone）粘贴或扫码 → 回到 Aerie「Agents」页批准设备。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <details>
+        <summary>如何在 Aerie 里给自己的手机/另一台 Mac 开完整权限？</summary>
+        <p>先确保当前被分享的本机 PM 本身处于可写且 <code>full_access</code> 模式；在「Agents」页批准设备时点「Allow PM tasks」，系统确认弹窗里选择「Allow full PM access」即可。</p>
+      </details>
+      <details>
+        <summary>可以同时分享多个项目的 PM 吗？</summary>
+        <p>同一 profile 当前一次绑定一个活跃分享项目，避免任务落错仓库；切换分享项目前会明确提示原项目并提供管理入口，不会静默换绑。</p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="../"><img src="../media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

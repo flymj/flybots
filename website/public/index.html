@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="探索 Fly Family 产品。用 Flybots 和 AI 助手协作，用 Prism 阅读和写作，用 KnowLoom 管理本地知识。">
-  <title>Fly Family － Flybots、Prism 与 KnowLoom</title>
+  <meta name="description" content="探索 Fly Family 产品矩阵：Flybots 个人与团队 AI 助手、Aerie Desktop 工程 PM 编码工作台、VoxLoom 统一 Agent 引擎、KnowLoom 本地知识库、Facet AI 原生 Markdown 编辑器与 Orca 多 Agent 调度工作台。">
+  <title>Fly Family － Flybots、Aerie、VoxLoom、KnowLoom、Facet 与 Orca</title>
   <link rel="icon" href="media/family.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script defer src="site.js"></script>
@@ -18,14 +18,16 @@
   <a class="skip" href="#intro">跳到正文</a>
   <header class="topbar">
     <nav class="nav wrap" aria-label="主导航">
-
       <a href="#top" class="brand"><img src="media/family.svg" width="36" height="36" alt="">Fly Family</a>
       <div class="nav-links" id="navigation">
         <a href="flybots/">Flybots</a>
-        <a href="#prism">Prism</a>
-        <a href="#knowloom">KnowLoom</a>
+        <a href="aerie/">Aerie</a>
+        <a href="voxloom/">VoxLoom</a>
+        <a href="knowloom/">KnowLoom</a>
+        <a href="facet/">Facet</a>
+        <a href="orca/">Orca</a>
       </div>
-      <a class="pill nav-download" href="flybots/#download">下载 Flybots</a>
+      <a class="pill nav-download" href="#products">全部下载</a>
       <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
       </button>
@@ -37,7 +39,7 @@
         <h1 id="hero-heading"><img src="media/flybots-lg.png" alt="" width="92" height="92">Flybots</h1>
         <p>你的 AI 助手，随你分享。</p>
         <div class="actions">
-          <a class="pill primary" href="flybots/">进一步了解</a>
+          <a class="pill primary" href="flybots/">进一步了解与下载</a>
           <a class="watch" href="media/flybots.mp4" data-watch="0"><svg aria-hidden="true"><use href="#play"/></svg>观看 1 分钟演示</a>
         </div>
       </div>
@@ -68,19 +70,60 @@
       </figure>
     </section>
 
-
-    <div class="collection" aria-label="更多产品">
-      <article id="prism" class="product">
-        <img src="media/prism.png" width="114" height="114" alt="">
-        <h2>Prism</h2>
-        <p>读 Markdown，用 AI 写下新想法。</p>
-        <button type="button" data-preview="prism-preview" aria-haspopup="dialog">产品预览 <span aria-hidden="true">＋</span></button>
+    <div class="collection" id="products" aria-label="Fly Family 全系软件">
+      <article id="aerie" class="product">
+        <span class="ver-tag">macOS 0.5.37 · Runtime 084d286f</span>
+        <img src="media/aerie.png" width="114" height="114" alt="">
+        <h2>Aerie Desktop</h2>
+        <p>面向软件工程的 PM 与多 Agent 编码工作台，支持一键分享 PM、实时撤销与隔离执行。</p>
+        <div class="product-actions">
+          <a class="product-link" href="aerie/">了解与下载 <span aria-hidden="true">→</span></a>
+        </div>
+      </article>
+      <article id="flybots-card" class="product">
+        <span class="ver-tag">macOS 0.2.2 · Linux 0.2.0</span>
+        <img src="media/flybots-lg.png" width="114" height="114" alt="">
+        <h2>Flybots</h2>
+        <p>个人与团队 AI 助手桌面端，统一本地助手、Aerie PM、A2A 与 Qoder 云端协作。</p>
+        <div class="product-actions">
+          <a class="product-link" href="flybots/">了解与下载 <span aria-hidden="true">→</span></a>
+        </div>
+      </article>
+      <article id="voxloom" class="product">
+        <span class="ver-tag">macOS 0.1.9 · A2A + Memory</span>
+        <img src="media/voxloom.png" width="114" height="114" alt="">
+        <h2>VoxLoom</h2>
+        <p>单文件自包含 Agent 引擎与 CLI 运行时，驱动 A2A 授权、持久记忆与多渠道服务。</p>
+        <div class="product-actions">
+          <a class="product-link" href="voxloom/">了解与下载 <span aria-hidden="true">→</span></a>
+        </div>
       </article>
       <article id="knowloom" class="product">
+        <span class="ver-tag">macOS 0.1.0 · 本地知识库</span>
         <img src="media/knowloom.svg" width="114" height="114" alt="">
         <h2>KnowLoom</h2>
-        <p>把本地文档变成能问答的知识库。</p>
-        <button type="button" data-preview="knowloom-preview" aria-haspopup="dialog">产品预览 <span aria-hidden="true">＋</span></button>
+        <p>把本地 Markdown 与多格式文档变成可溯源问答与 MCP 检索的知识库。</p>
+        <div class="product-actions">
+          <a class="product-link" href="knowloom/">了解与下载 <span aria-hidden="true">→</span></a>
+        </div>
+      </article>
+      <article id="facet" class="product">
+        <span class="ver-tag">macOS 0.3.0 · Prism 写作端</span>
+        <img src="facet/icon.svg" width="114" height="114" alt="">
+        <h2>Facet</h2>
+        <p>AI 原生 Markdown 编辑器，逐处审阅修改，支持语音听写、PPT 预览与 KnowLoom 直连。</p>
+        <div class="product-actions">
+          <a class="product-link" href="facet/">了解与下载 <span aria-hidden="true">→</span></a>
+        </div>
+      </article>
+      <article id="orca" class="product">
+        <span class="ver-tag">macOS 1.4.323 · 内网定制</span>
+        <img src="media/orca.png" width="114" height="114" alt="">
+        <h2>Orca</h2>
+        <p>多个编码 Agent 并行调度工作台，内网定制版内置 Aerie Agent 接入与中文输入法。</p>
+        <div class="product-actions">
+          <a class="product-link" href="orca/">了解与下载 <span aria-hidden="true">→</span></a>
+        </div>
       </article>
     </div>
   </main>
@@ -89,24 +132,6 @@
       <a href="#top">回到顶部 ↑</a>
     </div>
   </footer>
-  <dialog class="preview" id="prism-preview" aria-labelledby="prism-name">
-    <button type="button" class="close" aria-label="关闭预览" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
-    <img src="media/prism.png" alt="" width="74" height="74">
-    <h2 id="prism-name">Prism</h2>
-    <p>在一处阅读 Markdown、编辑文章，用 AI 把零散的笔记整理成初稿。</p>
-    <h3>带着问题读原文</h3>
-    <p>把一组资料放入 Gems 知识库。阅读时直接提问，顺着回答里的出处回到原文。</p>
-    <small>产品预览 · 下载入口后续开放</small>
-  </dialog>
-  <dialog class="preview" id="knowloom-preview" aria-labelledby="knowloom-name">
-    <button type="button" class="close" aria-label="关闭预览" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
-    <img src="media/knowloom.svg" alt="" width="74" height="74">
-    <h2 id="knowloom-name">KnowLoom</h2>
-    <p>将本地资料整理成以 Markdown 为基础的知识库，保留文档与原始材料之间的联系。</p>
-    <h3>从答案找到出处</h3>
-    <p>按文档结构检索，也能用关键词全文查找。向知识库提问后，回到对应的段落核对上下文。</p>
-    <small>产品预览 · 下载入口后续开放</small>
-  </dialog>
   <dialog id="film" aria-label="Flybots 一分钟演示">
     <button type="button" class="close" aria-label="关闭演示" autofocus>
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="VoxLoom 0.1.9 是单文件自包含 TypeScript Agent 引擎，内置 Flyclaw Runtime 084d286f、A2A 协议、个人/群组/结果三层记忆与多渠道服务。">
+  <title>VoxLoom 0.1.9 － 单文件自包含 Agent 引擎</title>
+  <link rel="icon" href="../media/voxloom.png" type="image/png">
+  <link rel="apple-touch-icon" href="../media/voxloom.png">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../product.css">
+  <script defer src="../site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+      <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
+      <a href="#top" class="brand">VoxLoom</a>
+      <div class="nav-links" id="navigation">
+        <a href="#capabilities">核心能力</a>
+        <a href="#whats-new">0.1.9 特性</a>
+        <a href="#download">安装与下载</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <a class="pill nav-download" href="#download">下载</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <img class="hero-icon" src="../media/voxloom.png" alt="" width="88" height="88">
+        <div><span class="version-badge"><strong>macOS 0.1.9</strong> · A2A + Memory · Runtime 084d286f</span></div>
+        <h1 id="hero-heading">一个二进制，<span>驱动全系个人 Agent。</span></h1>
+        <p>单文件自包含的 TypeScript Agent 引擎，内置 Flyclaw Runtime、A2A 协议服务、三层持久记忆与本地/钉钉多渠道运行时。<br class="phone-break">既作为 Flybots 的核心引擎，也可独立作为命令行与后台常驻服务运行。</p>
+        <div class="actions">
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 VoxLoom 0.1.9</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="capabilities section" id="capabilities" aria-labelledby="capabilities-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">核心能力</p>
+          <h2 id="capabilities-heading">零运行时依赖，把多 Agent 能力<br class="phone-break">装进单一可执行文件。</h2>
+        </div>
+        <div class="cap-grid">
+          <article class="cap-card">
+            <span class="cap-tag">自包含引擎</span>
+            <h3>内置 Flyclaw Runtime 084d286f</h3>
+            <p>进程内嵌最新 Flyclaw Runtime，无需预先安装 Node 或 Bun；提供 <code>serve</code>、<code>console</code>、<code>agent-executor</code> 与 <code>up</code> 完整生命周期管理。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">A2A 与 PM-Link</span>
+            <h3>双向标准 A2A 与端到端加密中继</h3>
+            <p>内置 HTTPS A2A 服务端（证书固定 + 按调用方工具白名单与完整授权）以及支持 Auto / 104 / Google Cloud 的加密 PM 隧道协议。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">三层记忆</span>
+            <h3>Personal · Group · Outcome 记忆全开</h3>
+            <p>本次正式版编译启用 <code>a2a</code>、<code>personal-memory</code>、<code>group-memory-basic</code> 与 <code>outcome-memory</code> 完整特性集，支持长期记忆检索与沉淀。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">多渠道接入</span>
+            <h3>桌面、钉钉、MCP 与定时任务</h3>
+            <p>同一套 Agent 定义可同时服务本地桌面工作台、钉钉消息与群机器人、外部 MCP 工具及定时巡检任务，权限与预算统一管控。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">隔离执行</span>
+            <h3>账号 Worker 与本机执行器解耦</h3>
+            <p>每个账号独立 Worker 进程运行，本机工具调用通过受控 socket 执行器完成，隔离文件系统与凭据边界。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">可核验构建</span>
+            <h3>干净源码溯源与 Hardened Runtime 签名</h3>
+            <p>运行 <code>voxloom version --json</code> 可直接核验源码提交、Runtime 提交与编译特性列表；已通过 Developer ID + JIT 权限正式签名。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="whats-new section" id="whats-new" aria-labelledby="whats-new-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">0.1.9 构建信息</p>
+          <h2 id="whats-new-heading">完整特性编译，严格对齐最新三主线。</h2>
+          <div class="release-meta">
+            <span>版本 <code>0.1.9</code></span>
+            <span>源码提交 <code>18e1ccdf</code></span>
+            <span>内置 Runtime <code>084d286f</code></span>
+            <span>特性 <code>a2a, group-memory-basic, outcome-memory, personal-memory</code></span>
+          </div>
+        </div>
+        <div class="highlight-grid">
+          <article class="highlight-item">
+            <h3>PM-Link 协议增强与即时撤销钩子</h3>
+            <p>新增单调递增 <code>grantVersion</code>、邀请真实过期时间戳与 <code>onRevoked</code> 即时回调，支撑 Aerie 与 Flybots 双端撤销实时生效。</p>
+          </article>
+          <article class="highlight-item">
+            <h3>Auto / 104 办公网与云端中继路由</h3>
+            <p>新增无 UI 依赖共享视图模型与 Auto 选路策略，在办公网/VPN 自动选择 104 加密中继并保持已配对联系人原路由稳定。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-heading">
+      <div class="narrow">
+        <img src="../media/voxloom.png" width="72" height="72" alt="" loading="lazy">
+        <h2 id="download-heading">下载 VoxLoom</h2>
+        <p class="copy">macOS Apple Silicon（arm64）独立命令行可执行文件与压缩包，Developer ID + Hardened Runtime 签名。</p>
+        <ul class="packages">
+          <li>
+            <div>
+              <h3>macOS CLI / 服务引擎 <span>0.1.9 最新</span></h3>
+              <p>Apple 芯片（arm64）· 含 <code>a2a + personal-memory + group-memory-basic + outcome-memory</code></p>
+              <small>单文件二进制 163 MB · TAR.GZ 53 MB · Developer ID 签名</small>
+            </div>
+            <div class="files-pair">
+              <div class="files-row">
+                <a class="pill" download href="../downloads/voxloom-0.1.9-macOS-arm64.tar.gz"><svg aria-hidden="true"><use href="#down"/></svg>下载 TAR.GZ</a>
+                <a class="pill secondary" download href="../downloads/voxloom-0.1.9-macOS-arm64">下载二进制</a>
+              </div>
+              <div class="files-row">
+                <a class="checksum" download href="../downloads/voxloom-0.1.9-macOS-arm64.tar.gz.sha256">TAR.GZ SHA-256</a>
+                <a class="checksum" download href="../downloads/voxloom-0.1.9-macOS-arm64.sha256">二进制 SHA-256</a>
+              </div>
+            </div>
+          </li>
+        </ul>
+        <div class="install-guide">
+          <h3>本机安装与验证</h3>
+          <div class="install-steps">
+            <div>
+              <h4>安装到 <code>~/.local/bin/voxloom</code></h4>
+              <pre class="code-block">shasum -a 256 -c voxloom-0.1.9-macOS-arm64.tar.gz.sha256
+tar -xzf voxloom-0.1.9-macOS-arm64.tar.gz
+install -m 755 voxloom-0.1.9-macOS-arm64 ~/.local/bin/voxloom</pre>
+            </div>
+            <div>
+              <h4>核对内置版本与特性</h4>
+              <pre class="code-block">voxloom version --json
+# 应输出 sourceRevision: 18e1ccdf...
+# runtimeRevision: 084d286f...</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <details>
+        <summary>已经装了 Flybots，还需要单独装 VoxLoom 吗？</summary>
+        <p>不需要。Flybots 0.2.2 已经内置了同一份编译产物；只有当你需要在终端直接运行 <code>voxloom</code>、托管后台 <code>serve / console</code> 服务或对接自建脚本时，才需要单独安装本二进制。</p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="../"><img src="../media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

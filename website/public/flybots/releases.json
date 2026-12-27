@@ -1,0 +1,30 @@
+{
+  "schema": "flybots.release.v1",
+  "product": "flybots",
+  "version": "0.2.0",
+  "commit": "c5b6303a2b54",
+  "releasedAt": "2026-12-24T10:06:00.000Z",
+  "notes": "Flybots 0.2.0：支持一键部署 Linux 服务器与版本回退、账号服务器多电脑协同与本机助手一键合并、团队邀请与访客/好友群聊、升级备份恢复、数学公式排版、大词库内置输入法，内置 VoxLoom 0.1.8 与 Runtime e28b4264。",
+  "pageUrl": "http://30.21.200.104:27183/flybots/#download",
+  "artifacts": {
+    "darwin-arm64": {
+      "filename": "Flybots-0.2.0-macOS15-arm64.zip",
+      "url": "/downloads/Flybots-0.2.0-macOS15-arm64.zip",
+      "sha256": "3e4b83db120dddaaa2dc96408f364451efa400d7829d104dee29089776abb8a0",
+      "size": 341616578
+    },
+    "linux-x64-ubuntu2004": {
+      "filename": "Flybots-0.2.0-linux-x64-ubuntu2004.tar.gz",
+      "url": "/downloads/Flybots-0.2.0-linux-x64-ubuntu2004.tar.gz",
+      "sha256": "2ae772d8470b510566fe423ce50395aee0e21eaf6756d4d7070ae9591c0d3956",
+      "size": 208217750
+    },
+    "linux-x64-centos7": {
+      "filename": "Flybots-0.2.0-linux-x64-centos7.tar.gz",
+      "url": "/downloads/Flybots-0.2.0-linux-x64-centos7.tar.gz",
+      "sha256": "a7a1ab4452273c5906190be21536019dfb6df7a19bc086f6e47e6111e3ad9dbb",
+      "size": 187127351
+    }
+  },
+  "signature": "Nb0KQRYqEyAHhMrQyp+d8Bd2jFA71bLcdMpmRig1Y2w5fiHhcBjj1gpxaWwcwCCJ0tYg5UvCAgveEdNJm26EAA=="
+}

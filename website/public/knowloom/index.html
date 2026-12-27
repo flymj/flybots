@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="KnowLoom Desktop 0.1.0 将本地 Markdown 与多格式文档整理为可溯源问答与标准 MCP 检索的知识库，提供 macOS Apple Silicon 正式签名安装包。">
+  <title>KnowLoom Desktop 0.1.0 － 本地可溯源知识库</title>
+  <link rel="icon" href="../media/knowloom.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../product.css">
+  <script defer src="../site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+      <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
+      <a href="#top" class="brand">KnowLoom</a>
+      <div class="nav-links" id="navigation">
+        <a href="#capabilities">核心能力</a>
+        <a href="#architecture">协同生态</a>
+        <a href="#download">下载安装</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <a class="pill nav-download" href="#download">下载</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <img class="hero-icon" src="../media/knowloom.svg" alt="" width="88" height="88">
+        <div><span class="version-badge"><strong>macOS 0.1.0</strong> · Developer ID 签名 · TypeScript 原生引擎</span></div>
+        <h1 id="hero-heading">把本地文档变成<span>能溯源的知识库。</span></h1>
+        <p>面向个人与工程团队的本地优先知识底座：保留文档结构与原始素材联系，支持结构化检索、精准引用定位，并通过标准 MCP 直连全系 AI 工具。</p>
+        <div class="actions">
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 KnowLoom Desktop 0.1.0</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="capabilities section" id="capabilities" aria-labelledby="capabilities-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">核心能力</p>
+          <h2 id="capabilities-heading">每一句回答，都能一键回到<br class="phone-break">原文段落、页码与插图。</h2>
+        </div>
+        <div class="cap-grid">
+          <article class="cap-card">
+            <span class="cap-tag">本地优先</span>
+            <h3>原生 TypeScript 单文件引擎</h3>
+            <p>桌面端完整内置独立编译的 <code>knowloom 0.1.0</code> 引擎，不依赖 Python 环境；数据完全保存在本地目录，断网也可检索浏览。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">精准溯源</span>
+            <h3>章节、页码与原图定位</h3>
+            <p>支持按章节 <code>section_id</code> 与精确页码 <code>page_number</code> 切片读取，并原生支持提取文档内配图（<code>get_figure</code>），回答有据可查。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">Studio 管理台</span>
+            <h3>可视化的知识库构建与健康检查</h3>
+            <p>提供中英文可切换的桌面 Studio 界面，一站式完成文档导入、增量重建、索引校验与问答体验。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">标准 MCP</span>
+            <h3>无缝接入 Aerie、Facet 与 Flybots</h3>
+            <p>内置标准 MCP 服务接口，打开 KnowLoom 后即可在 Facet 写作或 Aerie / Flybots 编码分析时一键挂载知识库按需检索。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">网页剪藏</span>
+            <h3>Chrome 扩展直连收件箱</h3>
+            <p>内置 Chrome 连接向导与 Clipper 收件箱，浏览技术文档或网页文章时一键收入指定本地知识库。</p>
+          </article>
+          <article class="cap-card">
+            <span class="cap-tag">可靠写入</span>
+            <h3>单写者锁与原子快照发布</h3>
+            <p>严格的写者隔离与快照钉定机制，保证知识库增量更新过程中并发查询结果稳定一致，不会读到半成品索引。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="architecture section" id="architecture" aria-labelledby="arch-heading">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">Fly Family 协同</p>
+          <h2 id="arch-heading">一处整理资料，全系工具共享知识。</h2>
+        </div>
+        <div class="mode-grid">
+          <article class="mode-card">
+            <div class="mode-num">场景 01</div>
+            <h3>搭配 Facet 写作</h3>
+            <p>在 Facet 侧栏一键连接本机 KnowLoom，写作时用 <code>@</code> 指定知识库，一边核对原文出处一边成稿。</p>
+          </article>
+          <article class="mode-card">
+            <div class="mode-num">场景 02</div>
+            <h3>搭配 Aerie 研发</h3>
+            <p>将芯片手册、设计规范与历史故障报告建库，Aerie 编码 Agent 通过 MCP 精准查表查图，减少幻觉。</p>
+          </article>
+          <article class="mode-card">
+            <div class="mode-num">场景 03</div>
+            <h3>搭配 Flybots 共享</h3>
+            <p>通过 Flybots / VoxLoom 将只读知识库能力安全分享给团队成员，原始文档与索引始终留在你的机器上。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-heading">
+      <div class="narrow">
+        <img src="../media/knowloom.svg" width="72" height="72" alt="" loading="lazy">
+        <h2 id="download-heading">下载 KnowLoom Desktop</h2>
+        <p class="copy">Apple Silicon（arm64）正式签名版，内置原生 TypeScript KnowLoom 0.1.0 引擎。</p>
+        <ul class="packages">
+          <li>
+            <div>
+              <h3>macOS <span>0.1.0 最新</span></h3>
+              <p>Apple 芯片（arm64）· 内置 KnowLoom Studio 与本地 MCP 引擎</p>
+              <small>DMG 162 MB · ZIP 148 MB · Developer ID + JIT 签名</small>
+            </div>
+            <div class="files-pair">
+              <div class="files-row">
+                <a class="pill" download href="../downloads/KnowLoom-0.1.0-macOS-arm64.dmg"><svg aria-hidden="true"><use href="#down"/></svg>下载 DMG</a>
+                <a class="pill secondary" download href="../downloads/KnowLoom-0.1.0-macOS-arm64.zip">下载 ZIP</a>
+              </div>
+              <div class="files-row">
+                <a class="checksum" download href="../downloads/KnowLoom-0.1.0-macOS-arm64.dmg.sha256">DMG SHA-256</a>
+                <a class="checksum" download href="../downloads/KnowLoom-0.1.0-macOS-arm64.zip.sha256">ZIP SHA-256</a>
+              </div>
+            </div>
+            <p class="note">打开 DMG 将 <code>KnowLoom.app</code> 拖入「应用程序」即可运行。已使用 Developer ID Application 证书签名（暂未在线公证）。</p>
+          </li>
+        </ul>
+        <div class="install-guide">
+          <h3>校验速查</h3>
+          <div class="install-steps">
+            <div>
+              <h4>SHA-256 校验</h4>
+              <pre class="code-block">shasum -a 256 -c KnowLoom-0.1.0-macOS-arm64.dmg.sha256</pre>
+            </div>
+            <div>
+              <h4>中英文切换</h4>
+              <p>内置中文与英文界面切换，可在应用菜单或设置栏随时切换并即时生效。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <details>
+        <summary>文档会上传到外部云端保存吗？</summary>
+        <p>不会。所有文档切片、索引与元数据都保存在你本机目录下；仅在你主动发起 AI 问答或提取请求时，才向你配置的模型接口发送相关上下文。</p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="../"><img src="../media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+</body>
+</html>
