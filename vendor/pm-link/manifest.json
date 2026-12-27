@@ -3,10 +3,10 @@
   "generator": "voxloom/scripts/export-pm-link.ts",
   "bun": "1.4.2",
   "sha256": {
-    "helper.mjs": "531dfa18f99739079c9fcf90c20036e5be5fc72ab2481c652d484bf8dfde9b2d",
-    "contracts.ts": "0c2806f744b320f74aad210ee29214c12b0c1e92e50922689cb0aca0792878a4",
-    "desktop.ts": "2a681eb1205f7c899cc28ed1fc747d6d52f671c2606a1dd980a9da15b3360ca7",
-    "Panel.tsx": "874dd070a2b9b8edf5edb17602fbea0fa593a7355a41e5d63c4a320f5ecd7c00",
+    "helper.mjs": "e9914b9369cabcd6fe266eade23c3cf7458570b6d452c0d1535493ad35de1864",
+    "contracts.ts": "d4ee6b583ad81d002adbf272af3e613342132743c4a68fc2577bddf2437dadb7",
+    "desktop.ts": "9bad4dafc166b4e155560b3e0db50066eb47c21c8f648ea1e3235b9975d2aa49",
+    "Panel.tsx": "8048d685dbb30caf8aaa31e76363c1b7d6e28634f9293325cf2bda6a0f86c680",
     "Panel.css": "15b7e30e9c5ca8db6826e284186f014a56b564ae9e4abb7256271eea09a4e2ea",
     "THIRD_PARTY.txt": "fd8968e5bed849d83c7a68652b2e78ae4fbd435b43620af2e46fefd9a21c3c83"
   }

@@ -1,3 +1,4 @@
+import { acceptPmClipboard, workspacePmChat } from "./pm-chat.ts"
 import { manageDingTalkDuty } from "./dingtalk-duties.ts"
 import { toRobotChatDetail, toRobotView } from "../shared/dingtalk-robots.ts"
 import { VivariumMarketplace } from "./marketplace.ts"
@@ -292,6 +293,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   }
   const a2aTransfer = deps.a2aTransfer ?? new A2aTransferService({
     registry, sidecar, keys: deps.keys, bots: deps.bots, clipboard: deps.clipboard, secure: deps.secure, store: deps.store, getSharing: () => desktop.a2aSharing,
+    ...(desktop.importPmInvitation ? { importPmInvitation: text => desktop.importPmInvitation!(text) } : {}),
   })
   const a2aGrants = new A2aGrants({ registry, ...(desktop.confirmA2aGrant === undefined ? {} : { confirm: (input) => desktop.confirmA2aGrant!(input) }) })
   const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
@@ -1410,7 +1412,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.qcaShellUnregisterNotifications]: handler(CHANNELS.qcaShellUnregisterNotifications, () => qcaShell.unregisterNotifications()),
     // ------------------------------------------------------------ a2aShell (mobile-A2A Task 3): main window only; the key, pin and Authorization stay here
     [CHANNELS.a2aShellBots]: handler(CHANNELS.a2aShellBots, () => a2aShell.a2aBots()),
-    [CHANNELS.a2aShellPaste]: handler(CHANNELS.a2aShellPaste, () => a2aShell.a2aPaste()),
+    [CHANNELS.a2aShellPmChat]: handler(CHANNELS.a2aShellPmChat, input => workspacePmChat(desktop.pmLink, input)),
+    [CHANNELS.a2aShellPaste]: handler(CHANNELS.a2aShellPaste, async () => {
+      const text = (await deps.clipboard.readText()).trim()
+      if (!text.startsWith("fly.pm.v1.")) return a2aShell.a2aPaste(text)
+      const contactId = await acceptPmClipboard(text, desktop.importPmInvitation)
+      return { pmOpened: true as const, contactId }
+    }),
     [CHANNELS.a2aShellRemove]: handler(CHANNELS.a2aShellRemove, async ({ botId }) => { await a2aShell.a2aRemove({ botId }); return null }),
     [CHANNELS.a2aShellCard]: handler(CHANNELS.a2aShellCard, ({ botId }) => a2aShell.card(botId)),
     [CHANNELS.a2aPickFiles]: handler(CHANNELS.a2aPickFiles, ({ botId }, { sink }) => a2aShell.pickFiles(botId, sink)),

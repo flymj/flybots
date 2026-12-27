@@ -1,3 +1,4 @@
+import { PmSelectionError } from "./pm-chat-model.ts"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 // The home surface: a compact, recency-ordered list of Bots with their latest
 // conversation, not a task dashboard. Also exports the small shared atoms
@@ -223,7 +224,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   const searching = state.search.trim() !== ""
   const credential = state.credentials[state.region]
   const disconnected = credential && credential.state !== "connected"
-  const [linksState, setLinksState] = useState<"idle" | "opening" | "failed">("idle")
+  const [linksState, setLinksState] = useState<"idle" | "opening" | { error: string }>("idle")
   const empty = !view?.bots.length && !state.a2a?.bots.length
   const [openSwipeId, setOpenSwipeId] = useState<string | null>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -401,7 +402,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
           )
           return (
             <li key={row.bot.id}>
-              {row.a2a?.kind === "a2a" && onDeleteA2a
+              {row.a2a?.kind === "a2a" && !row.a2a.pm && onDeleteA2a
                 ? (
                   <SwipeDeleteRow
                     botId={row.bot.id} name={row.bot.name} open={openSwipeId === row.bot.id}
@@ -420,11 +421,13 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
       <footer className="botlist-foot">
         {onOpenPmLinks && <button type="button" className="local-chip" disabled={linksState === "opening"} onClick={() => {
           setLinksState("opening")
-          void onOpenPmLinks().then(() => setLinksState("idle"), () => setLinksState("failed"))
+          void onOpenPmLinks().then(() => setLinksState("idle"), (error: unknown) =>
+            setLinksState({ error: error instanceof PmSelectionError ? error.message
+              : "Could not open connection settings. Close any open sheet, unlock your device and try again." }))
         }}>
-          <Icon name="inbox" /><span className="account-label">Agent links (PM)</span><Icon name="chevron-right" size={15} />
+          <Icon name="inbox" /><span className="account-label">Connection settings</span><Icon name="chevron-right" size={15} />
         </button>}
-        {linksState === "failed" && <small role="alert">Could not open Agent links. Try again or update Flybots.</small>}
+        {typeof linksState === "object" && <small role="alert">{linksState.error}</small>}
         {onOpenLocal && (
           <button type="button" className="local-chip" onClick={onOpenLocal} aria-label="Local agents" title="Open the complete local VoxLoom app">
             <Icon name="monitor" />

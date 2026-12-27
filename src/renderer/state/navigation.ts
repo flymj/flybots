@@ -76,6 +76,7 @@ export function agentRows(bots: BotView[], groups: AppState["railGroups"]) {
 }
 
 export type Destination =
+  | { kind: "linked"; id: string }
   | { kind: "agent"; botId: string; ref: string | undefined }
   | { kind: "group"; botId: string; groupId: string }
   | { kind: "earlier"; id: string }
@@ -93,6 +94,7 @@ export interface JumpItem {
 }
 
 export interface JumpSource {
+  linked?: {id: string; name: string; draft: boolean}[]
   bots: BotView[]
   agents: AppState["railGroups"]
   groups: AppState["groups"]["list"]["rows"]
@@ -121,6 +123,10 @@ export function jumpItems(source: JumpSource): JumpItem[] {
       draft: agent !== undefined && source.agentDraft(bot.id, agent),
       ...(!direct && agent && !agent.callable ? { disabled: agent.callableReason ?? "Unavailable" } : {}),
     })
+  }
+  for (const row of source.linked ?? []) {
+    items.push({ key: "pm:" + row.id, label: row.name, icon: "cloud", detail: "A2A",
+      target: { kind: "linked", id: row.id }, draft: row.draft })
   }
   for (const row of source.groups) {
     items.push({

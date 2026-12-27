@@ -2,8 +2,10 @@
 import Foundation
 import CryptoKit
 import CoreFoundation
+import Security
+import os
 
-enum PMError: Error { case invalid, denied, offline, expired, storage }
+enum PMError: Error { case invalid, denied, offline, expired, storage, peerOffline, relayDenied, relayFull, clockSkew }
 typealias PMObject = [String: Any]
 
 extension Data {
@@ -66,15 +68,71 @@ struct PMIdentity {
     let key: Curve25519.Signing.PrivateKey
     var publicKey: String { key.publicKey.rawRepresentation.pmURL }
     var engineId: String { "eng_" + Data(SHA256.hash(data: key.publicKey.rawRepresentation).prefix(16)).pmURL }
+    var publicIdentity: String { #"{"engineId":"\#(engineId)","publicKey":"\#(publicKey)"}"# }
     static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     func sign(_ fields: [String]) throws -> String {
         try key.signature(for: Data(fields.joined(separator: "\n").utf8)).pmURL
     }
 }
 
+/// Only this fixed work-network preset may authenticate a self-signed leaf.
+/// The SHA-256 binds the exact DER, including the IP SAN, serverAuth and validity.
+enum PMWorkRelay {
+    static let host = "30.21.200.104"
+    static let port = 27443
+    static let origin = "https://\(host):\(port)"
+    static let endpoint = URL(string: "wss://\(host):\(port)/relay/v1/connect")!
+    private static let pin = "acd5aab0bcaee246a070a08380a4eb69e1f1f5f69eaa6fb4d3b057d75d881e8a"
+    static let health = URL(string: origin + "/relay/v1/health")!
+    static func request() -> URLRequest {
+        PMReadiness.anonymousRequest(health, timeout: 4)
+    }
+    static func acceptsHealth(_ data: Data, _ response: URLResponse) -> Bool {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == health,
+              http.mimeType?.lowercased() == "application/json", data.count <= 4096,
+              let object = try? pmObject(data), object.count == 1, let ok = object["ok"] as? NSNumber,
+              CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue else { return false }
+        return true
+    }
+    static func check() async -> Bool {
+        await PMReadiness.probe(request(), work104: true, accepts: acceptsHealth)
+    }
+
+    static func accepts(_ leaf: SecCertificate, at now: Date = Date()) -> Bool {
+        let digest = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
+        guard digest.map({ String(format: "%02x", $0) }).joined() == pin else { return false }
+        if #available(iOS 18, macOS 15, *) {
+            guard let start = SecCertificateCopyNotValidBeforeDate(leaf),
+                  let end = SecCertificateCopyNotValidAfterDate(leaf) else { return false }
+            return (start as Date) <= now && now <= (end as Date)
+        }
+        // iOS 17 lacks the date accessors. Rotate these exact UTC bounds with the DER pin.
+        return (1_798_363_519...1_829_899_519).contains(now.timeIntervalSince1970)
+    }
+}
+
 final class PMNoRedirect: NSObject, URLSessionTaskDelegate {
+    private let work104: Bool
+    private let verified = OSAllocatedUnfairLock(initialState: false)
+    init(work104: Bool = false) { self.work104 = work104 }
+    var canRegister: Bool { !work104 || verified.withLock { $0 } }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard work104 else { completionHandler(.performDefaultHandling, nil); return }
+        let space = challenge.protectionSpace
+        guard !space.isProxy(), space.host == PMWorkRelay.host, space.port == PMWorkRelay.port,
+              space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = space.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first, PMWorkRelay.accepts(leaf)
+        else { completionHandler(.cancelAuthenticationChallenge, nil); return }
+        verified.withLock { $0 = true }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
 }
 
 struct PMReadinessGate {
@@ -93,7 +151,10 @@ enum PMReadiness {
     static let url = URL(string: "https://voxloom.cloud.run/relay/v1/readiness")!
     static let retryInterval: TimeInterval = 300
     static func request() -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        anonymousRequest(url, timeout: 5)
+    }
+    fileprivate static func anonymousRequest(_ url: URL, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
@@ -109,22 +170,30 @@ enum PMReadiness {
         return true
     }
     static func check() async -> Bool {
+        await probe(request(), work104: false, accepts: accepts)
+    }
+    fileprivate static func probe(_ request: URLRequest, work104: Bool,
+                                  accepts: (Data, URLResponse) -> Bool) async -> Bool {
+        guard !Task.isCancelled else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 5
-        config.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: config, delegate: PMNoRedirect(), delegateQueue: nil)
+        config.timeoutIntervalForRequest = request.timeoutInterval
+        config.timeoutIntervalForResource = request.timeoutInterval
+        let delegate = PMNoRedirect(work104: work104)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
-            let (bytes, response) = try await session.bytes(for: request())
+            // URLSession's async byte stream can otherwise use its own task
+            // delegate and reject the pinned work relay before we see trust.
+            let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
             var data = Data()
             for try await byte in bytes {
                 guard data.count < 4096 else { return false }
                 data.append(byte)
             }
-            return accepts(data, response)
+            return delegate.canRegister && accepts(data, response)
         } catch { return false }
     }
 }
@@ -132,7 +201,11 @@ enum PMReadiness {
 /// A single foreground refresh serializes calls. Each RPC has fresh authenticated tunnel keys.
 final class PMTransport {
     static let official = "https://voxloom.cloud.run"
-    static func endpoint(_ origin: String, allowOfficial: Bool = false) throws -> URL {
+    static func endpoint(_ origin: String, allowOfficial: Bool = false, work104: Bool = false) throws -> URL {
+        if work104 {
+            guard origin == PMWorkRelay.origin else { throw PMError.invalid }
+            return PMWorkRelay.endpoint
+        }
         if origin == official {
             guard allowOfficial else { throw PMError.offline }
             return URL(string: "wss://voxloom.cloud.run/relay/v1/connect")!
@@ -156,16 +229,18 @@ final class PMTransport {
 
     private let socket: URLSessionWebSocketTask
     private let session: URLSession
+    private let delegate: PMNoRedirect
     private let me: PMIdentity
-    init(_ identity: PMIdentity, origin: String, officialReady: Bool = false) throws {
-        let url = try Self.endpoint(origin, allowOfficial: officialReady)
+    init(_ identity: PMIdentity, origin: String, officialReady: Bool = false, work104: Bool = false) throws {
+        let url = try Self.endpoint(origin, allowOfficial: officialReady, work104: work104)
         me = identity
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 30
-        session = URLSession(configuration: config, delegate: PMNoRedirect(), delegateQueue: nil)
+        delegate = PMNoRedirect(work104: work104)
+        session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         socket = session.webSocketTask(with: url)
         socket.maximumMessageSize = 512 * 1024
     }
@@ -180,6 +255,16 @@ final class PMTransport {
     private func read(_ type: String) async throws -> PMObject {
         guard case .string(let s) = try await socket.receive() else { throw PMError.offline }
         let object = try pmObject(Data(s.utf8))
+        if object["type"] as? String == "error" {
+            // Relay refusal is not an authenticated revocation by the PM.
+            switch object["code"] as? String {
+            case "peer_offline": throw PMError.peerOffline
+            case "not_granted": throw PMError.relayDenied
+            case "relay_full": throw PMError.relayFull
+            case "clock_skew": throw PMError.clockSkew
+            default: throw PMError.offline
+            }
+        }
         guard object["type"] as? String == type else { throw PMError.offline }
         return object
     }
@@ -188,6 +273,8 @@ final class PMTransport {
         // Bound receive even when the network silently drops an established connection.
         DispatchQueue.global().asyncAfter(deadline: .now() + 25) { [weak socket] in socket?.cancel() }
         let hello = try await read("hello")
+        // A missing trust challenge must not release the device identity.
+        guard delegate.canRegister else { throw PMError.denied }
         guard let challenge = hello["challenge"] as? String, challenge.count == 43, pmValidID(challenge) else { throw PMError.invalid }
         let at = PMIdentity.now
         try await send(["type":"register", "engineId":me.engineId, "publicKey":me.publicKey, "at":at,

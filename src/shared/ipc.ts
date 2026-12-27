@@ -45,7 +45,8 @@ import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, RunContextItem, RunView, StartRunInput } from "../../vendor/voxloom-agent-client/src/types.ts"
-import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import type { PmChatInput, PmChatSnapshot } from "../qca-ui/pm-chat-model.ts"
+import type { A2aBot, AgentImportOutcome } from "../qca-ui/a2a-model.ts"
 import { sanitizeA2aBotHistory, type A2aBotHistorySnapshot, type A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "./account-server.ts"
@@ -466,6 +467,7 @@ export const CHANNELS = {
   // The page names an imported A2A bot, its runs and text; the key, the certificate pin
   // and the Authorization header stay in the main process (A2aBot.backend attaches them).
   a2aShellBots: "flybots:a2aShell.bots",
+  a2aShellPmChat: "flybots:a2aShell.pmChat",
   a2aShellPaste: "flybots:a2aShell.paste",
   a2aShellRemove: "flybots:a2aShell.remove",
   a2aShellRun: "flybots:a2aShell.run",
@@ -1025,6 +1027,7 @@ export interface Payloads {
   [CHANNELS.qcaShellUnregisterNotifications]: undefined
 
   [CHANNELS.a2aShellBots]: undefined
+  [CHANNELS.a2aShellPmChat]: PmChatInput
   [CHANNELS.a2aShellPaste]: undefined
   [CHANNELS.a2aShellRemove]: { botId: string }
   [CHANNELS.a2aShellCard]: { botId: string }
@@ -1360,7 +1363,8 @@ export interface Responses {
   [CHANNELS.qcaShellUnregisterNotifications]: QcaNotificationState
 
   [CHANNELS.a2aShellBots]: A2aBot[]
-  [CHANNELS.a2aShellPaste]: A2aImportResult
+  [CHANNELS.a2aShellPmChat]: PmChatSnapshot
+  [CHANNELS.a2aShellPaste]: AgentImportOutcome
   [CHANNELS.a2aShellRemove]: null
   [CHANNELS.a2aShellCard]: A2aCardView
   [CHANNELS.a2aPickFiles]: A2aPickedFile[]
@@ -1479,6 +1483,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
 
   // The A2A shell belongs to the main window's two pages (the shared workspace and the local app): the quick-ask and
   // secure windows never import a peer, drive its runs or read its streams. The key and pin stay in the main process.
+  [CHANNELS.a2aShellPmChat]: ["qca"],
   [CHANNELS.a2aShellBots]: WORKSPACE, [CHANNELS.a2aShellPaste]: WORKSPACE, [CHANNELS.a2aShellRemove]: WORKSPACE,
   [CHANNELS.a2aPickFiles]: WORKSPACE, [CHANNELS.a2aShowFile]: WORKSPACE, [CHANNELS.a2aSaveFiles]: WORKSPACE,
   [CHANNELS.a2aShellRun]: WORKSPACE, [CHANNELS.a2aShellEvents]: WORKSPACE, [CHANNELS.a2aShellCancel]: WORKSPACE, [CHANNELS.a2aShellCard]: WORKSPACE,
@@ -2029,7 +2034,7 @@ function pmCommand(raw: unknown): Payloads[typeof CHANNELS.pmLink] {
     case "configure": {
       const rawNetwork = request("network").network
       const network = record(rawNetwork, "network", ["mode", "url", "certPin"])
-      if (network.mode === "official" || network.mode === "off") {
+      if (network.mode === "official" || network.mode === "off" || network.mode === "auto") {
         record(rawNetwork, "network", ["mode"])
         return { op, network: { mode: network.mode } }
       }
@@ -3514,6 +3519,26 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const files = r.files.map((item) => { const file = record(item, "files", ["revisionId", "name"]); return { revisionId: opaque(file.revisionId, "revisionId"), name: a2aFileName(file.name) } })
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), files }
   },
+  [CHANNELS.a2aShellPmChat]: raw => {
+    const op = (raw as { op?: unknown } | null)?.op
+    const read = (...fields: string[]) => record(raw, "pmChat", ["op", ...fields])
+    switch (op) {
+      case "list": read(); return {op}
+      case "open": case "refresh": return {op, contactId:pmId(read("contactId").contactId)}
+      case "cancel": {
+        const r = read("contactId","threadId")
+        return {op,contactId:pmId(r.contactId),threadId:pmId(r.threadId)}
+      }
+      case "send": {
+        const r = read("contactId","threadId","submission","text")
+        const body = text(r.text,"message",4096)
+        if (!body.trim() || body.includes("\0")) throw new IpcValidationError("Invalid message.")
+        return {op,contactId:pmId(r.contactId),submission:pmId(r.submission),text:body,
+          ...(r.threadId !== undefined ? {threadId:pmId(r.threadId)} : {})}
+      }
+      default: throw new IpcValidationError("Invalid PM chat operation.")
+    }
+  },
   [CHANNELS.a2aShellPaste]: nothing,
   [CHANNELS.a2aShellRemove]: (raw) => ({ botId: opaque(record(raw, "a2aShell.remove", ["botId"]).botId, "botId") }),
   [CHANNELS.a2aShellCard]: (raw) => ({ botId: opaque(record(raw, "a2aShell.card", ["botId"]).botId, "botId") }),
@@ -4006,7 +4031,8 @@ export interface FlybotsApi {
   a2aSaveFiles(input: A2aSaveFiles): Promise<Result<null>>
   a2aShell: {
     bots(): Promise<Result<A2aBot[]>>
-    paste(): Promise<Result<A2aImportResult>>
+    pmChat?(input: PmChatInput): Promise<Result<PmChatSnapshot>>
+    paste(): Promise<Result<AgentImportOutcome>>
     remove(botId: string): Promise<Result<null>>
     card(botId: string): Promise<Result<A2aCardView>>
     run(input: A2aShellRunInput): Promise<Result<RunView | ConversationHistory | A2aRecentRun[]>>

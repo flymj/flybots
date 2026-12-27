@@ -1,3 +1,5 @@
+import { useLinkedAgents } from "./hooks/use-linked-agents.ts"
+import { LinkedConversation } from "./components/LinkedConversation.tsx"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { PmPanel } from "../../vendor/pm-link/Panel.tsx"
 import { flushSync } from "react-dom"
@@ -176,7 +178,10 @@ export function App() {
   const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
   const clearDutyRequest = useCallback((nonce: number) => setDutyRequest(current => current?.nonce === nonce ? null : current), [])
   const sharingInProgress = useRef(false)
+  const [linkedId, setLinkedId] = useState<string | null>(null)
   const [state, rawDispatch] = useReducer(appReducer, startInLinks ? { ...initialState, view: "contacts" as const } : initialState)
+  const selectedLink = state.view === "linked" ? linkedId : null
+  const links = useLinkedAgents(selectedLink, state.view === "contacts" && peopleTab === "links")
   const navigation = useRef(0)
   const dispatch = useCallback((action: AppAction) => {
     if (navigates(action)) navigation.current += 1
@@ -1071,6 +1076,7 @@ export function App() {
   const openEarlier = (id: string) => { dispatch({ type: "select_conversation", id }); show("chat") }
   const openDestination = (target: Destination) => {
     switch (target.kind) {
+      case "linked": return openLinked(target.id)
       case "agent": return openAgent(target.botId, target.ref)
       case "group": return openGroup(target.botId, target.groupId)
       case "earlier": return openEarlier(target.id)
@@ -1112,6 +1118,10 @@ export function App() {
   const engineChoice = { engines: enginesOf(state.bots), onEngine: setPickedEngine }
   const localHost = state.bots.find(entry => entry.id === "voxloom")
   const localAgents = shownGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
+  const openLinked = (id: string) => {
+    setLinkedId(id)
+    show("linked")
+  }
   const openContacts = () => { setPeopleTab("contacts"); show("contacts") }
   const openLinks = () => { setPeopleTab("links"); show("contacts") }
   const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} links={peopleTab === "links"}
@@ -1137,21 +1147,19 @@ export function App() {
         <div className="sidebar-browse" hidden={inSettings}>
         <QuickSwitch onPick={openDestination} source={{
           bots: state.bots, agents: shownGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
-          unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
+          linked: links.contacts.map(({ id, name }) => ({ id, name, draft: drafts.hasText(`pm:${id}`) })),
+          unread: unreadByBotWithDrafts, earlier: selectedLink ? [] : rows, pages, agentDraft, groupDraft,
         }} />
         <nav className="sidebar-menu" aria-label="工作区">
-          {pmLink && <button type="button" className="row" aria-current={state.view === "contacts" && peopleTab === "links" ? "page" : undefined} onClick={openLinks}>
-            <Icon name="inbox" size={17} />Agent links (PM)
-          </button>}
           {pages.filter((page) => page.group === undefined).map(({ view, label, icon }) => {
             const waiting = view === "contacts" ? people.waiting : view === "changes" ? totalChangesBadge : 0
-            return <button key={view} type="button" className="row" aria-current={state.view === view && !(view === "contacts" && peopleTab === "links") ? "page" : undefined} onClick={() => view === "contacts" && peopleTab === "links" ? openContacts() : show(view)}>
+            return <button key={view} type="button" className="row" aria-current={(state.view === view || view === "chat" && selectedLink) ? "page" : undefined} onClick={() => view === "contacts" && peopleTab === "links" ? openContacts() : view === "chat" && selectedLink ? openLinked(selectedLink) : show(view)}>
               <Icon name={icon} size={17} />{label}
               {waiting > 0 && <span className="badge" aria-label={view === "contacts" ? `${waiting} 个申请或邀请等你处理` : `${waiting} 项等你确认`}>{waiting}</span>}
             </button>
           })}
         </nav>
-        <BotRail hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
+        <BotRail linked={{ contacts: links.contacts, selected: selectedLink, open: openLinked, hasDraft: id => drafts.hasText(`pm:${id}`) }} hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={openAgent}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={importAgent}
@@ -1163,8 +1171,8 @@ export function App() {
           onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
-        {state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
-        {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
+        {!selectedLink && state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
+        {!selectedLink && state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <div className="sidebar-menu sidebar-foot">
           <button type="button" className="row qca-back" onClick={() => { void openQca() }} title="离开本机 Agent，去看 Qoder 云端的 Agent">
             <Icon name="cloud" size={17} />Qoder 云端
@@ -1201,11 +1209,7 @@ export function App() {
         {state.view === "extensions" && <ExtensionsPage key={engineBot?.id} bot={engineBot} {...engineChoice} agents={engineIsSelected ? state.agents : state.railGroups[engineBot.id]?.agents ?? []} refreshKey={extensionsRefreshKey} oauthEntries={engineOAuth.entries} onAuthorizeOAuth={engineOAuthSupported ? (serverId) => { void engineOAuth.authorize(serverId) } : undefined} onChanged={() => { if (engineBot !== null) void readAgents(engineBot.id, false, true); setExtensionsRefreshKey(k => k + 1) }} />}
         {state.view === "contacts" && peopleTab === "links" && pmLink && <section className="contacts-workspace" aria-label="Agent links (PM)">
           <header className="ct-toolbar">{peopleTabs}</header>
-          <div className="ct-agent-links"><PmPanel route="flybots:inbox" call={async command => {
-            const response = await pmLink(command)
-            if (!response.ok) throw new Error(response.error.message)
-            return response.value
-          }} /></div>
+          <div className="ct-agent-links"><PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} /></div>
         </section>}
         {state.view === "contacts" && peopleTab === "teams" && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
           (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}
@@ -1225,6 +1229,8 @@ export function App() {
           onCreateAgent={localHost && (() => createAgent(localHost))}
           sharingNotice={sharing} onShareAgent={publishAgent}
         />}
+        {selectedLink && <LinkedConversation key={selectedLink} id={selectedLink} links={links}
+          draftFor={task => drafts.get(`pm:${selectedLink}${task ? ":" + task : ""}`)} manage={openLinks} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} chatWith={people.chats.get(state.groups.selected ?? "")} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
@@ -1367,7 +1373,10 @@ export function App() {
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
         <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}
-      <ImportAgentDialog onOpenContacts={openContacts} open={importTarget !== null} bot={importTarget?.host ?? null}
+      <ImportAgentDialog onPmImported={id => {
+        void links.call({ op: "status" }).catch(() => {})
+        if (navigation.current === importTarget?.navigation) openLinked(id)
+      }} onOpenContacts={openContacts} open={importTarget !== null} bot={importTarget?.host ?? null}
         onClose={() => setImportTarget(null)}
         onChooseLocalBundle={(targetBotId) => { if (importTarget !== null) void bundles.startImport(targetBotId, importTarget.navigation) }}
         onRemoteImported={(outcome, targetBotId) => {

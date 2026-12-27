@@ -409,6 +409,7 @@ const api: FlybotsApi = {
   a2aSaveFiles: input => call(CHANNELS.a2aSaveFiles, input),
   a2aShell: {
     bots: () => call(CHANNELS.a2aShellBots),
+    ...(process.platform === "darwin" && {pmChat: input => call(CHANNELS.a2aShellPmChat,input)}),
     paste: () => call(CHANNELS.a2aShellPaste),
     remove: (botId) => call(CHANNELS.a2aShellRemove, { botId }),
     card: (botId) => call(CHANNELS.a2aShellCard, { botId }),

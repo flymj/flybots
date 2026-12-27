@@ -7,6 +7,7 @@ import "katex/contrib/copy-tex" // copying a formula copies its LaTeX
 import { useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { createA2aBackendProxy, type FlybotsApi } from "../shared/ipc.ts"
+import { pmBot } from "../qca-ui/pm-chat-model.ts"
 import type { Result } from "../shared/model.ts"
 import type { A2aBotHistorySnapshot } from "../qca-ui/a2a-history.ts"
 import { QcaSettingsError, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
@@ -33,6 +34,8 @@ async function unwrapSettings<T>(call: Promise<Result<T>>): Promise<T> {
 
 function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure | undefined) => void): WorkspaceGateway {
   const shell = api.qcaShell
+  const chat = api.a2aShell?.pmChat
+  let saved: ReturnType<typeof pmBot>[] = []
   return {
     credentialState: input => unwrap(shell.credentialState(input.region)),
     connect: input => unwrap(shell.connect(input.region)),
@@ -64,7 +67,14 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
     // A2A (Task 4): the key, pin and Authorization header stay in the main
     // process; the page gets bot views and the vendored backend over IPC.
     ...(api.a2aShell && typeof api.a2aShell.bots === "function" ? {
-      a2aBots: () => unwrap(api.a2aShell.bots()),
+      ...(chat && {pmChat: (input: Parameters<typeof chat>[0]) => unwrap(chat(input))}),
+      a2aBots: async () => {
+        const [ordinary, roster] = await Promise.all([
+          unwrap(api.a2aShell.bots()), chat && unwrap(chat({op:"list"})).catch(() => undefined),
+        ])
+        if (roster) saved = roster.contacts.filter(c => c.state !== "revoked").map(pmBot)
+        return [...ordinary, ...saved]
+      },
       a2aPickFiles: (input: { botId: string }) => unwrap(api.a2aPickFiles(input)),
       a2aShowFile: async (input: Parameters<FlybotsApi["a2aShowFile"]>[0]) => { await unwrap(api.a2aShowFile(input)) },
       a2aSaveFiles: async (input: Parameters<FlybotsApi["a2aSaveFiles"]>[0]) => { await unwrap(api.a2aSaveFiles(input)) },

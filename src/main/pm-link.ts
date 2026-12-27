@@ -67,6 +67,7 @@ async function consent(cmd: Command, call: Call): Promise<Prompt | undefined> {
         button: "切换中继",
       }
       if (cmd.network.mode === "official") return { message: "切换到官方中继？", detail: "将替换当前的网络设置。官方服务启用后，设备会连接到 voxloom.cloud.run。", button: "使用官方中继" }
+      if (cmd.network.mode === "auto") return { message: "使用自动网络？", detail: "将替换当前网络设置。自动模式先检查 104 工作网络，再检查官方服务；选定后持续使用同一网络。", button: "使用自动网络" }
       break
     case "grant": case "revoke": {
       const snapshot = await call({ op: "status" })
@@ -81,15 +82,18 @@ async function consent(cmd: Command, call: Call): Promise<Prompt | undefined> {
   }
 }
 
-export function pmLinkHandler(call: Call, confirm: (prompt: Prompt) => Promise<boolean>): Call {
+export function pmLinkHandler(call: Call, confirm: (prompt: Prompt) => Promise<boolean>, withImportText?: (text: string, run: () => Promise<Snapshot>) => Promise<Snapshot>): Call & { importText(text: string): Promise<Snapshot> } {
   let confirming = false
-  return async command => {
-    if (confirming) throw new AgentApiError("unavailable", "请先完成当前的 Agent links 确认。", 0)
-    confirming = true
+  const run = async (command: Command, text?: string) => {
+    // Background reads must not acquire the exclusive native consent slot.
+    // They cannot supply a clipboard value or change an authorization.
+    const exclusive = command.op !== "status" && command.op !== "sync"
+    if (exclusive && confirming) throw new AgentApiError("unavailable", "请先完成当前的 Agent links 确认。", 0)
+    if (exclusive) confirming = true
     try {
       const prompt = await consent(command, call)
       if (prompt && !await confirm(prompt)) throw new AgentApiError("not_granted", "已取消，未更改 Agent links。", 0)
-      return await call(command)
+      return text !== undefined && withImportText ? await withImportText(text, () => call(command)) : await call(command)
     } catch (error) {
       if (error instanceof AgentApiError) throw error
       // Never forward a child-process error (paths), a card, or clipboard contents.
@@ -98,7 +102,13 @@ export function pmLinkHandler(call: Call, confirm: (prompt: Prompt) => Promise<b
         : "Agent links 暂不可用。请刷新后重试，若仍然失败，请检查 Flybots 安装是否完整。"
       throw new AgentApiError("unavailable", message, 0)
     } finally {
-      confirming = false
+      if (exclusive) confirming = false
     }
   }
+  return Object.assign((command: Command) => run(command), {
+    importText: (text: string) => {
+      if (!withImportText) throw new Error("pm_import_unavailable")
+      return run({ op: "import" }, text)
+    },
+  })
 }

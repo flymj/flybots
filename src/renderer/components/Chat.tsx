@@ -60,7 +60,7 @@ export type PeerLookup = (agent: { ownerAccountId: string; agentId: string }) =>
 
 interface Props { /** Answer one message: absent where nothing can be written. */ onQuote?: OnQuote | undefined; exchangeBotId?: string | null; readOnly?: boolean; onQueuedAction?: (id: string, action: "retry" | "remove") => void; peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
 
-function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
+export function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
 }
 

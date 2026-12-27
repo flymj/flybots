@@ -4475,11 +4475,92 @@ function decryptTunnelFrame(key, dir, seq, streamId, kind, encoded) {
   return Buffer.concat([decipher.update(body), decipher.final()]);
 }
 
+// sdk/pm-link/contracts.ts
+var WORK_NETWORK = Object.freeze({ mode: "custom", url: "https://30.21.200.104:27443", certPin: "acd5aab0bcaee246a070a08380a4eb69e1f1f5f69eaa6fb4d3b057d75d881e8a" });
+
+// sdk/pm-link/work-certificate.ts
+var WORK_CERTIFICATE = `-----BEGIN CERTIFICATE-----
+MIIERjCCAq6gAwIBAgIUG1nvJwtOM+NklYlqysH3+l6I88gwDQYJKoZIhvcNAQEL
+BQAwJDEiMCAGA1UEAwwZc2gwMWctc3d1MzQuZW5nLnQtaGVhZC5jbjAeFw0yNjEy
+MjcwOTI1MTlaFw0yNzEyMjcwOTI1MTlaMCQxIjAgBgNVBAMMGXNoMDFnLXN3dTM0
+LmVuZy50LWhlYWQuY24wggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDE
+B1UH2IT7rcI+LxCyUgC4wtMPy92LL38A0hOHHcSGkuMD17XgMu65kvJFwxBFyurh
+GvZ2PAjZpUaK/SnHCfQgE2keB3oxUlTYOeMnqxbEJfFyWGISpmKT8GGrdBHU/03r
+8k5K5wXFIzuoV9xZp4NfMzWxr1Jdf1ruB7EDJmHISpZk/30352FV5M83KkMTiEs2
+5T3O+ByNpkGv561Po8J151bXRp8eKMxMGKDGaZB4iYAgMD3mPTI+RXMGzxbOJfaf
+plb7N5Yh1toVB941ynHuT+5hlrwd3QnSaALqTvcvKSoBOEOZuvDF7N1iCr7NMz+n
+Bx8LYczABcOIMLRzv1UqXI/6d8jSHvUQpZSyxssBiL39J7RV3k4ullZ6Nk6hhwJA
+VnVzpphV05WeHjiYfyhEj3QMDFyDsuKbAzVZ0oUKv+CF+FM0xzcm9spDe9iEEmmf
+P90aey/ka5hdqR5CbCCl7XsyBu+RPs/1szSDTRsf1QghIIK9Ha7f04tUp6VoXkcC
+AwEAAaNwMG4wDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggrBgEFBQcDATAqBgNV
+HREEIzAhhwQeFchoghlzaDAxZy1zd3UzNC5lbmcudC1oZWFkLmNuMB0GA1UdDgQW
+BBRdhQ1woYjOZlhHjBQCMbAP9RmRbjANBgkqhkiG9w0BAQsFAAOCAYEAbFZ3/sbR
+6GRbNNHKJG4r5wnKWiELmFD/2RCqaNxM6HaX4gI+b0Rqh82OKzhg4IKbIeLT/cBQ
+V56jI7E1x5tziqAAHioVd5H/U55vinVbLUkfBiWXhgEi5yPXFrachhBv87LHk0Eg
+zYu8KUpzTVmg/ZZk6gDZrQPTp98gsNZq2TUyWqI7C1Y3HfePoTu5MWXlmd/Sy6An
+3+7excsIMiwWqinu14+gWktTVCR7pJJpjzI+Qpl89B2raEmyRUah9FnGj16A2njY
+drZiDbOfqXkuZdBGufRXaSW8WSjxYoqMawMZLpQEj+A4vvaaYoIGev4Y0WGCpzCX
+Nm8IyRfZAHyOXkI+Yf0cI1ov+2XnoS3fwcB5iuEV4CouBcUtFBu+uk9Ixv9ItxPf
+fmeSb1y+uWROGh3jBhsQAJegZ+eUWCMLWFerjLoHvzcyYhcwmkImPR+GPPTP74sz
+HYs7alKh8AqhWqERfCKKbXueac3yWnHXQBCnS0pWKotDv7H49132Afhj
+-----END CERTIFICATE-----
+`;
+
 // sdk/pm-link/policy.ts
+import tls from "tls";
+import { createHash as createHash3 } from "crypto";
 var OFFICIAL = "https://voxloom.cloud.run";
 var OFFICIAL_READINESS_PATH = "/relay/v1/readiness";
 var OFFICIAL_READINESS = Object.freeze({ ready: true, protocol: "voxloom.pm-relay.v1", admission: "signed-members.v1" });
 var OFFICIAL_PROBE_INTERVAL_MS = 5 * 60000;
+async function workReady(signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const socket = tls.connect({ host: "30.21.200.104", port: 27443, ca: WORK_CERTIFICATE, rejectUnauthorized: true });
+    const finish = (ready) => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      socket.destroy();
+      resolve(ready);
+    };
+    const aborted = () => finish(false);
+    const timer = setTimeout(() => finish(false), 1500);
+    signal?.addEventListener("abort", aborted, { once: true });
+    socket.once("error", () => finish(false));
+    socket.once("secureConnect", () => {
+      const raw = socket.getPeerCertificate(true)?.raw;
+      if (!raw || createHash3("sha256").update(raw).digest("hex") !== WORK_NETWORK.certPin) {
+        finish(false);
+        return;
+      }
+      socket.write(`GET /relay/v1/health HTTP/1.1\r
+Host: 30.21.200.104:27443\r
+Connection: close\r
+\r
+`);
+    });
+    let header = "";
+    socket.on("data", (chunk) => {
+      header += chunk.toString("latin1");
+      if (header.length > 4096) {
+        finish(false);
+        return;
+      }
+      const end = header.indexOf(`\r
+`);
+      if (end >= 0)
+        finish(/^HTTP\/1\.[01] 200(?: |$)/.test(header.slice(0, end)));
+    });
+    socket.once("close", () => finish(false));
+  });
+}
 async function officialReady(fetcher = (url, init) => fetch(url, init), signal) {
   try {
     const response = await fetcher(OFFICIAL + OFFICIAL_READINESS_PATH, { method: "GET", redirect: "error", credentials: "omit", headers: { "cache-control": "no-store" }, ...signal ? { signal } : {} });
@@ -4510,7 +4591,7 @@ async function officialReady(fetcher = (url, init) => fetch(url, init), signal) 
   }
 }
 function validateNetwork(value) {
-  if (value.mode === "off" || value.mode === "official")
+  if (value.mode === "off" || value.mode === "official" || value.mode === "auto")
     return { mode: value.mode };
   if (value.mode !== "custom" || typeof value.url !== "string")
     throw new Error("invalid_network");
@@ -4524,7 +4605,7 @@ function validateNetwork(value) {
 }
 function initialNetwork(old) {
   if (old === undefined)
-    return { mode: "official" };
+    return { mode: "auto" };
   if (old.enabled !== true || !old.url)
     return { mode: "off" };
   try {
@@ -4582,11 +4663,16 @@ class Ledger {
       const previous = this.get("instance");
       if (previous) {
         check(previous.engineId === engineId && previous.publicKey === publicKey && previous.role === role, "identity_mismatch");
+        if (old === undefined && this.get("network")?.mode === "official" && !this.get("officialEnabled"))
+          this.put("network", { mode: "auto" });
         return previous.agentId;
       }
       const agentId = "pm_" + randomUUID();
       this.put("instance", { agentId, engineId, publicKey, role });
-      this.put("network", initialNetwork(old));
+      const network = initialNetwork(old);
+      this.put("network", network);
+      if (old !== undefined && network.mode === "official")
+        this.put("officialEnabled", { enabled: true });
       return agentId;
     });
   }
@@ -4823,7 +4909,8 @@ var $toDataURL = function toDataURL(text, opts, cb) {
 import { randomUUID as randomUUID4 } from "crypto";
 
 // src/p2p/relay-client.ts
-import tls from "tls";
+import tls2 from "tls";
+import { X509Certificate as X509Certificate2 } from "crypto";
 import { isIP } from "net";
 var DEFAULT_CONNECT_TIMEOUT_MS = 1e4;
 var DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
@@ -4841,7 +4928,7 @@ async function verifyRelayTlsPin(relayOrigin, certPin, timeoutMs) {
   const bareHost = parsed.hostname.replace(/^\[|\]$/gu, "");
   const port = parsed.port ? Number(parsed.port) : 443;
   await new Promise((resolve, reject) => {
-    const socket = tls.connect({
+    const socket = tls2.connect({
       host: bareHost,
       port,
       rejectUnauthorized: false,
@@ -4912,6 +4999,7 @@ class P2pRelayClient {
   #relayUrl;
   #dialUrl;
   #certPin;
+  #trustedLeafPem;
   #now;
   #connectTimeoutMs;
   #handshakeTimeoutMs;
@@ -4937,6 +5025,11 @@ class P2pRelayClient {
     this.#relayUrl = normalized;
     this.#dialUrl = options.dialUrl ?? normalized;
     this.#certPin = normalizeRelayCertPin(options.certPin);
+    this.#trustedLeafPem = options.trustedLeafPem;
+    if (this.#trustedLeafPem) {
+      if (!this.#certPin || !verifyPinnedCertificate(new X509Certificate2(this.#trustedLeafPem).raw, this.#certPin).ok || this.#dialUrl !== normalized)
+        throw new Error("invalid_trusted_relay_leaf");
+    }
     this.#handler = options.handler ?? null;
     this.#now = options.now ?? Date.now;
     this.#connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
@@ -5043,7 +5136,7 @@ class P2pRelayClient {
           headers: { "X-Serverless-Authorization": "Bearer " + token }
         });
       } else
-        ws = this.#certPin !== undefined ? new WebSocket(wsUrl, { tls: { rejectUnauthorized: false } }) : new WebSocket(wsUrl);
+        ws = this.#trustedLeafPem ? new WebSocket(wsUrl, { tls: { rejectUnauthorized: true, ca: this.#trustedLeafPem } }) : this.#certPin !== undefined ? new WebSocket(wsUrl, { tls: { rejectUnauthorized: false } }) : new WebSocket(wsUrl);
     } catch {
       this.#scheduleReconnect();
       return;
@@ -5932,6 +6025,7 @@ class PmEngine {
   #probe;
   #probeAbort;
   #nextProbe = 0;
+  #nextOfficialProbe = 0;
   #generation = 0;
   constructor(options) {
     this.options = options;
@@ -5958,6 +6052,7 @@ class PmEngine {
       maxRequestBytes: 65536,
       relayUrl: network.mode === "custom" ? network.url : OFFICIAL,
       ...network.mode === "custom" && network.certPin ? { certPin: network.certPin } : {},
+      ...network.mode === "custom" && network.url === WORK_NETWORK.url && network.certPin === WORK_NETWORK.certPin ? { trustedLeafPem: WORK_CERTIFICATE } : {},
       ...this.options.privateInvoker ? { privateInvoker: this.options.privateInvoker } : {},
       handler: (request, peer) => inbound(db, request, peer)
     };
@@ -5969,22 +6064,39 @@ class PmEngine {
     const now = (this.options.now ?? Date.now)();
     return !!this.ledger.get("officialEnabled") || (this.ledger.get("invitation")?.expires ?? 0) > now || this.ledger.all("links").some((link) => link.state === "active" || link.state === "pending" && link.expires > now);
   }
-  async#ensureOfficial() {
-    if (this.#closed || this.ledger.get("network")?.mode !== "official" || !this.#hasIntent() || this.#client)
+  async#ensureNetwork() {
+    const mode = this.ledger.get("network")?.mode;
+    if (this.#closed || mode !== "official" && mode !== "auto" || !this.#hasIntent() || this.#client)
       return;
     if (this.#probe)
       return this.#probe;
     const now = (this.options.now ?? Date.now)();
     if (now < this.#nextProbe)
       return;
-    this.#nextProbe = now + OFFICIAL_PROBE_INTERVAL_MS;
+    this.#nextProbe = now + (mode === "auto" ? 15000 : OFFICIAL_PROBE_INTERVAL_MS);
     const generation = this.#generation, controller = new AbortController;
     this.#probeAbort = controller;
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    const timeout = setTimeout(() => controller.abort(), mode === "auto" ? 7000 : 5000);
     const probe = (async () => {
-      const ready = await officialReady(this.options.readinessFetch, controller.signal);
-      if (ready && !controller.signal.aborted && !this.#closed && generation === this.#generation && this.ledger.get("network")?.mode === "official" && this.#hasIntent())
-        this.#startClient({ mode: "official" });
+      const choice = mode === "auto" ? this.ledger.get("autoChoice")?.choice : "official";
+      let selected;
+      let work = false;
+      if (choice !== "official")
+        try {
+          work = await (this.options.workProbe ?? workReady)(controller.signal);
+        } catch {}
+      if (work)
+        selected = "work104";
+      else if (choice !== "work104" && !controller.signal.aborted && (mode === "official" || now >= this.#nextOfficialProbe)) {
+        this.#nextOfficialProbe = now + OFFICIAL_PROBE_INTERVAL_MS;
+        if (await officialReady(this.options.readinessFetch, controller.signal))
+          selected = "official";
+      }
+      if (selected && !controller.signal.aborted && !this.#closed && generation === this.#generation && this.ledger.get("network")?.mode === mode && this.#hasIntent()) {
+        if (mode === "auto" && !choice)
+          this.ledger.put("autoChoice", { choice: selected });
+        this.#startClient(selected === "work104" ? WORK_NETWORK : { mode: "official" });
+      }
     })().finally(() => {
       clearTimeout(timeout);
       if (this.#probe === probe)
@@ -6022,6 +6134,7 @@ class PmEngine {
       fingerprint,
       network,
       binding,
+      ...network.mode === "auto" && db.get("autoChoice") ? { selectedNetwork: db.get("autoChoice").choice } : {},
       connection: network.mode === "off" ? "off" : !this.#client ? "unreleased" : this.#client.connected ? "online" : "connecting",
       contacts: db.all("links").map(({ id, name, fingerprint, direction, state, ceiling }) => ({ id, name, fingerprint, direction, state, ...ceiling && state === "active" ? { delegated: true } : {} })),
       tasks: db.all("tasks").filter((t) => t.direction === "out" || t.route === route).map(({ id, contextId, contactId, direction, state, revision, messages, pending, cancel, execution }) => ({
@@ -6049,6 +6162,8 @@ class PmEngine {
           break;
         case "configure":
           check(!this.options.privateInvoker, "fixed_staging_network");
+          if (cmd.network.mode !== "auto" || db.get("network")?.mode !== "auto")
+            db.drop("autoChoice");
           db.put("network", validateNetwork(cmd.network));
           if (cmd.network.mode === "official")
             db.put("officialEnabled", { enabled: true });
@@ -6117,6 +6232,7 @@ class PmEngine {
     });
     if (cmd.op === "configure") {
       this.#nextProbe = 0;
+      this.#nextOfficialProbe = 0;
       this.#connect();
     }
     if (cmd.op === "sync" || cmd.op === "import" || cmd.op === "export" || cmd.op === "configure" || cmd.op === "send" || cmd.op === "cancel") {
@@ -6140,9 +6256,9 @@ class PmEngine {
         db.atomic(() => db.revoke(link));
       }
     }
-    if (db.get("network")?.mode === "official" && !this.#hasIntent() && this.#client)
+    if (["official", "auto"].includes(db.get("network")?.mode ?? "") && !this.#hasIntent() && this.#client)
       this.#connect();
-    await this.#ensureOfficial();
+    await this.#ensureNetwork();
     if (this.#closed)
       return;
     const client = this.#client;

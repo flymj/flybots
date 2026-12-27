@@ -8,8 +8,36 @@ import { closeInvitationKey, invitationViewer, pmLinkHandler, verifyPmHelper } f
 import { checkPmSdk } from "../scripts/stage-pm-link.ts"
 import { createPmDesktop } from "../vendor/pm-link/desktop.ts"
 import type { Command, Snapshot } from "../vendor/pm-link/contracts.ts"
+import { WORK_NETWORK } from "../vendor/pm-link/contracts.ts"
+import { A2aTransferService, type A2aTransferOptions } from "../src/main/a2a-transfer.ts"
 
 const route = "flybots:inbox"
+test("ordinary clipboard import confirms and imports exactly the captured PM invitation", async () => {
+  const invitation = "fly.pm.v1." + Buffer.from(JSON.stringify({ id: "contact-1", proof: "private" })).toString("base64url")
+  const snapshot = { contacts: [{ id: "contact-1", direction: "out" }] } as Snapshot
+  let clipboard = invitation, captured = "", prompt = 0
+  const handler = pmLinkHandler(async command => { expect(command).toEqual({ op: "import" }); expect(captured).toBe(invitation); return snapshot },
+    async () => { prompt++; clipboard = "changed after confirmation"; return true },
+    async (text, run) => { captured = text; try { return await run() } finally { captured = "" } })
+  const transfer = new A2aTransferService({ clipboard: { readText: () => clipboard }, importPmInvitation: (text: string) => handler.importText(text) } as unknown as A2aTransferOptions)
+  const result = await transfer.previewImport({ botId: "voxloom", mode: "clipboard" })
+  expect(result).toEqual({ status: "pm_imported", contactId: "contact-1" })
+  expect(JSON.stringify(result)).not.toContain("private")
+  expect(prompt).toBe(1)
+  expect(captured).toBe("")
+  transfer.dispose()
+})
+
+test("ordinary PM import does not mutate when owner refuses and rejects malformed contact ids", async () => {
+  let clipboard = "fly.pm.v1." + Buffer.from(JSON.stringify({ id: "c" })).toString("base64url"), called = 0
+  const handler = pmLinkHandler(async () => { called++; return {} as Snapshot }, async () => false, async (_, run) => run())
+  const transfer = new A2aTransferService({ clipboard: { readText: () => clipboard }, importPmInvitation: (text: string) => handler.importText(text) } as unknown as A2aTransferOptions)
+  await expect(transfer.previewImport({ botId: "voxloom", mode: "clipboard" })).rejects.toThrow("已取消")
+  expect(called).toBe(0)
+  clipboard = "fly.pm.v1." + Buffer.from(JSON.stringify({ id: "../secret" })).toString("base64url")
+  await expect(transfer.previewImport({ botId: "voxloom", mode: "clipboard" })).rejects.toThrow("邀请无效")
+  transfer.dispose()
+})
 test("renderer IPC refuses private PM execution actions", () => {
   const parse = parsers[CHANNELS.pmLink]
   for (const request of [
@@ -20,6 +48,17 @@ test("renderer IPC refuses private PM execution actions", () => {
     { op: "stop", taskId: "task", route, revision: 1 },
   ]) expect(() => parse(request)).toThrow(IpcValidationError)
 })
+
+test("104 preset passes the existing pinned custom relay parser and requires native confirmation", async () => {
+  const command: Command = { op:"configure", network:WORK_NETWORK }
+  expect(parsers[CHANNELS.pmLink](command)).toEqual(command)
+  const received: Command[] = []
+  let prompt = ""
+  const handler = pmLinkHandler(async cmd => { received.push(cmd); return {} as Snapshot }, async input => { prompt = input.detail; return false })
+  await expect(handler(command)).rejects.toThrow("已取消")
+  expect(prompt).toContain("https://30.21.200.104:27443")
+  expect(received).toEqual([])
+})
 test("only the local main page can use PM links; page navigation carries no arbitrary target", () => {
   expect(CHANNEL_SURFACES[CHANNELS.pmLink]).toEqual(["main"])
   const page = { page: "local", section: "agent-links" } as const
@@ -28,7 +67,7 @@ test("only the local main page can use PM links; page navigation carries no arbi
     expect(() => parsers[CHANNELS.appPage](bad)).toThrow(IpcValidationError)
   }
   const parse = parsers[CHANNELS.pmLink]
-  for (const valid of [{ op: "status" }, { op: "import" }, { op: "grant", contactId: "local-1", route },
+  for (const valid of [{ op: "status" }, { op: "import" }, { op: "configure",network:{mode:"auto"} }, { op: "grant", contactId: "local-1", route },
     { op: "send", contactId: "local-1", messageId: "m1", text: "hello" },
     { op: "configure", network: { mode: "custom", url: "https://relay.example", certPin: "a".repeat(64) } },
     { op: "decide", taskId: "t", action: "accept", route, revision: 1 }] satisfies Command[]) expect(parse(valid)).toEqual(valid)

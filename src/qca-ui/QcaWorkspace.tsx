@@ -17,6 +17,8 @@ import { NewBotDialog } from "./NewBotDialog.tsx"
 import { a2aBotView, filterBotRows, layoutOf, useQcaWorkspace, visibleBotRows, type WorkspaceApi, type WorkspaceGateway } from "./useQcaWorkspace.ts"
 import { conversationRows, hasUnsentWork, type ChatRow, type DirectoryTab } from "./directory.ts"
 import { WorkspaceHome } from "./WorkspaceHome.tsx"
+import { PmConversation } from "./pm-chat.tsx"
+import { pmBot, PmSelectionError, type PmChatGateway } from "./pm-chat-model.ts"
 
 // On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
 const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
@@ -28,7 +30,7 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
   streamFailure?: { sessionId: string; message: string }
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
   onOpenLocal?: () => void
-  onOpenPmLinks?: () => Promise<void>
+  onOpenPmLinks?: () => Promise<{ contactId?: string } | void>
   onOpenCollaboration?: OpenCollaboration
   /** Desktop only: subscribe to the secure-input window closing, so a freshly stored Qoder token is picked up. Returns an unsubscribe. */
   onSecureEnded?: (listener: () => void) => () => void
@@ -62,7 +64,20 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
   })
   // Only desktop changes pages. The iOS sheet keeps drafts and attachments in the current workspace.
   const openPmLinks = onOpenPmLinks && (async () => {
-    if (!onOpenLocal || !hasUnsentWork(state) || window.confirm("Open Agent links? Unsent drafts and attachments in this workspace will be discarded.")) await onOpenPmLinks()
+    if (!onOpenLocal || !hasUnsentWork(state) || window.confirm("Open Agent links? Unsent drafts and attachments in this workspace will be discarded.")) {
+      const selected = await onOpenPmLinks()
+      if (selected?.contactId) {
+        const snapshot = await gateway.pmChat?.({ op: "list" }).catch(() => undefined)
+        const contact = snapshot?.contacts.find(item => item.id === selected.contactId)
+        if (!contact) {
+          api.a2aRetry?.()
+          throw new PmSelectionError()
+        }
+        dispatch({ type: "a2aImportOk", bot: pmBot(contact) })
+        dispatch({ type: "selectBot", botId: `pm:${contact.id}` })
+      }
+      api.a2aRetry?.()
+    }
   })
   useEffect(() => { setTab("bots") }, [state.region])
   useEffect(() => {
@@ -135,7 +150,7 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
     }
   }, [activeStreamFailure, state.selectedSessionId, dispatch])
 
-  const inspectorVisible = !!bot && (layout === "desktop" ? !hideDetails : state.inspectorOpen)
+  const inspectorVisible = !!bot && !a2aBot?.pm && (layout === "desktop" ? !hideDetails : state.inspectorOpen)
   const inspector = inspectorVisible && bot && (a2aBot
     ? <A2aInspector key={a2aBot.id} api={api} bot={a2aBot} layout={layout} onNewConversation={newConversation} onClose={closeInspector} />
     : <BotInspector key={JSON.stringify([bot.region, bot.id])} api={api} bot={bot} gateway={gateway} secureRevision={secureRevision} layout={layout} onNewConversation={newConversation} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />)
@@ -158,7 +173,9 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
           {...(api.a2aRemove !== undefined ? { onDeleteA2a: api.a2aRemove } : {})}
         />
       )}
-      {showChat && (bot
+      {showChat && (bot && a2aBot?.pm && gateway.pmChat
+        ? <PmConversation key={a2aBot.id} gateway={gateway as PmChatGateway} contactId={a2aBot.id.slice(3)} name={bot.name} onBack={() => dispatch({ type: layout === "phone" ? "back" : "home" })} />
+        : bot
         ? (
           <ConversationView windowControl={layout === "phone" ? windowControl : undefined}
             api={api} bot={bot} a2a={a2aBot} layout={layout} dictation={dictation} loadModels={gateway.sessionModels}

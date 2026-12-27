@@ -316,7 +316,7 @@ export async function verifyA2aImport(
   plugin: A2aTransportPlugin & { a2aFinishImport(input: { pendingId: string; accept: boolean }): Promise<void> },
   result: AgentImportOutcome & { pendingId?: string; replacing?: boolean },
 ): Promise<AgentImportOutcome> {
-  if ("pmOpened" in result) return { pmOpened: true }
+  if ("pmOpened" in result) return { pmOpened: true, contactId: result.contactId }
   const { pendingId, bot } = result
   if (!pendingId) return result
   const backend = createMobileA2aBackend(plugin, { ...bot, id: pendingId })

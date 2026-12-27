@@ -121,7 +121,7 @@ function ApprovalCard({ tool, busy, disabled, onDecide }: { tool: QcaTool; busy:
 // Touch must submit before WebKit can dismiss the keyboard and move the button.
 // A tap may still generate a click. Only the first event should deliver the
 // message, even if a fast failure has already re-enabled the button.
-function useSubmitPress(submit: () => void) {
+export function useSubmitPress(submit: () => void) {
   const submittedOnTouch = useRef(false)
   return {
     onPointerDown(event: PointerEvent<HTMLButtonElement>) {

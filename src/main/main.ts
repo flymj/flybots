@@ -423,6 +423,27 @@ const shortcuts = new ShortcutManager(
   () => core.refreshStatus(),
 )
 
+// Scoped only while the confirmed import runs. Other PM operations share the
+// same handler lock, so they cannot observe or replace this captured clipboard.
+let pmImportText: string | undefined
+const handlePmLink = pmLinkHandler(async command => {
+  if (!pmLink) throw new Error("pm_helper_unavailable")
+  const snapshot = await pmLink.call(command)
+  if (command.op === "disable") closeInvitation()
+  return snapshot
+}, async ({ message, detail, button }) => {
+  const win = mainWindow
+  if (!win || win.isDestroyed() || (mainPage !== "local" && mainPage !== "qca")) return false
+  const seq = pageSwitchSeq
+  const answer = await dialog.showMessageBox(win, {
+    title: "Agent links", type: "question", message, detail, buttons: [button, "取消"], cancelId: 1, defaultId: 1,
+  })
+  return answer.response === 0 && mainWindow === win && !win.isDestroyed() && seq === pageSwitchSeq
+}, async (text, run) => {
+  pmImportText = text
+  try { return await run() } finally { pmImportText = undefined }
+})
+
 const desktop: DesktopHooks = {
   ...(checkForUpdates && { checkForUpdates }),
   releaseUpdates: {
@@ -447,20 +468,8 @@ const desktop: DesktopHooks = {
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
   showPage: (page, section) => showPage(page, section),
-  pmLink: pmLinkHandler(async command => {
-    if (!pmLink) throw new Error("pm_helper_unavailable")
-    const snapshot = await pmLink.call(command)
-    if (command.op === "disable") closeInvitation()
-    return snapshot
-  }, async ({ message, detail, button }) => {
-    const win = mainWindow
-    if (!win || win.isDestroyed() || mainPage !== "local") return false
-    const seq = pageSwitchSeq
-    const answer = await dialog.showMessageBox(win, {
-      title: "Agent links", type: "question", message, detail, buttons: [button, "取消"], cancelId: 1, defaultId: 1,
-    })
-    return answer.response === 0 && mainWindow === win && !win.isDestroyed() && seq === pageSwitchSeq
-  }),
+  pmLink: handlePmLink,
+  importPmInvitation: text => handlePmLink.importText(text),
   fullscreenStatus: () => isWindowFullscreen(mainWindow) || fullscreenGuard.guarding,
   exitFullscreen: () => {
     fullscreenGuard.clear()
@@ -1107,7 +1116,7 @@ function registerIpc(): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
       const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }) : null
-      if (surface === null || (channel === CHANNELS.pmLink && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
+      if (surface === null || ((channel === CHANNELS.pmLink || channel === CHANNELS.a2aShellPmChat || channel === CHANNELS.a2aShellPaste) && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })
   }
@@ -1123,7 +1132,7 @@ if (singleInstance) {
     try { if (existsSync(settingsFile)) oldSettings = JSON.parse(readFileSync(settingsFile, "utf8")) } catch { oldSettings = null }
     const legacy = legacyPmNetwork(oldSettings, process.env)
     if (process.platform === "darwin") pmLink = createPmDesktop({ home: join(userData, "pm-link"), role: "flybots", resources: process.resourcesPath, packaged: app.isPackaged, ...(legacy ? { legacy } : {}),
-      clipboard,
+      clipboard: { readText: () => pmImportText ?? clipboard.readText(), writeText: text => clipboard.writeText(text) },
       showInvitationQr,
       ...(app.isPackaged ? { beforeSpawn: () => verifyPmHelper(process.resourcesPath) }
         : { helperPath: join(app.getAppPath(), "vendor", "pm-link", "helper.mjs") }) })

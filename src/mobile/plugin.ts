@@ -13,6 +13,7 @@ import type { A2aBot, AgentImportOutcome, AccountState } from "../qca-ui/a2a-mod
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { verifyA2aImport } from "./a2a-transport.ts"
 import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
+import type { PmChatInput, PmChatSnapshot } from "../qca-ui/pm-chat-model.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
@@ -56,7 +57,8 @@ export interface MobileQcaPlugin {
   // calls carry typed references and request bodies only. SSE frames arrive
   // on the `a2aFrame` channel, routed by streamId.
   /** Opens the OS-owned PM sheet. No card, address, key or result crosses the bridge. */
-  pmLinks(): Promise<void>
+  pmLinks(): Promise<{ contactId?: string }>
+  pmChat(input: PmChatInput): Promise<PmChatSnapshot>
   a2aBots(): Promise<{ bots: A2aBot[] }>
   a2aScan(): Promise<AgentImportOutcome>
   a2aPaste(): Promise<AgentImportOutcome>
@@ -94,6 +96,7 @@ const ALLOWED_KEYS = {
   accountSignIn: [],
   accountSignOut: [],
   pmLinks: [],
+  pmChat: ["op", "contactId", "threadId", "text", "submission"],
   a2aBots: [],
   a2aScan: [],
   a2aPaste: [],
@@ -124,6 +127,22 @@ function pick(method: GuardedMethod, input: object): Record<string, unknown> {
 
 const native = (): MobileQcaPlugin => registerPlugin<MobileQcaPlugin>("FlybotsQca")
 
+/** Copy only the public PM view; native owns invitations, proofs and routing. */
+function pmSnapshot(value: PmChatSnapshot): PmChatSnapshot {
+  if (!value || !Array.isArray(value.contacts)) throw new Error("The PM contact list could not be read.")
+  const contacts = value.contacts.map(({ id, name, fingerprint, state, status }) => ({ id, name, fingerprint, state, status }))
+  const conversation = value.conversation && {
+    contactId: value.conversation.contactId,
+    threads: value.conversation.threads.map(thread => ({
+      id: thread.id, state: thread.state, cancelling: thread.cancelling,
+      messages: thread.messages.map(({ id, role, text }) => ({ id, role, text })),
+      ...(thread.pending ? { pending: { id: thread.pending.id, role: thread.pending.role, text: thread.pending.text } } : {}),
+      ...(thread.ownerApproval ? { ownerApproval: thread.ownerApproval } : {}),
+    })),
+  }
+  return { contacts, ...(conversation ? { conversation } : {}), ...(value.notice ? { notice: value.notice } : {}) }
+}
+
 const guarded = (method: GuardedMethod) =>
   (input: object): Promise<unknown> => (native()[method] as (options: Record<string, unknown>) => Promise<unknown>)(pick(method, input))
 
@@ -150,7 +169,8 @@ export const FlybotsQca: MobileQcaPlugin = {
   accountState: guarded("accountState") as unknown as MobileQcaPlugin["accountState"],
   accountSignIn: guarded("accountSignIn") as unknown as MobileQcaPlugin["accountSignIn"],
   accountSignOut: guarded("accountSignOut") as unknown as MobileQcaPlugin["accountSignOut"],
-  pmLinks: async () => { await guarded("pmLinks")({}) },
+  pmLinks: async () => { const result = await guarded("pmLinks")({}) as { contactId?: unknown }; return typeof result?.contactId === "string" ? { contactId: result.contactId } : {} },
+  pmChat: async input => pmSnapshot(await guarded("pmChat")(input) as PmChatSnapshot),
   a2aBots: guarded("a2aBots") as MobileQcaPlugin["a2aBots"],
   a2aScan: async () => verifyA2aImport(FlybotsQca, await native().a2aScan()),
   a2aPaste: async () => verifyA2aImport(FlybotsQca, await native().a2aPaste()),

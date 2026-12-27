@@ -12,6 +12,7 @@ interface Props {
   onOpenContacts?: (() => void) | undefined
   onChooseLocalBundle(botId: string): void
   onRemoteImported(outcome: A2aImportConfirmOutcome, botId: string): void
+  onPmImported?(contactId: string): void
 }
 
 const tabs = [
@@ -29,7 +30,7 @@ export function ImportAgentDialog(props: Props) {
   return props.open && props.bot ? <OpenImport key={props.bot.id} {...props} bot={props.bot} /> : null
 }
 
-function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpenContacts }: Props & { bot: BotView }) {
+function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpenContacts, onPmImported }: Props & { bot: BotView }) {
   const [tab, setTab] = useState<typeof tabs[number]["id"]>("remote")
   const [qcaBusy, setQcaBusy] = useState(false)
   const [step, setStep] = useState<Step>({ type: "choose" })
@@ -66,6 +67,7 @@ function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpe
     }
     if (!r.ok) { setStep({ type: "failed", message: engineWords(r.error.message) }); return }
     if (r.value.status === "cancelled") { back(); return }
+    if (r.value.status === "pm_imported") { onPmImported?.(r.value.contactId); close(); return }
     const next = r.value.preview
     handle.current = next.handle
     setAlias(next.name)

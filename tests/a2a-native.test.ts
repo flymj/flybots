@@ -14,9 +14,16 @@ import { fileURLToPath } from "node:url"
 
 const appRoot = new URL("../ios/App/App/", import.meta.url)
 const read = (file: string): string => readFileSync(new URL(file, appRoot), "utf8")
-const methods = ["a2aBots", "a2aScan", "a2aPaste", "a2aFinishImport", "a2aRemove", "a2aRequest", "a2aStream", "a2aCancelStream"] as const
+const methods = ["pmLinks", "pmChat", "a2aBots", "a2aScan", "a2aPaste", "a2aFinishImport", "a2aRemove", "a2aRequest", "a2aStream", "a2aCancelStream"] as const
 
 describe("the A2A bridge methods are registered", () => {
+  test("Swift and the linked Objective-C category export the same promises", () => {
+    const swift = [...read("FlybotsQcaPlugin.swift").matchAll(/CAPPluginMethod\(name: "(\w+)", returnType: CAPPluginReturnPromise\)/g)].map(m => m[1])
+    const objc = [...read("FlybotsQcaPlugin.m").matchAll(/CAP_PLUGIN_METHOD\((\w+), CAPPluginReturnPromise\)/g)].map(m => m[1])
+    expect(objc.sort()).toEqual(swift.sort())
+    expect(new Set(objc).size).toBe(objc.length)
+  })
+
   test("the Swift plugin lists and implements every method", () => {
     const plugin = read("FlybotsQcaPlugin.swift")
     for (const method of methods) {
@@ -188,7 +195,7 @@ describe("the native import stores secrets and returns a bot view only", () => {
     expect(plugin).toContain("self.importAgent(text)")
     expect(plugin).toContain("self.importAgent(self.a2aImport.paste())")
     expect(plugin).toContain("PMCard.isInvitation(text)")
-    expect(plugin).toContain('return ["pmOpened": true]')
+    expect(plugin).toContain('return ["pmOpened": true, "contactId": id]')
     expect(plugin).toContain("try a2aImport.importConnection(text)")
   })
 
