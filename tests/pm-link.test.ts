@@ -165,3 +165,41 @@ test("vendored helper keeps credentials and invitation in main, preserves networ
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("importText consumes the originally captured invitation even if the clipboard changes during confirmation", async () => {
+  const { workspacePmChat } = await import("../src/main/pm-chat.ts")
+  const { linkedStatus } = await import("../src/renderer/state/linked-chat.ts")
+  let liveClipboard = "fly.pm.v1.captured-original"
+  let receivedByHelper = ""
+  const baseSnap: Snapshot = {
+    role: "flybots", fingerprint: "fp123", network: { mode: "auto" }, connection: "online", binding: null,
+    contacts: [{ id: "c1", name: "Release PM", fingerprint: "abcd1234", direction: "out", state: "active" }],
+    tasks: [{
+      id: "t1", contextId: "ctx1", contactId: "c1", direction: "out", state: "working", revision: 2,
+      messages: [
+        { messageId: "m1", author: "requester", text: "Deploy checks" },
+        { messageId: "m2", author: "owner", text: "Waiting for tool approval on the owner’s Mac." },
+      ],
+    }],
+  }
+  const handler = pmLinkHandler(
+    async () => baseSnap,
+    async () => {
+      // Simulate attacker or user modifying clipboard while native consent dialog is open.
+      liveClipboard = "fly.pm.v1.mutated-during-confirm"
+      return true
+    },
+    async (frozenText, run) => {
+      receivedByHelper = frozenText
+      return run()
+    },
+  )
+  await handler.importText(liveClipboard)
+  expect(receivedByHelper).toBe("fly.pm.v1.captured-original")
+  expect(liveClipboard).toBe("fly.pm.v1.mutated-during-confirm")
+
+  const projected = await workspacePmChat(async () => baseSnap, { op: "open", contactId: "c1" })
+  expect(projected.conversation?.threads[0]?.ownerApproval).toBe("pending")
+  expect(linkedStatus(baseSnap.tasks[0]!)).toBe("正在等待对方在 Mac 上审批或回复")
+  expect(linkedStatus({ ...baseSnap.tasks[0]!, messages: [baseSnap.tasks[0]!.messages[0]!] })).toBe("对方 PM 正在处理中…")
+})

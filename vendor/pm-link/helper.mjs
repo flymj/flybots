@@ -4707,6 +4707,7 @@ class Ledger {
   }
   revoke(link) {
     link.state = "revoked";
+    link.grantVersion = (link.grantVersion ?? 0) + 1;
     delete link.proof;
     this.put("links", link, link.id);
     this.log("revoked", link.id);
@@ -4742,6 +4743,7 @@ function authorize(db, grant) {
   check(link && link.direction === "in" && link.agentId === binding.agentId && link.fingerprint === grant.fingerprint && !link.ceiling && (link.state === "active" || link.state === "pending" && link.expires > Date.now()), "not_authorized");
   check(grant.ceiling === "request_approval" || grant.ceiling === "full_access", "invalid_policy");
   link.ceiling = grant.ceiling;
+  link.grantVersion = (link.grantVersion ?? 0) + 1;
   link.state = "active";
   db.put("links", link, link.id);
   db.log("delegate_" + grant.ceiling, link.id, 0, grant.route);
@@ -4774,7 +4776,8 @@ function jobFor(db, taskId) {
     fingerprint: link.fingerprint,
     text: msg.text,
     ceiling: entry.ceiling,
-    cancel
+    cancel,
+    grantVersion: link.grantVersion ?? 1
   };
 }
 function jobs(db) {
@@ -6127,6 +6130,8 @@ class PmEngine {
     const network = db.get("network");
     const binding = db.get("binding");
     const route = binding?.route ?? db.get("lastRoute")?.route;
+    const inv = db.get("invitation");
+    const now = (this.options.now ?? Date.now)();
     return {
       role: this.options.role,
       engineId,
@@ -6134,9 +6139,17 @@ class PmEngine {
       fingerprint,
       network,
       binding,
+      ...inv && inv.expires > now ? { invitationExpiresAt: inv.expires } : {},
       ...network.mode === "auto" && db.get("autoChoice") ? { selectedNetwork: db.get("autoChoice").choice } : {},
       connection: network.mode === "off" ? "off" : !this.#client ? "unreleased" : this.#client.connected ? "online" : "connecting",
-      contacts: db.all("links").map(({ id, name, fingerprint, direction, state, ceiling }) => ({ id, name, fingerprint, direction, state, ...ceiling && state === "active" ? { delegated: true } : {} })),
+      contacts: db.all("links").map(({ id, name, fingerprint, direction, state, ceiling }) => ({
+        id,
+        name,
+        fingerprint,
+        direction,
+        state,
+        ...ceiling && state === "active" ? { delegated: true, ...direction === "in" ? { ceiling } : {} } : {}
+      })),
       tasks: db.all("tasks").filter((t) => t.direction === "out" || t.route === route).map(({ id, contextId, contactId, direction, state, revision, messages, pending, cancel, execution }) => ({
         id,
         contextId,
@@ -6208,6 +6221,7 @@ class PmEngine {
           else {
             check(link.state === "pending" && link.expires > Date.now(), "invite_expired");
             link.state = "active";
+            link.grantVersion = (link.grantVersion ?? 0) + 1;
             db.put("links", link, link.id);
             db.log("grant", link.id, 0, cmd.route);
           }
