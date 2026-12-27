@@ -13,6 +13,10 @@ export function useLinkedAgents(selected: string | null, managing: boolean) {
       if (!bridge) throw new Error("当前设备无法连接。")
       const response = await bridge(command)
       if (!response.ok) throw new Error(response.error.message)
+      const value = response.value as Partial<Snapshot> | null | undefined
+      if (!value || !Array.isArray(value.contacts) || !Array.isArray(value.tasks)) {
+        throw new Error("当前设备暂不支持此连接。")
+      }
       setSnapshot(response.value)
       setError(null)
       return response.value

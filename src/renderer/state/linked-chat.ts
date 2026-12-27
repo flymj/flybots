@@ -4,13 +4,17 @@ import type { ComposerGate } from "./chat.ts"
 export function linkedAgents(snapshot: Snapshot | null): Contact[] {
   // A pairing is a capability. Never combine two histories or redirect an old
   // conversation on the strength of the same display name or device key.
-  return snapshot?.contacts.filter(c => c.direction === "out" && c.state !== "revoked")
-    .sort((a,b) => Number(b.state === "active") - Number(a.state === "active")) ?? []
+  return Array.isArray(snapshot?.contacts)
+    ? snapshot.contacts.filter(c => c.direction === "out" && c.state !== "revoked")
+        .sort((a,b) => Number(b.state === "active") - Number(a.state === "active"))
+    : []
 }
 
 export function linkedHistory(snapshot: Snapshot, id: string) {
   // The ledger reads newest first. Keep each task's messages in protocol order.
-  return snapshot.tasks.filter(t => t.direction === "out" && t.contactId === id).reverse()
+  return Array.isArray(snapshot?.tasks)
+    ? snapshot.tasks.filter(t => t.direction === "out" && t.contactId === id).reverse()
+    : []
 }
 
 export function linkedStatus(task: Task): string | null {
