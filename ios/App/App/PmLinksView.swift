@@ -5,8 +5,11 @@ import CryptoKit
     @Published private(set) var book: PMBook
     @Published private(set) var syncing = false
     @Published var notice = ""
+    @Published private(set) var officialAvailable = false
     let vault: PMVault
     private var active: PMTransport?
+    private var generation = 0
+    private var readinessGate = PMReadinessGate()
     init() throws {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                appropriateFor: nil, create: true)
@@ -31,6 +34,7 @@ import CryptoKit
         book = try vault.read()
     }
     func stop() {
+        generation += 1
         active?.close()
         active = nil
     }
@@ -41,6 +45,7 @@ import CryptoKit
             try vault.save(next)
             // Never overwrite a new local decision with an in-flight reply.
             stop()
+            if next.origin != book.origin { retryOfficial() }
             book = next
             notice = ""
             return true
@@ -49,14 +54,31 @@ import CryptoKit
         catch { notice = "Could not save. Check device storage and unlock the phone." }
         return false
     }
-    func refresh(_ id: String) async {
-        guard !syncing, !book.origin.isEmpty, book.origin != PMTransport.official,
+    func retryOfficial() {
+        readinessGate.reset()
+        officialAvailable = false
+    }
+    func refresh(_ id: String, retry: Bool = false) async {
+        guard !syncing, !book.origin.isEmpty,
               let index = book.contacts.firstIndex(where: { $0.id == id && $0.state != "revoked" }) else { return }
         syncing = true
         defer { stop(); syncing = false }
         do {
+            let origin = book.origin, expectedGeneration = generation
+            if origin == PMTransport.official {
+                if readinessGate.shouldCheck(now: Date(), retry: retry) {
+                    let ready = await PMReadiness.check()
+                    guard generation == expectedGeneration, book.origin == origin, !Task.isCancelled else {
+                        readinessGate.reset()
+                        return
+                    }
+                    officialAvailable = ready
+                }
+                guard officialAvailable else { notice = "Official relay unavailable. Pending requests stay on this phone."; return }
+            }
             var contact = book.contacts[index]
-            let client = try PMTransport(vault.identity, origin: book.origin)
+            guard generation == expectedGeneration, book.origin == origin, !Task.isCancelled else { return }
+            let client = try PMTransport(vault.identity, origin: origin, officialReady: origin == PMTransport.official && officialAvailable)
             active = client
             try await client.connect()
             try await contact.pair(over: client)
@@ -103,23 +125,23 @@ import CryptoKit
         if store.change({ id = try $0.add(text) }) { selected = id }
     }
     private func network(_ value: String) {
-        store.change {
+        if store.change({
             if !value.isEmpty && value != PMTransport.official { _ = try PMTransport.endpoint(value) }
             $0.origin = value
-        }
+        }), value == PMTransport.official { store.retryOfficial() }
     }
     var body: some View {
         NavigationStack {
             List {
                 if !store.notice.isEmpty { Text(store.notice).foregroundStyle(.secondary) }
                 if store.book.origin == PMTransport.official {
-                    Text("The official relay is not released. Invitations and drafts stay on this device.")
+                    Text(store.officialAvailable ? "Official relay available. Device and contact authorization still apply." : "Official relay unavailable or not yet checked. Invitations and drafts stay on this device.")
                 } else if store.book.origin.isEmpty { Text("Networking off") }
                 if let contact {
                     Section {
                         Text(contact.card.fingerprint).font(.caption.monospaced())
                         Text(contact.state == "pending" ? "Waiting for the owner to authorize this device" : contact.state.capitalized)
-                        Button("Refresh") { Task { await store.refresh(contact.id) } }.disabled(store.syncing)
+                        Button("Refresh") { Task { await store.refresh(contact.id, retry: true) } }.disabled(store.syncing)
                     }
                     if contact.state == "active" { Section("New request") { composer(contact, nil) } }
                     ForEach(contact.threads) { item in conversation(contact, item) }

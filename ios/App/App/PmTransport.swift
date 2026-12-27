@@ -1,6 +1,7 @@
 // Outbound only. The relay sees routing metadata, never the invitation or task.
 import Foundation
 import CryptoKit
+import CoreFoundation
 
 enum PMError: Error { case invalid, denied, offline, expired, storage }
 typealias PMObject = [String: Any]
@@ -65,15 +66,71 @@ struct PMIdentity {
     }
 }
 
-private final class PMNoRedirect: NSObject, URLSessionTaskDelegate {
+final class PMNoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+struct PMReadinessGate {
+    private var next = Date.distantPast
+    mutating func reset() { next = .distantPast }
+    mutating func shouldCheck(now: Date, retry: Bool) -> Bool {
+        if retry { reset() }
+        guard now >= next else { return false }
+        next = now.addingTimeInterval(PMReadiness.retryInterval)
+        return true
+    }
+}
+
+/// Anonymous, fixed-origin discovery. A response can never choose a destination.
+enum PMReadiness {
+    static let url = URL(string: "https://voxloom.cloud.run/relay/v1/readiness")!
+    static let retryInterval: TimeInterval = 300
+    static func request() -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        return request
+    }
+    static func accepts(_ data: Data, _ response: URLResponse) -> Bool {
+        guard data.count <= 4096, let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url == url, http.mimeType?.lowercased() == "application/json",
+              let object = try? pmObject(data), object.count == 3,
+              let ready = object["ready"] as? NSNumber, CFGetTypeID(ready) == CFBooleanGetTypeID(), ready.boolValue,
+              object["protocol"] as? String == "voxloom.pm-relay.v1",
+              object["admission"] as? String == "signed-members.v1" else { return false }
+        return true
+    }
+    static func check() async -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: config, delegate: PMNoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (bytes, response) = try await session.bytes(for: request())
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 4096 else { return false }
+                data.append(byte)
+            }
+            return accepts(data, response)
+        } catch { return false }
+    }
 }
 
 /// A single foreground refresh serializes calls. Each RPC has fresh authenticated tunnel keys.
 final class PMTransport {
     static let official = "https://voxloom.cloud.run"
-    static func endpoint(_ origin: String) throws -> URL {
+    static func endpoint(_ origin: String, allowOfficial: Bool = false) throws -> URL {
+        if origin == official {
+            guard allowOfficial else { throw PMError.offline }
+            return URL(string: "wss://voxloom.cloud.run/relay/v1/connect")!
+        }
         guard var u = URLComponents(string: origin), let host = u.host, !host.isEmpty,
               u.user == nil, u.password == nil, u.query == nil, u.fragment == nil,
               u.path == "" || u.path == "/", (1...65535).contains(u.port ?? 443),
@@ -94,8 +151,8 @@ final class PMTransport {
     private let socket: URLSessionWebSocketTask
     private let session: URLSession
     private let me: PMIdentity
-    init(_ identity: PMIdentity, origin: String) throws {
-        let url = try Self.endpoint(origin)
+    init(_ identity: PMIdentity, origin: String, officialReady: Bool = false) throws {
+        let url = try Self.endpoint(origin, allowOfficial: officialReady)
         me = identity
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false

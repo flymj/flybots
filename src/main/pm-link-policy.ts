@@ -11,6 +11,6 @@ export function legacyPmNetwork(raw: unknown, env: Readonly<Record<string, strin
   }
   const url = env.VOXLOOM_P2P_RELAY_URL?.trim()
   if (url) return { enabled: true, url, ...(env.VOXLOOM_P2P_RELAY_CERT_PIN ? { certPin: env.VOXLOOM_P2P_RELAY_CERT_PIN } : {}) }
-  if (env.VOXLOOM_P2P_RELAY_CERT_PIN) return { enabled: false }
+  if (env.VOXLOOM_P2P_RELAY_URL !== undefined || env.VOXLOOM_P2P_RELAY_CERT_PIN !== undefined) return { enabled: false }
   return undefined
 }

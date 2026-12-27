@@ -4477,7 +4477,38 @@ function decryptTunnelFrame(key, dir, seq, streamId, kind, encoded) {
 
 // sdk/pm-link/policy.ts
 var OFFICIAL = "https://voxloom.cloud.run";
-var OFFICIAL_RELEASED = false;
+var OFFICIAL_READINESS_PATH = "/relay/v1/readiness";
+var OFFICIAL_READINESS = Object.freeze({ ready: true, protocol: "voxloom.pm-relay.v1", admission: "signed-members.v1" });
+var OFFICIAL_PROBE_INTERVAL_MS = 5 * 60000;
+async function officialReady(fetcher = (url, init) => fetch(url, init), signal) {
+  try {
+    const response = await fetcher(OFFICIAL + OFFICIAL_READINESS_PATH, { method: "GET", redirect: "error", credentials: "omit", headers: { "cache-control": "no-store" }, ...signal ? { signal } : {} });
+    if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "") || !response.body) {
+      await response.body?.cancel();
+      return false;
+    }
+    const reader = response.body.getReader(), chunks = [];
+    let size = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > 4096) {
+        await reader.cancel();
+        return false;
+      }
+      chunks.push(value);
+    }
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return false;
+    const record = value;
+    return Object.keys(record).length === 3 && record.ready === true && record.protocol === OFFICIAL_READINESS.protocol && record.admission === OFFICIAL_READINESS.admission;
+  } catch {
+    return false;
+  }
+}
 function validateNetwork(value) {
   if (value.mode === "off" || value.mode === "official")
     return { mode: value.mode };
@@ -5898,29 +5929,71 @@ class PmEngine {
   #warning = "";
   #closed = false;
   #refreshing;
+  #probe;
+  #probeAbort;
+  #nextProbe = 0;
+  #generation = 0;
   constructor(options) {
     this.options = options;
     this.ledger = new Ledger(options.home, options.role, options.legacy);
     this.#connect();
   }
   #connect() {
+    this.#generation++;
+    this.#probeAbort?.abort();
+    this.#probeAbort = undefined;
     this.#client?.close();
     this.#client = undefined;
     this.#warning = "";
     const db = this.ledger;
     const network = validateNetwork(db.get("network"));
-    if (network.mode === "off" || network.mode === "official" && !OFFICIAL_RELEASED)
+    if (network.mode !== "custom")
       return;
-    const client = new P2pRelayClient({
+    this.#startClient(network);
+  }
+  #startClient(network) {
+    const db = this.ledger;
+    const options = {
       identity: db.identity,
       maxRequestBytes: 65536,
       relayUrl: network.mode === "custom" ? network.url : OFFICIAL,
       ...network.mode === "custom" && network.certPin ? { certPin: network.certPin } : {},
       ...this.options.privateInvoker ? { privateInvoker: this.options.privateInvoker } : {},
       handler: (request, peer) => inbound(db, request, peer)
-    });
+    };
+    const client = this.options.clientFactory?.(options) ?? new P2pRelayClient(options);
     this.#client = client;
     client.start();
+  }
+  #hasIntent() {
+    const now = (this.options.now ?? Date.now)();
+    return !!this.ledger.get("officialEnabled") || (this.ledger.get("invitation")?.expires ?? 0) > now || this.ledger.all("links").some((link) => link.state === "active" || link.state === "pending" && link.expires > now);
+  }
+  async#ensureOfficial() {
+    if (this.#closed || this.ledger.get("network")?.mode !== "official" || !this.#hasIntent() || this.#client)
+      return;
+    if (this.#probe)
+      return this.#probe;
+    const now = (this.options.now ?? Date.now)();
+    if (now < this.#nextProbe)
+      return;
+    this.#nextProbe = now + OFFICIAL_PROBE_INTERVAL_MS;
+    const generation = this.#generation, controller = new AbortController;
+    this.#probeAbort = controller;
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    const probe = (async () => {
+      const ready = await officialReady(this.options.readinessFetch, controller.signal);
+      if (ready && !controller.signal.aborted && !this.#closed && generation === this.#generation && this.ledger.get("network")?.mode === "official" && this.#hasIntent())
+        this.#startClient({ mode: "official" });
+    })().finally(() => {
+      clearTimeout(timeout);
+      if (this.#probe === probe)
+        this.#probe = undefined;
+      if (this.#probeAbort === controller)
+        this.#probeAbort = undefined;
+    });
+    this.#probe = probe;
+    return probe;
   }
   async ready(ms = 3000) {
     check(this.#client, "network_unavailable");
@@ -5930,6 +6003,8 @@ class PmEngine {
     if (this.#closed)
       return;
     this.#closed = true;
+    this.#generation++;
+    this.#probeAbort?.abort();
     this.#client?.close();
     this.#client = undefined;
     this.ledger.db.close();
@@ -5975,6 +6050,10 @@ class PmEngine {
         case "configure":
           check(!this.options.privateInvoker, "fixed_staging_network");
           db.put("network", validateNetwork(cmd.network));
+          if (cmd.network.mode === "official")
+            db.put("officialEnabled", { enabled: true });
+          else
+            db.drop("officialEnabled");
           db.log("network", cmd.network.mode);
           break;
         case "export": {
@@ -6036,9 +6115,11 @@ class PmEngine {
           throw new Error("unsupported_command");
       }
     });
-    if (cmd.op === "configure")
+    if (cmd.op === "configure") {
+      this.#nextProbe = 0;
       this.#connect();
-    if (cmd.op === "sync" || cmd.op === "import" || cmd.op === "send" || cmd.op === "cancel") {
+    }
+    if (cmd.op === "sync" || cmd.op === "import" || cmd.op === "export" || cmd.op === "configure" || cmd.op === "send" || cmd.op === "cancel") {
       await Promise.race([this.sync(), Bun.sleep(1500)]);
     }
     return { ...this.snapshot(), ...invite ? { invite } : {} };
@@ -6051,7 +6132,6 @@ class PmEngine {
     return this.#refreshing;
   }
   async#sync() {
-    const client = this.#client;
     if (this.#closed)
       return;
     const db = this.ledger;
@@ -6060,6 +6140,12 @@ class PmEngine {
         db.atomic(() => db.revoke(link));
       }
     }
+    if (db.get("network")?.mode === "official" && !this.#hasIntent() && this.#client)
+      this.#connect();
+    await this.#ensureOfficial();
+    if (this.#closed)
+      return;
+    const client = this.#client;
     if (!client?.connected)
       return;
     let failed = false;

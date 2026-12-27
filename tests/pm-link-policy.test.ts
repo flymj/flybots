@@ -4,6 +4,7 @@ import { legacyPmNetwork } from "../src/main/pm-link-policy.ts"
 describe("PM link migration preserves network choice", () => {
   test("unset uses the product default; explicit off stays off", () => {
     expect(legacyPmNetwork({}, {})).toBeUndefined()
+    expect(legacyPmNetwork({}, { VOXLOOM_P2P_RELAY_URL: "  " })).toEqual({ enabled: false })
     expect(legacyPmNetwork({ p2pRelay: { enabled: false } }, { VOXLOOM_P2P_RELAY_URL: "https://old.example" })).toEqual({ enabled: false })
   })
   test("preserves a custom URL and certificate pin", () => {
