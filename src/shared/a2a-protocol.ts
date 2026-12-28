@@ -8,6 +8,9 @@
 // shim, contacts and teams all close those gaps without editing the vendor copy.
 // Existing `A2A-Version: 1.0` clamping and redirect refusal stay in the callers.
 
+import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
+import type { AgentBackend, EventsOptions } from "../../vendor/voxloom-agent-client/src/types.ts"
+
 export type A2aFetchLike = (input: Request | string | URL, init?: RequestInit) => Promise<Response>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -58,7 +61,9 @@ function validRpcFrame(frame: unknown, requestId: unknown): frame is Record<stri
   if (!isRecord(frame) || frame.jsonrpc !== "2.0" || !idsMatch(requestId, frame.id)) return false
   const hasResult = Object.hasOwn(frame, "result")
   const hasError = Object.hasOwn(frame, "error")
-  return hasResult !== hasError
+  if (hasResult === hasError) return false
+  if (!hasError) return true
+  return isRecord(frame.error) && Number.isInteger(frame.error.code) && typeof frame.error.message === "string"
 }
 
 /** `-32008` / `-32009` are A2A 1.0.1 errors; the vendored map currently collapses them to internal. */
@@ -69,8 +74,12 @@ export function remapA2aRpcError(error: unknown): unknown {
   return { ...error, code: -32004, message: `${message} (JSON-RPC ${original})` }
 }
 
-function remapFrame(frame: Record<string, unknown>): Record<string, unknown> {
+function remapFrame(frame: Record<string, unknown>, method: string): Record<string, unknown> {
   if (!Object.hasOwn(frame, "error")) return frame
+  // The vendor treats every "unsupported" SubscribeToTask result as a signal
+  // to GetTask and may re-subscribe indefinitely. Preserve compatibility
+  // refusals here so that loop stops; the backend facade below classifies them.
+  if (method === "SubscribeToTask") return frame
   const remapped = remapA2aRpcError(frame.error)
   return remapped === frame.error ? frame : { ...frame, error: remapped }
 }
@@ -83,14 +92,20 @@ function cloneResponse(response: Response, body: string | null): Response {
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
-async function conformJsonResponse(response: Response, requestId: unknown): Promise<Response> {
+async function conformJsonResponse(response: Response, requestId: unknown, method: string): Promise<Response> {
   const text = await response.text()
   const frame = parseJson(text)
   if (!validRpcFrame(frame, requestId)) {
-    if (!response.ok) return cloneResponse(response, text)
-    return rpcErrorResponse(requestId, INVALID_RPC)
+    // The vendor consumes a body.error before checking the HTTP status.
+    // Never forward an uncorrelated RPC verdict, even on non-2xx. Normal
+    // non-RPC HTTP failures must instead retain their status classification.
+    const looksLikeRpc = isRecord(frame) && (Object.hasOwn(frame, "jsonrpc") ||
+      Object.hasOwn(frame, "id") || Object.hasOwn(frame, "result") ||
+      (isRecord(frame.error) && typeof frame.error.code === "number"))
+    if (!response.ok && !looksLikeRpc) return cloneResponse(response, null)
+    return rpcErrorResponse(requestId, INVALID_RPC, response.ok ? 200 : response.status)
   }
-  const remapped = remapFrame(frame)
+  const remapped = remapFrame(frame, method)
   return remapped === frame ? cloneResponse(response, text) : Response.json(remapped, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
@@ -98,14 +113,14 @@ function sseErrorFrame(requestId: unknown): string {
   return `data: ${JSON.stringify({ jsonrpc: "2.0", id: requestId ?? null, error: { code: -32603, message: INVALID_RPC } })}\n\n`
 }
 
-function conformSsePayload(data: string, requestId: unknown): string {
+function conformSsePayload(data: string, requestId: unknown, method: string): string {
   const frame = parseJson(data)
   if (!validRpcFrame(frame, requestId)) return sseErrorFrame(requestId)
-  const remapped = remapFrame(frame)
+  const remapped = remapFrame(frame, method)
   return remapped === frame ? `data: ${data}\n\n` : `data: ${JSON.stringify(remapped)}\n\n`
 }
 
-function conformSseStream(body: ReadableStream<Uint8Array>, requestId: unknown): ReadableStream<Uint8Array> {
+function conformSseStream(body: ReadableStream<Uint8Array>, requestId: unknown, method: string): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ""
@@ -124,7 +139,7 @@ function conformSseStream(body: ReadableStream<Uint8Array>, requestId: unknown):
         controller.enqueue(encoder.encode(`${raw}\n\n`))
         continue
       }
-      controller.enqueue(encoder.encode(conformSsePayload(data, requestId)))
+      controller.enqueue(encoder.encode(conformSsePayload(data, requestId, method)))
     }
     if (flush) buffer = ""
   }
@@ -162,8 +177,29 @@ export function conformA2aFetch(base: A2aFetchLike, options?: { card?: unknown }
     if (rpc === undefined) return response
     const type = (response.headers.get("content-type") ?? "").toLowerCase()
     if (response.ok && type.includes("text/event-stream") && response.body !== null) {
-      return new Response(conformSseStream(response.body, rpc.id), { status: response.status, statusText: response.statusText, headers: response.headers })
+      return new Response(conformSseStream(response.body, rpc.id, rpc.method), { status: response.status, statusText: response.statusText, headers: response.headers })
     }
-    return await conformJsonResponse(response, rpc.id)
+    return await conformJsonResponse(response, rpc.id, rpc.method)
   }
+}
+
+/** Keep the pinned vendor unchanged. Its unknown-code error includes the exact
+ * RPC code as a suffix; reclassify only those two compatibility verdicts once
+ * the subscription loop has unwound, not before its generic unsupported catch.
+ */
+export function conformA2aBackend<T extends AgentBackend>(backend: T): T {
+  if (typeof backend.events !== "function") return backend
+  const events = backend.events.bind(backend)
+  backend.events = async function* (id: string, options?: EventsOptions) {
+    try {
+      yield* events(id, options)
+    } catch (error) {
+      if (error instanceof AgentApiError && error.code === "internal_error" &&
+          /\(JSON-RPC -3200[89]\)$/u.test(error.message)) {
+        throw new AgentApiError("unsupported", error.message, 501)
+      }
+      throw error
+    }
+  }
+  return backend
 }

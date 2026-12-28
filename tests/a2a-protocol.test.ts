@@ -208,3 +208,80 @@ describe("mobile shim and provided cards", () => {
     expect(calls[0]).toEqual({ botId: "a2a-1", path: "", method: "POST", body: "{}", contentType: "application/json" })
   })
 })
+
+describe("A2A live HTTP subscription recovery", () => {
+  // Real socket and desktop transport; no production peer or external provider.
+  async function withPeer(mode: "terminal" | "extension" | "version" | "extension-sse" | "version-sse" | "malformed" | "malformed-sse" | "http-unauthorized", run: (backend: Awaited<ReturnType<A2aBot["backend"]>>, calls: string[]) => Promise<void>) {
+    const calls: string[] = []
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const url = new URL(request.url)
+      if (request.method === "GET") return json({ ...CARD, capabilities: { streaming: true }, supportedInterfaces: [{ protocolBinding: "JSONRPC", url: url.origin + "/a2a", protocolVersion: "1.0", tenant: "billing" }] })
+      const rpc = await request.json() as { id: number; method: string; params: { tenant: string; id: string } }
+      calls.push(rpc.method)
+      expect(rpc.params.tenant).toBe("billing")
+      expect(rpc.params.id).toBe("task-1")
+      expect(request.headers.get("a2a-version")).toBe("1.0")
+      if (rpc.method === "SubscribeToTask") {
+        const code = mode === "terminal" ? -32004 : mode.startsWith("extension") ? -32008 : -32009
+        if (mode === "malformed") return json({ jsonrpc: "1.0", id: 999, error: { code: -32004, message: "unrelated error" } }, 400)
+        if (mode === "malformed-sse") return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 999, error: { code: -32004, message: "unrelated error" } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+        if (mode === "http-unauthorized") return json({ error: "not signed in" }, 401)
+        if (mode.endsWith("-sse")) return new Response(`data: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code, message: mode } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+        return json({ jsonrpc: "2.0", id: rpc.id, error: { code, message: mode } })
+      }
+      return json({ jsonrpc: "2.0", id: rpc.id, result: { task: mode === "terminal" || mode.startsWith("malformed") ? TASK : { id: "task-1", status: { state: "TASK_STATE_WORKING" } } } })
+    } })
+    class Keys extends BotKeyStore {
+      override get(): string { return "synthetic-key" }
+      override has(): boolean { return true }
+    }
+    try {
+      const bot = new A2aBot({ id: "wire", name: "Peer", agentUrl: `http://127.0.0.1:${server.port}/a2a` }, { keys: new Keys("", { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" }) })
+      await run(await bot.backend(), calls)
+    } finally { server.stop(true) }
+  }
+
+  test("terminal UnsupportedOperation recovers the original task without sending another message", async () => {
+    await withPeer("terminal", async (backend, calls) => {
+      const events = []
+      for await (const item of backend.events("task-1", { signal: AbortSignal.timeout(1000) })) events.push(item.event)
+      expect(calls).toEqual(["SubscribeToTask", "GetTask"])
+      expect(events).toContainEqual(expect.objectContaining({ kind: "body.commit", text: "answer" }))
+      expect(events).toContainEqual(expect.objectContaining({ kind: "terminal", code: "completed" }))
+    })
+  })
+
+  for (const [mode, code] of [["extension", -32008], ["version", -32009], ["extension-sse", -32008], ["version-sse", -32009]] as const) {
+    test(`SubscribeToTask stops on compatibility refusal ${mode} ${code}`, async () => {
+      await withPeer(mode, async (backend, calls) => {
+        const iterator = backend.events("task-1", { signal: AbortSignal.timeout(500) })[Symbol.asyncIterator]()
+        try {
+          await expect(iterator.next()).rejects.toMatchObject({ code: "unsupported", message: expect.stringContaining(String(code)) })
+          expect(calls).toEqual(["SubscribeToTask"])
+        } finally { await iterator.return?.() }
+      })
+    })
+  }
+
+  test("plain HTTP authentication refusal preserves its HTTP classification", async () => {
+    await withPeer("http-unauthorized", async (backend, calls) => {
+      const iterator = backend.events("task-1", { signal: AbortSignal.timeout(500) })[Symbol.asyncIterator]()
+      try {
+        await expect(iterator.next()).rejects.toMatchObject({ code: "unauthorized", status: 401 })
+        expect(calls).toEqual(["SubscribeToTask"])
+      } finally { await iterator.return?.() }
+    })
+  })
+
+  for (const mode of ["malformed", "malformed-sse"] as const) {
+    test(`invalid response cannot trigger fallback: ${mode}`, async () => {
+      await withPeer(mode, async (backend, calls) => {
+        const iterator = backend.events("task-1", { signal: AbortSignal.timeout(500) })[Symbol.asyncIterator]()
+        try {
+          await expect(iterator.next()).rejects.toMatchObject({ code: "internal_error" })
+          expect(calls).toEqual(["SubscribeToTask"])
+        } finally { await iterator.return?.() }
+      })
+    })
+  }
+})
