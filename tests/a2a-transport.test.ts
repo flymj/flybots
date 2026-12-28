@@ -429,7 +429,9 @@ describe("the vendored backend runs over the shim without a token", () => {
     for (const status of [200, 401, 403]) {
       const fake = fakePlugin(input => {
         if (input.path === "/.well-known/agent-card.json") return jsonResult({ name: "Peer" })
-        return jsonResult(status === 200 ? { result: { tasks: [] } } : {}, status)
+        if (status !== 200) return jsonResult({}, status)
+        const rpc = JSON.parse(input.body ?? "{}") as { id?: unknown }
+        return jsonResult({ jsonrpc: "2.0", id: rpc.id, result: { tasks: [] } })
       })
       const finishes: { pendingId: string; accept: boolean }[] = []
       const plugin = { ...fake.plugin, a2aFinishImport: async (action: typeof finishes[number]) => { finishes.push(action) } }
@@ -453,7 +455,7 @@ describe("the vendored backend runs over the shim without a token", () => {
       if (input.path === "/.well-known/agent-card.json") return jsonResult({ name: "Peer", capabilities: { streaming: true } })
       const rpc = JSON.parse(input.body ?? "{}")
       methods.push(rpc.method)
-      return jsonResult({ result: { task: rpc.method === "SendMessage" ? task
+      return jsonResult({ jsonrpc: "2.0", id: rpc.id, result: { task: rpc.method === "SendMessage" ? task
         : { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: [artifact] } } })
     }, input => {
       const rpc = JSON.parse(input.body ?? "{}")
@@ -463,7 +465,7 @@ describe("the vendored backend runs over the shim without a token", () => {
         // A real frame reaches the SDK before the network goes away.
         setTimeout(() => {
           const result = { artifactUpdate: { artifact, lastChunk: true } }
-          fake.emit({ streamId: input.streamId, kind: "chunk", chunkBase64: chunk("data: " + JSON.stringify({ result }) + "\n\n") })
+          fake.emit({ streamId: input.streamId, kind: "chunk", chunkBase64: chunk("data: " + JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }) + "\n\n") })
           setTimeout(() => fake.emit({ streamId: input.streamId, kind: "fail", code: "unavailable", message: "Connection lost" }), 0)
         }, 0)
       } else fake.emit({ streamId: input.streamId, kind: "end" })

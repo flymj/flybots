@@ -14,6 +14,7 @@ import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend, RunFile } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aBot, AgentImportOutcome } from "../qca-ui/a2a-model.ts"
 import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
+import { conformA2aFetch } from "../shared/a2a-protocol.ts"
 
 /** One SSE frame from the native transport, routed by the stream it belongs to. */
 export type A2aFrame = {
@@ -281,7 +282,7 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: TransportP
  */
 export function createMobileA2aBackend(plugin: A2aTransportPlugin, bot: A2aBot): AgentBackend {
   const botId = bot.id
-  const backend = createA2aBackend({ agentUrl: bot.agentUrl, fetch: createA2aFetch(plugin, bot) as typeof fetch,
+  const backend = createA2aBackend({ agentUrl: bot.agentUrl, fetch: conformA2aFetch(createA2aFetch(plugin, bot)) as typeof fetch,
     artifactCache: {
       async get(runId, revisionId) {
         const cached = await plugin.a2aArtifact?.({ botId, runId, revisionId })

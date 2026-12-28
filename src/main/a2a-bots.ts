@@ -13,6 +13,7 @@ import { a2aArtifactCache } from "./a2a-cache.ts"
 import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
+import { conformA2aFetch } from "../shared/a2a-protocol.ts"
 import type { BotTestResult, BotView } from "../shared/model.ts"
 import type { Bot, BackendRegistry } from "./backends.ts"
 import type { CollabGrants } from "./collab-grants.ts"
@@ -94,7 +95,7 @@ const artifactPath = /^\/a2a\/artifacts\/[^/]+$/u
 
 /** `fetch` restricted to one origin, without redirects, with a header deadline. */
 export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike {
-  return async (input, init) => {
+  const guarded: FetchLike = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     if (url.origin !== options.origin) throw new TypeError("A request to another origin was refused.")
     // The vendored client sends the protocolVersion the peer's card declares,
@@ -116,6 +117,9 @@ export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike 
       return await checkA2aProbeResponse(init?.body, response)
     } finally { if (timer !== null) clearTimeout(timer) }
   }
+  // A2A 1.0.1: tenant, JSON-RPC envelope checks and -32008/-32009 mapping.
+  // Version clamp and redirect refusal stay on the guarded call above.
+  return conformA2aFetch(guarded)
 }
 
 const isKeyStoreError = (error: unknown): error is KeyStoreError => error instanceof KeyStoreError
