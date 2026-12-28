@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto"
 import { AgentApiError, type AgentBackend, type ContactGrantsView as SdkContactGrantsView, type ContactGroupInviteView as SdkContactGroupInviteView, type ContactPeerAgentView as SdkContactPeerAgentView, type ContactView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
+import { conformA2aBackend, conformA2aFetch } from "../shared/a2a-protocol.ts"
 import { fingerprintOf } from "../shared/group-people.ts"
 import {
   CONTACT_CODE, CONTACT_DAYS, CONTACT_HANDLE, BAD_FRIEND_ADDRESS, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACT_ORIGIN, NO_CONTACT_REQUESTS, NO_CONTACTS_ENGINE, OLD_FRIEND_SERVER,
@@ -405,12 +406,12 @@ export class Contacts {
       } catch { parsedBody = {} }
       return await this.#call((backend) => backend.contactPeerAgentRpc?.(contactId, agentId, parsedBody, init?.signal ? { signal: init.signal } : undefined))
     }) as typeof fetch
-    const peer = createA2aBackend({
+    const peer = conformA2aBackend(createA2aBackend({
       agentUrl: `https://contact.invalid/a2a/agents/${encodeURIComponent(agentId)}`,
       card,
-      fetch: rpcFetch,
+      fetch: conformA2aFetch(rpcFetch, { card }) as typeof fetch,
       pollIntervalMs: 200,
-    })
+    }))
     try {
       const started = await peer.startRun({
         agent: { ownerAccountId: "contact.invalid", agentId },

@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto"
 import { AgentApiError, type AgentBackend, type TeamCodeView as SdkTeamCode, type TeamView as SdkTeam } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
+import { conformA2aBackend, conformA2aFetch } from "../shared/a2a-protocol.ts"
 import { parseAccountServer } from "../shared/account-server.ts"
 import type { ContactPeerAskOutcome } from "../shared/contacts.ts"
 import type { AccountHostView, SecureOpenOutcome } from "../shared/model.ts"
@@ -307,7 +308,8 @@ export class Teams {
       const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown>
       return await this.#call(botId, (backend) => backend.teamBotRpc?.(teamId, agent, body, init?.signal ? { signal: init.signal } : undefined)).catch((error) => { refusal = error; throw error })
     }) as typeof fetch
-    const peer = createA2aBackend({ agentUrl: `https://team.invalid/a2a/agents/${encodeURIComponent(agent.agentId)}`, card: { name: "team bot", capabilities: { streaming: here } }, fetch: rpc, pollIntervalMs: here ? 200 : 1_000 })
+    const teamCard = { name: "team bot", capabilities: { streaming: here } }
+    const peer = conformA2aBackend(createA2aBackend({ agentUrl: `https://team.invalid/a2a/agents/${encodeURIComponent(agent.agentId)}`, card: teamCard, fetch: conformA2aFetch(rpc, { card: teamCard }) as typeof fetch, pollIntervalMs: here ? 200 : 1_000 }))
     try {
       const started = await peer.startRun({ agent, input: input.message, conversation: conversationId })
       let final = started, committed = started.result?.text ?? "", question = started.question

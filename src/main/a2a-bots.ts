@@ -13,6 +13,7 @@ import { a2aArtifactCache } from "./a2a-cache.ts"
 import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
+import { conformA2aBackend, conformA2aFetch } from "../shared/a2a-protocol.ts"
 import type { BotTestResult, BotView } from "../shared/model.ts"
 import type { Bot, BackendRegistry } from "./backends.ts"
 import type { CollabGrants } from "./collab-grants.ts"
@@ -30,7 +31,7 @@ export type FetchLike = (input: Request | string | URL, init?: RequestInit) => P
 async function connectBackend(factory: A2aBackendFactory, address: string, key: string | undefined, guarded: FetchLike, artifactCache?: ReturnType<typeof a2aArtifactCache>): Promise<AgentBackend> {
   const url = new URL(address)
   const options = { fetch: guarded as typeof fetch, ...(key === undefined ? {} : { token: key }), ...(artifactCache && { artifactCache }) }
-  if (!isQcaCard(url)) return factory({ ...options, agentUrl: address })
+  if (!isQcaCard(url)) return conformA2aBackend(factory({ ...options, agentUrl: address }))
   const loadCard = async () => {
     const response = await guarded(url, { headers: { "A2A-Version": "1.0", ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) }, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) })
     if (!response.ok) throw new AgentApiError(response.status === 401 ? "unauthorized" : "unavailable", `Qoder refused the Agent Card (HTTP ${response.status}). Check the token, template and identity.`, response.status)
@@ -43,11 +44,11 @@ async function connectBackend(factory: A2aBackendFactory, address: string, key: 
     if (!iface) throw new AgentApiError("unsupported", "Qoder did not advertise the template's A2A 1.0 endpoint. Check its A2A settings.", 0)
     return { ...card, supportedInterfaces: [iface] }
   }
-  return factory({
+  return conformA2aBackend(factory({
     ...options, fetch: qcaContextFetch(guarded) as typeof fetch,
     agentUrl: url.origin + url.pathname.split("/a2a/")[0],
     card: await loadCard(), refreshCard: loadCard,
-  })
+  }))
 }
 
 /** Forward creates its own context on the first message and requires that id on subsequent messages. */
@@ -94,7 +95,7 @@ const artifactPath = /^\/a2a\/artifacts\/[^/]+$/u
 
 /** `fetch` restricted to one origin, without redirects, with a header deadline. */
 export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike {
-  return async (input, init) => {
+  const guarded: FetchLike = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     if (url.origin !== options.origin) throw new TypeError("A request to another origin was refused.")
     // The vendored client sends the protocolVersion the peer's card declares,
@@ -116,6 +117,9 @@ export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike 
       return await checkA2aProbeResponse(init?.body, response)
     } finally { if (timer !== null) clearTimeout(timer) }
   }
+  // A2A 1.0.1: tenant, JSON-RPC envelope checks and -32008/-32009 mapping.
+  // Version clamp and redirect refusal stay on the guarded call above.
+  return conformA2aFetch(guarded)
 }
 
 const isKeyStoreError = (error: unknown): error is KeyStoreError => error instanceof KeyStoreError

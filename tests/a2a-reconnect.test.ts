@@ -115,7 +115,16 @@ test("a public card with a missing RPC endpoint does not verify an access key", 
 test("ListTasks verifies only an actual successful list, never HTTP or RPC not_found", async () => {
   const probe = (body: unknown, status = 200) => testAgent({
     agentUrl: connection.agentUrl, key: connection.key,
-    fetch: async (_url, init) => init?.method === "POST" ? Response.json(body, { status }) : Response.json({ name: "Peer" }),
+    fetch: async (_url, init) => {
+      if (init?.method !== "POST") return Response.json({ name: "Peer" })
+      const rpc = JSON.parse(String(init.body ?? "{}")) as { id?: unknown }
+      // A successful ListTasks probe is a JSON-RPC 2.0 reply; stamp the envelope
+      // onto result-only fixtures so the 1.0.1 response check still sees them.
+      const framed = body !== null && typeof body === "object" && !Array.isArray(body) && !("jsonrpc" in body) && !("error" in body) && "result" in body
+        ? { jsonrpc: "2.0", id: rpc.id, ...body }
+        : body
+      return Response.json(framed, { status })
+    },
   })
   const denied = { error: { code: -32001, message: "Task unavailable" } }
   const success = { result: { tasks: [] } }
