@@ -78,7 +78,8 @@ model, the IPC surface or how credentials are held.
   Windows and Linux, off on macOS (which keeps its system input method), and
   Settings can force either way.
 - Realtime voice (`src/main/voice.ts`, `docs/voice.md`): the main process holds the providers' keys and the one connection of a call; the page sends and
-  plays sound and never sees a key. A key goes only to the origin it was typed for. The microphone is allowed for the chat window alone, and only while its
+  plays sound and never sees a key. A key goes only to the origin it was typed for. Pictures and voice can use a chat provider's key (`shared/provider-services.ts`): the engine
+  keeps it and uses it itself, for a call too (`voice-key-holder.ts`); it is never read out of the engine. The microphone is allowed for the chat window alone, and only while its
   call is open (`main.ts` permission handlers); every other permission stays refused. The voice model acts only through the conversation's Agent, and never approves anything.
 - A failure always states its reason and what the user can do (no model yet,
   executor not connected, VoxLoom not installed). Nothing is papered over.

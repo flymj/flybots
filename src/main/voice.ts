@@ -2,7 +2,9 @@
 // window) and the one connection of a call; the chat window captures and plays sound and gets events without a key or an origin.
 import { randomBytes } from "node:crypto"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { checkVoiceUrl, VOICE_LIMITS, voiceModelProblem, type VoiceDefault, type VoiceEvent, type VoiceProviderInput, type VoiceProviderView, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "../shared/voice.ts"
+import type { ProviderView } from "../shared/model.ts"
+import { servicesOf } from "../shared/provider-services.ts"
+import { checkVoiceUrl, VOICE_LIMITS, voiceModelProblem, type VoiceDefault, type VoiceEvent, type VoiceProtocol, type VoiceProviderInput, type VoiceProviderView, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "../shared/voice.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SettingsStore, VoiceProviderRecord } from "./settings.ts"
@@ -21,7 +23,16 @@ export interface VoiceTransport {
 
 export interface VoiceSink { send(event: VoiceEvent): unknown }
 
+/** The engine that keeps a chat provider's key: what the provider is, and where the engine opens a realtime session with it. */
+export interface VoiceKeyHolder {
+  provider(source: { botId: string; providerId: string }): Promise<{ label: string; baseUrl: string; apiFormat: ProviderView["apiFormat"]; apiKeyConfigured: boolean }>
+  realtime(source: { botId: string; providerId: string }, options: { model: string; protocol: VoiceProtocol }): Promise<{ url: string; headers: Record<string, string> }>
+}
+/** The engine closes with this plus the HTTP status when the provider refused, with this alone when it could not be reached. */
+const RELAY_REFUSED = 4_000
+
 export interface VoiceDeps {
+  holder?: VoiceKeyHolder
   store: SettingsStore
   keys: BotKeyStore
   secure: SecureInput
@@ -69,7 +80,7 @@ export class VoiceService {
 
   list(): VoiceSettingsView {
     const saved = this.#deps.store.read().voice
-    const providers = (saved?.providers ?? []).map((record): VoiceProviderView => ({ ...record, models: [...record.models], hasKey: this.#deps.keys.has(slot(record.id)) }))
+    const providers = (saved?.providers ?? []).map((record): VoiceProviderView => ({ ...record, models: [...record.models], hasKey: record.from !== undefined || this.#deps.keys.has(slot(record.id)) }))
     return { providers, current: saved?.current ?? null }
   }
 
@@ -91,7 +102,8 @@ export class VoiceService {
     return this.#write(known ? records.map((item) => (item.id === record.id ? record : item)) : [...records, record], this.#deps.store.read().voice?.current ?? null)
   }
 
-  save(input: VoiceProviderInput): VoiceSaveOutcome {
+  async save(input: VoiceProviderInput): Promise<VoiceSaveOutcome> {
+    if (input.from !== undefined) return await this.#saveShared(input, input.from)
     const checked = checkVoiceUrl(input.url, input.protocol)
     if (!checked.ok) throw invalid(checked.message)
     const before = input.id === undefined ? undefined : this.#find(input.id)
@@ -100,12 +112,35 @@ export class VoiceService {
       models: [...new Set(input.models.map((model) => model.trim()))], voice: input.voice.trim(),
     }
     // A key is only ever sent to the address it was typed for: a provider that moves needs it again.
-    if (before !== undefined && new URL(before.url).origin === new URL(record.url).origin) return { status: "saved", settings: this.#put(record) }
+    // One that uses a chat provider's key has no address of its own: with another one it stops using that key.
+    if (before?.from !== undefined && before.url === record.url && before.protocol === record.protocol) return { status: "saved", settings: this.#put({ ...record, from: before.from }) }
+    if (before !== undefined && before.from === undefined && new URL(before.url).origin === new URL(record.url).origin) return { status: "saved", settings: this.#put(record) }
     if (before === undefined && this.#records().length >= VOICE_LIMITS.providers) throw invalid(`最多添加 ${VOICE_LIMITS.providers} 个语音服务商。`)
     return this.#askKey(record)
   }
 
-  rotateKey(id: string): VoiceSaveOutcome { return this.#askKey(this.#find(id)) }
+  async #saveShared(input: VoiceProviderInput, source: { botId: string; providerId: string }): Promise<VoiceSaveOutcome> {
+    const { holder } = this.#deps
+    if (holder === undefined) throw new AgentApiError("unavailable", "语音通话需要桌面应用。", 0)
+    const provider = await holder.provider(source)
+    const service = servicesOf(provider)?.voice
+    if (service === undefined) throw invalid(`「${provider.label}」没有实时语音服务。`)
+    if (!provider.apiKeyConfigured) throw invalid(`「${provider.label}」还没有密钥。`)
+    const checked = checkVoiceUrl(service.url, service.protocol)
+    if (!checked.ok) throw invalid(checked.message)
+    const before = input.id === undefined ? undefined : this.#find(input.id)
+    this.#put({
+      id: before?.id ?? `v${randomBytes(8).toString("hex")}`, label: input.label.trim(), protocol: service.protocol, url: checked.url,
+      models: [...new Set(input.models.map((model) => model.trim()))], voice: input.voice.trim(), from: { ...source, label: provider.label },
+    })
+    if (before !== undefined && before.from === undefined) this.#deps.keys.remove(slot(before.id))
+    return { status: "saved", settings: this.list() }
+  }
+
+  rotateKey(id: string): VoiceSaveOutcome {
+    const { from: _shared, ...record } = this.#find(id)
+    return this.#askKey(record)
+  }
 
   remove(id: string): VoiceSettingsView {
     this.#find(id)
@@ -151,12 +186,25 @@ export class VoiceService {
     const { current } = this.list()
     if (current === null) throw invalid("还没有配置实时语音模型。请在 设置 → 模型 里添加。")
     const record = this.#find(current.id)
-    const problem = voiceModelProblem(record.url, current.model)
+    const problem = record.from === undefined ? voiceModelProblem(record.url, current.model) : null
     if (problem !== null) throw invalid(problem)
-    const key = this.#deps.keys.get(slot(record.id))
+    const key = record.from === undefined ? this.#deps.keys.get(slot(record.id)) : ""
     if (key === undefined) throw invalid(`${record.label} 还没有密钥。请在 设置 → 模型 里填写。`)
+    let target = { url: `${record.url}?model=${encodeURIComponent(current.model)}`, headers: { Authorization: `Bearer ${key}` } as Record<string, string> }
     this.#starting = true
     try {
+      if (record.from !== undefined) {
+        const { from, protocol } = record, { holder } = this.#deps
+        if (holder === undefined) throw new AgentApiError("unavailable", "语音通话需要桌面应用。", 0)
+        const provider = await holder.provider(from)
+        if (!provider.apiKeyConfigured) throw invalid(`「${provider.label}」还没有密钥。请在 设置 → 模型 里填写。`)
+        // The provider may have been changed since it was chosen.
+        const service = servicesOf(provider)?.voice
+        if (service?.protocol !== protocol) throw invalid(`「${provider.label}」现在的地址没有这个语音服务。请在 设置 → 模型 里重新选择。`)
+        const moved = voiceModelProblem(service.url, current.model)
+        if (moved !== null) throw invalid(moved)
+        target = await holder.realtime(from, { model: current.model, protocol })
+      }
       if (!await transport.microphone()) throw new AgentApiError("not_granted", "Flybots 不能使用麦克风。请在系统设置的“隐私与安全性 → 麦克风”里打开 Flybots，再试一次。", 0)
     } finally { this.#starting = false }
     const call: Call = {
@@ -165,8 +213,7 @@ export class VoiceService {
     }
     this.#call = call
     this.#later(call, this.#deps.connectMs ?? 20_000, () => { if (!call.live) this.#end(call, `连接 ${record.label} 超时。请检查网络和接口地址。`) })
-    const url = `${record.url}?model=${encodeURIComponent(call.model)}`
-    const headers = { Authorization: `Bearer ${key}` }
+    const { url, headers } = target
     try {
       call.socket = transport.connect(url, headers, {
         open: () => { call.opened = true },
@@ -282,14 +329,16 @@ export class VoiceService {
   }
 
   /** The provider's own sentence, short and without the key, should it quote it. */
-  #clean(call: Call, message: string): string { return message.split(call.key).join("[密钥]").replace(/\s+/gu, " ").trim().slice(0, 300) }
+  #clean(call: Call, message: string): string { return (call.key === "" ? message : message.split(call.key).join("[密钥]")).replace(/\s+/gu, " ").trim().slice(0, 300) }
 
   async #closed(call: Call, url: string, headers: Record<string, string>, code: number, reason: string): Promise<void> {
     if (this.#call !== call) return
     const { label } = call.record
     if (call.live) { this.#end(call, `${label} 结束了通话${reason === "" ? `（${code}）` : `：${this.#clean(call, reason)}`}。`); return }
     if (reason !== "") { this.#end(call, `${label} 没有接受这次通话：${this.#clean(call, reason)}`); return }
-    const status = call.opened ? null : await this.#deps.transport!.status(url.replace(/^ws/u, "http"), headers).catch(() => null)
+    const relayed = call.record.from !== undefined && code >= RELAY_REFUSED && code < RELAY_REFUSED + 600
+    if (relayed) call.opened = false
+    const status = relayed ? code - RELAY_REFUSED : call.opened ? null : await this.#deps.transport!.status(url.replace(/^ws/u, "http"), headers).catch(() => null)
     if (this.#call !== call) return
     this.#end(call, status === 401 || status === 403 ? `${label} 没有接受密钥（${status}）。请检查密钥，以及它能不能用 ${call.model}。`
       : status === 404 ? `${label} 的这个地址没有实时语音接口（404）。请检查接口地址和模型名称。`

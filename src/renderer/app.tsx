@@ -1417,8 +1417,8 @@ export function App() {
           })
         }} />}
       <AddModelDialogView state={addModel} />
-      {addVoiceOpen && <AddVoiceDialog onClose={() => setAddVoiceOpen(false)} onAdded={closeAddVoice} />}
-      <AddImagegenDialog open={addImagegenOpen} botId={engineBot?.id ?? null} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
+      {addVoiceOpen && <AddVoiceDialog botId={engineBot?.capabilities?.providerKeyReuse === true ? engineBot.id : null} onClose={() => setAddVoiceOpen(false)} onAdded={closeAddVoice} />}
+      <AddImagegenDialog open={addImagegenOpen} botId={engineBot?.id ?? null} shareKeys={engineBot?.capabilities?.providerKeyReuse === true} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
       <StatusLine status={status} onRetry={async () => {
         const result = await window.flybots.retrySidecar(botId ?? undefined).catch(() => null)
         if (!result?.ok) setWorkspaceError(result?.error.message ?? "Could not restart the engine. Reopen Flybots and try again.")

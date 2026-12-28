@@ -39,6 +39,7 @@ import { ServersService } from "./servers.ts"
 import { AccountMerge } from "./account-merge.ts"
 import { AccountBackup, type AccountBackupDeps } from "./account-backup.ts"
 import { AccountService, type AccountDeps } from "./account.ts"
+import { voiceKeyHolder } from "./voice-key-holder.ts"
 import { VoiceService, type VoiceTransport } from "./voice.ts"
 import { UpgradeBackups } from "./upgrade-backups.ts"
 import { AccountHost } from "./account-host.ts"
@@ -292,7 +293,7 @@ export function createCore(options: CoreOptions): Core {
     accepted: { get: () => store.read().friendAccepts ?? [], set: (ids) => { store.update((raw) => { if (ids.length > 0) raw.friendAccepts = [...ids]; else delete raw.friendAccepts }) } },
     onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
   })
-  const voice = new VoiceService({ store, keys: keyStore, secure, ...(options.voice === undefined ? {} : { transport: options.voice }) })
+  const voice = new VoiceService({ store, keys: keyStore, secure, holder: voiceKeyHolder(registry), ...(options.voice === undefined ? {} : { transport: options.voice }) })
   const upgradeBackups = new UpgradeBackups({ sidecar, desktop })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
   const signInCodes = new SignInCodes({ account, host: accountHost })

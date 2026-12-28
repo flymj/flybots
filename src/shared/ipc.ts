@@ -836,7 +836,7 @@ export interface Payloads {
   [CHANNELS.voiceStop]: { callId: string }
   [CHANNELS.imagegenList]: { botId: string }
   [CHANNELS.imagegenAdd]: { botId: string; providerId: string; label: string; adapter: ImagegenAdapterKind; baseUrl: string; models: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean }
-  [CHANNELS.imagegenUpdate]: { botId: string; providerId: string; label?: string; adapter?: ImagegenAdapterKind; baseUrl?: string; models?: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean; revision?: number }
+  [CHANNELS.imagegenUpdate]: { botId: string; providerId: string; keyProviderId?: string; label?: string; adapter?: ImagegenAdapterKind; baseUrl?: string; models?: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean; revision?: number }
   [CHANNELS.imagegenRotateKey]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.imagegenRemove]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
@@ -2798,11 +2798,13 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.voiceList]: nothing,
   [CHANNELS.voiceSave]: (raw) => {
-    const r = record(raw, "voice.save", ["id", "label", "protocol", "url", "models", "voice"])
+    const r = record(raw, "voice.save", ["id", "label", "protocol", "url", "models", "voice", "from"])
+    const from = r.from === undefined ? undefined : record(r.from, "voice.save.from", ["botId", "providerId"])
     const protocol = VOICE_PROTOCOLS.find((name) => name === r.protocol)
     if (protocol === undefined) throw new IpcValidationError(`protocol must be one of ${VOICE_PROTOCOLS.join(", ")}`)
     if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > VOICE_LIMITS.models) throw new IpcValidationError(`models must be a list of 1 to ${VOICE_LIMITS.models} model ids`)
     return {
+      ...(from === undefined ? {} : { from: { botId: opaque(from.botId, "from.botId"), providerId: text(from.providerId, "from.providerId", 128) } }),
       ...(r.id === undefined ? {} : { id: pattern(r.id, "id", VOICE_ID) }), protocol, label: text(r.label, "label", VOICE_LIMITS.label), url: text(r.url, "url", VOICE_LIMITS.url),
       models: r.models.map((model, index) => text(model, `models[${index}]`, VOICE_LIMITS.model)), voice: text(r.voice, "voice", VOICE_LIMITS.voice),
     }
@@ -2849,7 +2851,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
   },
   [CHANNELS.imagegenUpdate]: (raw) => {
-    const r = record(raw, "imagegen.update", ["botId", "providerId", "label", "adapter", "baseUrl", "models", "defaultModel", "size", "quality", "watermark", "setDefault", "revision"])
+    const r = record(raw, "imagegen.update", ["botId", "providerId", "keyProviderId", "label", "adapter", "baseUrl", "models", "defaultModel", "size", "quality", "watermark", "setDefault", "revision"])
     const botId = opaque(r.botId, "botId")
     const providerId = text(r.providerId, "providerId", 128).trim()
     const label = r.label === undefined ? undefined : text(r.label, "label", 200).trim()
@@ -2876,6 +2878,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
     return {
       botId, providerId,
+      ...(r.keyProviderId === undefined ? {} : { keyProviderId: text(r.keyProviderId, "keyProviderId", 128).trim() }),
       ...(label === undefined ? {} : { label }),
       ...(adapter === undefined ? {} : { adapter }),
       ...(baseUrl === undefined ? {} : { baseUrl }),

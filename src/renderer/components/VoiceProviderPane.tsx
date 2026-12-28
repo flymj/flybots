@@ -2,6 +2,7 @@ import { useState } from "react"
 import { VOICE_PRESETS, type VoiceDefault, type VoiceProviderView } from "../../shared/voice.ts"
 import { hostOf, withManualModel } from "../state/model-config.ts"
 import { PagedTable } from "./PagedTable.tsx"
+import { KeyLine } from "./KeyLine.tsx"
 import { Pill, RemoveButton, Segments } from "./SettingsKit.tsx"
 
 export interface VoiceDraft { label: string; url: string; models: string[]; voice: string }
@@ -16,11 +17,13 @@ interface Props {
   onEdit(draft: VoiceDraft | null): void
   onSave(draft: VoiceDraft): Promise<boolean>
   onRotateKey(): void
+  keySources?: ReadonlyArray<{ providerId: string; label: string }>
+  onShareKey?(providerId: string): void
   onRemove(): void
 }
 
 /** A realtime voice provider, the same shape as a chat model provider. */
-export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, onSave, onRotateKey, onRemove }: Props) {
+export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, onSave, onRotateKey, keySources = [], onShareKey, onRemove }: Props) {
   const [part, setPart] = useState<"models" | "connection">("models")
   const [manual, setManual] = useState("")
   const [asking, setAsking] = useState(false)
@@ -50,8 +53,8 @@ export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, 
       {part === "connection" && <div className="settings-form">
         <VoiceField voice={draft.voice} voices={preset.voices} disabled={busy} onChange={(voice) => edit({ voice })} />
         <label className="field"><span>名称</span><input type="text" value={draft.label} disabled={busy} maxLength={80} onChange={(event) => edit({ label: event.target.value })} /></label>
-        <label className="field"><span>接口地址</span><input type="text" value={draft.url} disabled={busy} spellCheck={false} onChange={(event) => edit({ url: event.target.value })} /><span className="muted field-hint">{preset.urlHint}换成别的服务器时，要重新输入密钥。</span></label>
-        <div className="settings-foot"><span>API 密钥 <span className="muted">{p.hasKey ? "已保存" : "还没有"}</span></span><button type="button" disabled={busy} onClick={onRotateKey}>{p.hasKey ? "更换密钥…" : "输入密钥…"}</button></div>
+        <label className="field"><span>接口地址</span><input type="text" value={draft.url} disabled={busy || p.from !== undefined} spellCheck={false} onChange={(event) => edit({ url: event.target.value })} /><span className="muted field-hint">{p.from === undefined ? `${preset.urlHint}换成别的服务器时，要重新输入密钥。` : `跟随“${p.from.label}”的地址。`}</span></label>
+        <KeyLine configured={p.hasKey} shared={p.from?.label} sources={keySources} canManage busy={busy || edited !== null} onRotate={onRotateKey} onShare={onShareKey} />
         <div className="settings-actions is-start"><RemoveButton label="删除服务商" confirm="确认删除" asking={asking} busy={busy} onAsk={setAsking} onRemove={() => { setAsking(false); onRemove() }} /></div>
       </div>}
       {voiceChanged(p, edited) && <div className="settings-save">

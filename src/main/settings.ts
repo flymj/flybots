@@ -363,7 +363,8 @@ function parseVoice(value: unknown): Settings["voice"] {
     if (!isRecord(item) || protocol === undefined || typeof item.id !== "string" || !VOICE_ID.test(item.id) || !line(item.label, VOICE_LIMITS.label) || !line(item.voice, VOICE_LIMITS.voice) || typeof item.url !== "string") return []
     const checked = checkVoiceUrl(item.url, protocol)
     const models = Array.isArray(item.models) ? item.models.filter((model): model is string => line(model, VOICE_LIMITS.model)).slice(0, VOICE_LIMITS.models) : []
-    return checked.ok && models.length > 0 ? [{ id: item.id, label: item.label, protocol, url: checked.url, models, voice: item.voice }] : []
+    const source = isRecord(item.from) && line(item.from.botId, 200) && line(item.from.providerId, 128) && line(item.from.label, 200) ? { botId: item.from.botId, providerId: item.from.providerId, label: item.from.label } : undefined
+    return checked.ok && models.length > 0 ? [{ id: item.id, label: item.label, protocol, url: checked.url, models, voice: item.voice, ...(source === undefined ? {} : { from: source }) }] : []
   }).slice(0, VOICE_LIMITS.providers)
   const first = providers[0]
   if (first === undefined) return undefined
