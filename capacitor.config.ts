@@ -7,7 +7,7 @@
 import type { CapacitorConfig } from "@capacitor/cli"
 
 const config: CapacitorConfig = {
-  appId: "family.fly.flybots",
+  appId: "com.flyfamily.flybots",
   appName: "Flybots",
   webDir: "dist/mobile",
   ios: {

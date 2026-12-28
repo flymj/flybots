@@ -32,7 +32,7 @@ What works here:
 - **Unsigned Debug build.** The 2026-12-12 workspace review compiled the Pods and App schemes with the iPhoneOS
   SDK and validated the arm64 app bundle, including the embedded web assets. The build used separate Xcode project
   invocations and a shared products directory. No device or simulator was launched.
-- **Signing needs an Apple Developer team** whose App ID (`family.fly.flybots`) has Push Notifications enabled; no team
+- **Signing needs an Apple Developer team** whose App ID (`com.flyfamily.flybots`) has Push Notifications enabled; no team
   or provisioning profile is configured in this checkout.
 - **Device APNs end-to-end is unverified**: no signed device build, no deployed relay with an Apple `.p8` provider key,
   so installation registration, webhook endpoint creation/binding, the test delivery and push receipt have not run on a

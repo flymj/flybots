@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<!-- Release builds register against the production APNs gateway. The App ID
-	     (family.fly.flybots) must have Push Notifications enabled in the Apple
+	     (com.flyfamily.flybots) must have Push Notifications enabled in the Apple
 	     Developer portal; a signed build needs a team that owns it. -->
 	<key>aps-environment</key>
 	<string>production</string>
