@@ -130,6 +130,8 @@ export interface Settings {
   a2aSharing?: A2aSharingSettings
   /** C3 key-dialed P2P E2E relay preference (`enabled`, `url`, optional `certPin`). */
   p2pRelay?: P2pRelaySettings
+  /** The bundled Open Artifacts skill in the packaged engine (absent: on). `FLYBOTS_OPEN_ARTIFACTS=0/1` overrides this per launch. */
+  openArtifacts?: { enabled: boolean }
   /** The id of the person link that ties this person's accounts on all their engines together (design group-chat G2). Generated once; a name, not a secret. */
   personId?: string
   /** Friend requests accepted on this computer that are not connected yet (src/main/friends.ts). */
@@ -443,6 +445,7 @@ export function parseSettings(text: string | null): Settings {
   if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
   const p2pRelay = parseP2pRelay(record.p2pRelay)
   if (p2pRelay !== undefined) out.p2pRelay = p2pRelay
+  if (isRecord(record.openArtifacts) && typeof record.openArtifacts.enabled === "boolean") out.openArtifacts = { enabled: record.openArtifacts.enabled }
   if (typeof record.stripImageMetadata === "boolean") out.stripImageMetadata = record.stripImageMetadata
   if (typeof record.appearOffline === "boolean") out.appearOffline = record.appearOffline
   const voice = parseVoice(record.voice)
@@ -458,6 +461,14 @@ export function parseSettings(text: string | null): Settings {
 
 export function readSettings(file: string): Settings {
   return parseSettings(readProfileFile(file))
+}
+
+/** The engine switch for the bundled Open Artifacts skill: `FLYBOTS_OPEN_ARTIFACTS=0/1` wins over the setting;
+ * absent both means the engine default (on), so no variable is set. */
+export function openArtifactsEnv(prefs: Pick<Settings, "openArtifacts">, env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const fromEnv = env.FLYBOTS_OPEN_ARTIFACTS?.trim()
+  if (fromEnv === "0" || fromEnv === "1") return { VOXLOOM_OPEN_ARTIFACTS: fromEnv }
+  return prefs.openArtifacts === undefined ? {} : { VOXLOOM_OPEN_ARTIFACTS: prefs.openArtifacts.enabled ? "1" : "0" }
 }
 
 /** Setting first, then the environment variable (empty values do not count). */

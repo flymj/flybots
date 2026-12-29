@@ -47,7 +47,7 @@ import type { RunStreamMessage } from "../shared/model.ts"
 import { electronVoiceTransport } from "./voice-electron.ts"
 import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
 import { DEFAULT_THEME, nativeThemeSource, themeArgument, themeBackground, type Theme, type ThemeSurface } from "../shared/theme.ts"
-import { effectiveShortcut, fileCacheIo, fileSettingsIo, readSettings, rememberA2aPort, resolveDataDir, SettingsStore } from "./settings.ts"
+import { effectiveShortcut, fileCacheIo, fileSettingsIo, openArtifactsEnv, readSettings, rememberA2aPort, resolveDataDir, SettingsStore } from "./settings.ts"
 import { backupAppFiles } from "./upgrade-backups.ts"
 import { ShortcutManager } from "./shortcut.ts"
 import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction } from "./tray-model.ts"
@@ -140,6 +140,7 @@ const sidecarEnv: Record<string, string | undefined> = {
   ...withDesktopTools(mergeProxyEnv(resolvedBaseEnv, settings.proxy), desktopToolsBin),
   VOXLOOM_NO_WEB_UI: "1",
   VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
+  ...openArtifactsEnv(settings, process.env),
   ...(settings.p2pRelay?.enabled && settings.p2pRelay.url ? {
     VOXLOOM_P2P_RELAY_URL: settings.p2pRelay.url,
     ...(settings.p2pRelay.certPin ? { VOXLOOM_P2P_RELAY_CERT_PIN: settings.p2pRelay.certPin } : {}),
@@ -151,6 +152,7 @@ function syncNetworkIntoSidecarEnv(proxy: ProxySettings | undefined, p2pRelay: P
     ...withDesktopTools(mergeProxyEnv(resolvedBaseEnv, proxy), desktopToolsBin),
     VOXLOOM_NO_WEB_UI: "1",
     VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
+    ...openArtifactsEnv(readSettings(settingsFile), process.env),
   }
   if (p2pRelay?.enabled && p2pRelay.url) {
     next.VOXLOOM_P2P_RELAY_URL = p2pRelay.url
