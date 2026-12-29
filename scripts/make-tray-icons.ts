@@ -1,13 +1,15 @@
-// Generates the icons in assets/ from the embedded Fly Family Icons v1 artwork (scripts/icon-data.ts):
-// the application icons at the sizes electron-builder reads (`icons/NxN.png`), a `.icns` container
-// assembled from those PNGs for macOS, and the monochrome tray glyphs (`tray-*.png`, tinted by the
-// OS on macOS; `tray-light-*.png` for dark panels on Linux/Windows). Deterministic, so the tests in
-// tests/shell.test.ts and tests/packaging.test.ts can assert committed files equal generated output.
-// To change the artwork, update scripts/icon-data.ts and re-run: bun scripts/make-tray-icons.ts
+// Generates the icons in assets/ from the embedded artwork (scripts/icon-data.ts): the application
+// icons at the sizes electron-builder reads (`icons/NxN.png`), a `.icns` container assembled from
+// those PNGs plus the small ARGB slots for macOS, and the monochrome tray glyphs (`tray-*.png`,
+// tinted by the OS on macOS; `tray-light-*.png` for dark panels on Linux/Windows). Deterministic, so
+// the tests in tests/shell.test.ts and tests/packaging.test.ts can assert committed files equal
+// generated output. To update the app artwork, see scripts/icons/render.cjs; then re-run:
+// bun scripts/make-tray-icons.ts
+import { createHash } from "node:crypto"
 import { deflateSync } from "node:zlib"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { APP_ICON_PNG, TRAY_ALPHA } from "./icon-data.ts"
+import { APP_ICON_PNG, MAC_SMALL, TRAY_ALPHA } from "./icon-data.ts"
 
 const decode = (base64: string): Uint8Array => Uint8Array.from(Buffer.from(base64, "base64"))
 
@@ -46,11 +48,16 @@ export function appPng(size: number): Uint8Array {
   return decode(data)
 }
 
-/** The macOS icon: an icns container whose entries are PNGs (icp5 32, icp6 64, ic07 128, ic08 256, ic09 512, ic10 1024). */
+/** The macOS icon: an icns container with the small 1x ARGB slots (ic04/ic05), their 2x PNGs
+ * (ic11/ic12) and the PNG sizes (ic07 128, ic13/ic08 256, ic14/ic09 512, ic10 1024). */
 export function icns(): Uint8Array {
-  const entries: Array<[string, number]> = [["icp5", 32], ["icp6", 64], ["ic07", 128], ["ic08", 256], ["ic09", 512], ["ic10", 1024]]
-  const bodies = entries.map(([type, size]) => {
-    const data = appPng(size)
+  const entries: Array<[string, Uint8Array]> = [
+    ["ic04", decode(MAC_SMALL.ic04)], ["ic11", decode(MAC_SMALL.ic11)],
+    ["ic05", decode(MAC_SMALL.ic05)], ["ic12", decode(MAC_SMALL.ic12)],
+    ["ic07", appPng(128)], ["ic13", appPng(256)], ["ic08", appPng(256)],
+    ["ic14", appPng(512)], ["ic09", appPng(512)], ["ic10", appPng(1024)],
+  ]
+  const bodies = entries.map(([type, data]) => {
     const out = new Uint8Array(8 + data.length)
     for (let i = 0; i < 4; i += 1) out[i] = type.charCodeAt(i)
     new DataView(out.buffer).setUint32(4, out.length)
@@ -63,6 +70,17 @@ export function icns(): Uint8Array {
   let offset = 8
   for (const body of bodies) { out.set(body, offset); offset += body.length }
   return out
+}
+
+/** The superseded Fly Family Icons v1 container (shipped through 0.2.4). Packaging must never ship it again. */
+export const LEGACY_V1_ICNS_SHA256 = "e578757577ffab3813a097a8819eb41d7d3161d00dbfb17994842f0f6087b14a"
+
+/** Anti-regression gate: the file must be exactly the current generator's icns, never the legacy v1 one. */
+export function assertAppIcon(path: string): void {
+  const bytes = readFileSync(path)
+  const sha = createHash("sha256").update(bytes).digest("hex")
+  if (sha === LEGACY_V1_ICNS_SHA256) throw new Error(`${path} is the superseded Fly Family Icons v1 icon (${sha}); regenerate with \`bun scripts/make-tray-icons.ts\``)
+  if (Buffer.compare(bytes, Buffer.from(icns())) !== 0) throw new Error(`${path} does not match the current artwork in scripts/icon-data.ts (${sha}); regenerate with \`bun scripts/make-tray-icons.ts\``)
 }
 
 export const ICONS: ReadonlyArray<{ name: string; size: number; white: boolean }> = [

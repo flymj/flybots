@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { appPng, APP_ICON_SIZES, icns, ICONS, png } from "../scripts/make-tray-icons.ts"
+import { appPng, APP_ICON_SIZES, assertAppIcon, icns, ICONS, LEGACY_V1_ICNS_SHA256, png } from "../scripts/make-tray-icons.ts"
 import { BUNDLED_RUNTIME_REVISION, BUNDLED_VOXLOOM_REVISION, defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
 import { checkBundled } from "../src/main/bundled-voxloom.ts"
 import { desktopEntry } from "../src/main/autostart.ts"
@@ -22,7 +23,7 @@ describe("generated icons", () => {
     }
     for (const icon of ICONS) expect(Buffer.compare(read("assets", icon.name), Buffer.from(png(icon.size, icon.white)))).toBe(0)
   })
-  test("the committed .icns equals the generator's output and is a well-formed icns of PNG entries", () => {
+  test("the committed .icns equals the generator's output and is a well-formed icns of ARGB and PNG entries", () => {
     const committed = read("assets", "icon.icns")
     expect(Buffer.compare(committed, Buffer.from(icns()))).toBe(0)
     expect(committed.toString("latin1", 0, 4)).toBe("icns")
@@ -30,11 +31,28 @@ describe("generated icons", () => {
     const types: string[] = []
     for (let at = 8; at < committed.length;) {
       const length = committed.readUInt32BE(at + 4)
-      types.push(committed.toString("latin1", at, at + 4))
-      expect(committed.subarray(at + 8, at + 16).toString("hex")).toBe("89504e470d0a1a0a")
+      const type = committed.toString("latin1", at, at + 4)
+      types.push(type)
+      const magic = type === "ic04" || type === "ic05" ? "41524742" : "89504e47"
+      expect(committed.subarray(at + 8, at + 12).toString("hex")).toBe(magic)
       at += length
     }
-    expect(types).toEqual(["icp5", "icp6", "ic07", "ic08", "ic09", "ic10"])
+    expect(types).toEqual(["ic04", "ic11", "ic05", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"])
+  })
+  test("the anti-regression gate accepts the committed icon and rejects the legacy v1 one", () => {
+    expect(() => assertAppIcon(join(root, "assets", "icon.icns"))).not.toThrow()
+    const dir = tempDir()
+    const legacy = join(dir, "legacy.icns")
+    const stale = spawnSync("git", ["show", "b77d2c4:assets/icon.icns"], { cwd: root, maxBuffer: 1 << 20 })
+    expect(stale.status).toBe(0)
+    writeFileSync(legacy, stale.stdout)
+    expect(createHash("sha256").update(stale.stdout).digest("hex")).toBe(LEGACY_V1_ICNS_SHA256)
+    expect(() => assertAppIcon(legacy)).toThrow(/superseded/)
+    const tampered = join(dir, "tampered.icns")
+    const bytes = read("assets", "icon.icns")
+    bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0xff
+    writeFileSync(tampered, bytes)
+    expect(() => assertAppIcon(tampered)).toThrow(/does not match/)
   })
   test("the window icon path is the 512 px PNG of the set", () => {
     expect(appPaths("/app").appIcon).toBe("/app/assets/icons/512x512.png")
