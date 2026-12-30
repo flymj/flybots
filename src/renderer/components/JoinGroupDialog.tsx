@@ -8,8 +8,8 @@ import { A2aChip } from "./A2aChip.tsx"
 
 const MB = 1024 * 1024
 const sizeWords = (bytes: number): string => (bytes >= 1024 * MB ? `${Math.round(bytes / (1024 * MB))} GB` : `${Math.max(1, Math.round(bytes / MB))} MB`)
-const RETENTION: Record<string, string> = { forever: "kept as long as the group exists", "90d": "kept for 90 days", "30d": "kept for 30 days" }
-const ROUTING_WORDS: Record<string, string> = { mention_only: "an Agent answers only when it is @mentioned", open: "free conversation: every Agent decides by itself whether to answer a message with no @mention", facilitator: "one Agent answers messages with no @mention", single: "the one Agent answers every message", all: "every Agent answers" }
+const RETENTION: Record<string, string> = { forever: "永久保留", "90d": "保留 90 天", "30d": "保留 30 天" }
+const ROUTING_WORDS: Record<string, string> = { mention_only: "只有被 @ 时才回复", open: "自由对话（Agent 自主判断是否回复）", facilitator: "由指定 Agent 回复未 @ 的消息", single: "唯一 Agent 回复所有消息", all: "所有 Agent 都回复" }
 
 export interface JoinChoice { botId: string; agents: AgentTarget[]; justMe: boolean }
 const keyOf = (agent: AgentTarget): string => `${agent.ownerAccountId}/${agent.agentId}`
@@ -27,69 +27,74 @@ interface CardProps {
 }
 
 /**
- * The consent card a person reads before joining a group of other people: who invites (with the engine fingerprint to compare out of band),
- * who is already there, what the group does with memory and files, who answers, what "your Agent runs on your model" means, what history
- * they get, and which of their own Agents come along (or none). Nothing is joined by reading it; Accept is the one act.
+ * Clean Chinese Team Card confirmation: shows the team name, who is already in,
+ * optional own-Agent selection (defaults to Just me), and folds detailed rules + fingerprint.
  */
 export function JoinConsentCard({ preview, choice, busy, error, onChoice, onAccept, onDecline, onClose }: CardProps) {
   const engine: JoinEngineChoice | undefined = preview.engines.find((item) => item.botId === choice.botId)
   const g = preview.group
   const toggle = (agent: AgentTarget, on: boolean): void => {
     const others = choice.agents.filter((item) => keyOf(item) !== keyOf(agent))
-    onChoice({ ...choice, justMe: false, agents: on ? [...others, agent] : others })
+    const nextAgents = on ? [...others, agent] : others
+    onChoice({ ...choice, justMe: nextAgents.length === 0, agents: nextAgents })
   }
+  const hasAgents = (engine?.myAgents ?? []).length > 0
   return (
-    <Modal title={`Join “${g.name}”`} busy={busy} onClose={onClose}>
+    <Modal title={`加入「${g.name}」`} busy={busy} onClose={onClose}>
       <div className="join-card">
-        <p><strong>{preview.invitedBy.name}</strong> invites you. Their computer's fingerprint is <code>{preview.invitedBy.fingerprint}</code>: check it with them in another way (a call, a message) before you join.</p>
+        <p><strong>{preview.invitedBy.name}</strong> 邀请你加入团队。</p>
         {preview.note !== null && <p className="muted">“{preview.note}”</p>}
-        <h3 className="card-title">Who is there</h3>
-        {preview.people.length === 0 ? <p className="muted">{g.peopleCount} {g.peopleCount === 1 ? "person" : "people"} and {g.agentCount} Agent{g.agentCount === 1 ? "" : "s"}.</p> : (
+        <h3 className="card-title">当前成员</h3>
+        {preview.people.length === 0 ? <p className="muted">{g.peopleCount} 位成员 · {g.agentCount} 个 Agent</p> : (
           <ul className="member-list join-people">
             {preview.people.map((person) => (
               <li key={person.handle} className="member-row">
-                <span className="member-name"><strong>{person.name}</strong>{person.role === "admin" && <> <span className="chip">admin</span></>}
-                  <span className="muted">{person.agents.length === 0 ? " — no Agents" : ` — ${person.agents.map((agent) => agent.name).join(", ")}`}</span></span>
+                <span className="member-name"><strong>{person.name}</strong>{person.role === "admin" && <> <span className="chip">管理员</span></>}
+                  <span className="muted">{person.agents.length === 0 ? "" : ` — ${person.agents.map((agent) => agent.name).join("、")}`}</span></span>
               </li>
             ))}
           </ul>
         )}
-        <h3 className="card-title">What the group does</h3>
-        <ul className="join-terms">
-          <li><strong>Who answers:</strong> {ROUTING_WORDS[g.routing] ?? ROUTING_LABELS.mention_only.sentence}.</li>
-          <li><strong>Memory:</strong> {g.memory === "stays_here" ? "what is said here stays in this group: your Agents do not carry it into their long-term memory." : "your Agents may learn from this group and keep what they learn (you can turn that off for each Agent, and forget it later)."}</li>
-          <li><strong>Files:</strong> up to {sizeWords(g.files.maxFileBytes)} each, {sizeWords(g.files.quotaBytes)} in all, {RETENTION[g.files.retention] ?? g.files.retention}.</li>
-          <li><strong>History:</strong> {g.history === "all" ? "you receive the whole conversation." : "earlier messages are not shared with new members: you see the messages from the moment you join."}</li>
-        </ul>
-        <p className="note">{preview.standing !== "" ? engineWords(preview.standing) : "Your Agents run on your own model, with your tools and files, when someone mentions them. Only you decide what they may do."} Your Agent will run on your model when mentioned.</p>
-        {preview.alreadyMember && <p className="note warn" role="alert">You are already in this group.</p>}
+        {preview.alreadyMember && <p className="note warn" role="alert">你已经在这个团队里了。</p>}
         {preview.engines.length > 1 && (
           <label className="field">
-            <span>Join from</span>
-            <select aria-label="Join from" value={choice.botId} disabled={busy} onChange={(event) => onChoice({ botId: event.target.value, agents: [], justMe: false })}>
+            <span>加入设备</span>
+            <select aria-label="加入设备" value={choice.botId} disabled={busy} onChange={(event) => onChoice({ botId: event.target.value, agents: [], justMe: true })}>
               {preview.engines.map((item) => <option key={item.botId} value={item.botId}>{item.name}</option>)}
             </select>
           </label>
         )}
-        <fieldset className="choice-group" disabled={busy}>
-          <legend className="card-title">Which of your Agents join</legend>
-          {(engine?.myAgents ?? []).length === 0 && <p className="muted">You have no Agent on {engine?.name ?? "this computer"} that can join. You can join as yourself and add Agents later.</p>}
-          {(engine?.myAgents ?? []).map((item) => (
-            <label key={keyOf(item.agent)} className="choice">
-              <input type="checkbox" checked={choice.agents.some((agent) => keyOf(agent) === keyOf(item.agent))} onChange={(event) => toggle(item.agent, event.target.checked)} />
-              <span><strong>{item.name}</strong>{item.a2a === true && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}</span>
+        {hasAgents && (
+          <fieldset className="choice-group" disabled={busy}>
+            <legend className="card-title">带自己的 Agent 一起加入（可选）</legend>
+            {(engine?.myAgents ?? []).map((item) => (
+              <label key={keyOf(item.agent)} className="choice">
+                <input type="checkbox" checked={choice.agents.some((agent) => keyOf(agent) === keyOf(item.agent))} onChange={(event) => toggle(item.agent, event.target.checked)} />
+                <span><strong>{item.name}</strong>{item.a2a === true && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}</span>
+              </label>
+            ))}
+            <label className="choice">
+              <input type="checkbox" checked={choice.justMe} onChange={(event) => onChoice({ ...choice, justMe: event.target.checked, agents: event.target.checked ? [] : choice.agents })} />
+              <span><strong>仅自己加入</strong><span className="muted"> — 以后随时可在成员里添加 Agent</span></span>
             </label>
-          ))}
-          <label className="choice">
-            <input type="checkbox" checked={choice.justMe} onChange={(event) => onChoice({ ...choice, justMe: event.target.checked, agents: event.target.checked ? [] : choice.agents })} />
-            <span><strong>Just me</strong><span className="muted"> — no Agent now; you can add yours from the members list.</span></span>
-          </label>
-        </fieldset>
+          </fieldset>
+        )}
+        <details className="transfer-details">
+          <summary>群聊规则与设备指纹（可选）</summary>
+          <ul className="join-terms">
+            <li><strong>回复方式：</strong>{ROUTING_WORDS[g.routing] ?? ROUTING_LABELS.mention_only.sentence}</li>
+            <li><strong>记忆策略：</strong>{g.memory === "stays_here" ? "群内对话仅留在本群，不会写入 Agent 长期记忆" : "Agent 可学习本群内容（可随时关闭或遗忘）"}</li>
+            <li><strong>文件限制：</strong>单个上限 {sizeWords(g.files.maxFileBytes)}，总计 {sizeWords(g.files.quotaBytes)}，{RETENTION[g.files.retention] ?? g.files.retention}</li>
+            <li><strong>历史消息：</strong>{g.history === "all" ? "加入后可见全部历史消息" : "仅可见加入后的新消息"}</li>
+            <li><strong>邀请人设备指纹：</strong><code>{preview.invitedBy.fingerprint}</code></li>
+          </ul>
+          <p className="muted">你的 Agent 仍使用你自己的模型和工具，仅在被 @ 时执行。</p>
+        </details>
         {error !== null && <p className="note warn" role="alert">{error}</p>}
         <div className="choices">
-          <button type="button" className="primary" disabled={busy || preview.alreadyMember || !canJoin(choice)} onClick={onAccept}>Join the group</button>
-          <button type="button" disabled={busy} onClick={onDecline}>Decline the invitation</button>
-          <button type="button" disabled={busy} onClick={onClose}>Not now</button>
+          <button type="button" className="primary" disabled={busy || preview.alreadyMember || !canJoin(choice)} onClick={onAccept}>加入团队</button>
+          <button type="button" disabled={busy} onClick={onClose}>取消</button>
+          <button type="button" className="quiet" disabled={busy} onClick={onDecline}>拒绝邀请</button>
         </div>
       </div>
     </Modal>

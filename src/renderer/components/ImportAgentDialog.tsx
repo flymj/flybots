@@ -149,13 +149,15 @@ function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpe
                   <button type="button" className="transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "clipboard" }) }}>
                     <Icon name="copy" size={17} />从剪贴板读取
                   </button>
+                </div>
+              </div>
+              <details className="transfer-details" open={manualOpen} onToggle={event => setManualOpen(event.currentTarget.open)}>
+                <summary>更多导入方式（旧版文件 / 手动地址）</summary>
+                <div className="transfer-fields">
                   <button type="button" className="transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "file" }) }}>
                     <Icon name="file" size={17} />打开 .a2a.json 文件…
                   </button>
                 </div>
-              </div>
-              <details className="transfer-details" open={manualOpen} onToggle={event => setManualOpen(event.currentTarget.open)}>
-                <summary>手动填写 A2A 地址</summary>
                 <form className="transfer-fields" onSubmit={event => {
                   event.preventDefault()
                   if (cardUrl.trim()) void runPreview({ botId: bot.id, mode: "url", cardUrl: cardUrl.trim(), allowPrivate: urlAllowPrivate, requiresKey: urlRequiresKey })
@@ -176,7 +178,7 @@ function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpe
                   <button type="submit" disabled={!cardUrl.trim()}>预览助手</button>
                 </form>
               </details>
-              <div className="transfer-footer">{contacts}<button type="button" onClick={close}>取消</button></div>
+              <div className="transfer-footer"><button type="button" onClick={close}>取消</button></div>
             </>}
           </div>
         </>}
@@ -188,24 +190,28 @@ function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpe
 
         {preview && <>
           <div className="transfer-fields">
-            <p>{preview.roaming ? "已识别局域网设备，IP 变更后会自动查找。" : <>助手在 <strong>{preview.host}</strong> 上运行。</>}
-              {preview.backendMode === "first_class" ? `将添加到「${bot.name}」。` : "将作为独立助手添加到 Flybots。"}</p>
+            {(preview.isPrivateAddress || preview.pinned) && (
+              <p>{preview.roaming ? "已识别局域网设备，IP 变更后会自动查找。" : <>助手在 <strong>{preview.host}</strong> 上运行。</>}
+                {preview.backendMode === "first_class" ? `将添加到「${bot.name}」。` : "将作为独立助手添加到 Flybots。"}</p>
+            )}
             {preview.description !== "" && <p className="muted">{preview.description}</p>}
             <label>在 Flybots 中显示的名称
               <input type="text" value={alias} autoFocus maxLength={80} onChange={e => setAlias(e.target.value)} />
             </label>
           </div>
           {preview.directOnly && <p className="transfer-caution" role="status">Flybots 已验证直连，但 VoxLoom 未能核验助手名片。此助手暂时无法加入群聊。如需加入群聊，请检查局域网发现设置后重新导入。</p>}
-          <div className="transfer-verification">
-            <p>{preview.pinned ? <>请与分享者核对证书指纹 <code>{preview.pinFingerprint}</code></> : "使用标准 HTTPS 验证，请确认地址属于分享者。"}</p>
-            <p className="muted">{preview.keyVerified ? "访问密钥已验证。" : preview.hasKey ? "连接中已附带密钥。" : preview.requiresSecureKey ? "请在下一步的安全窗口中输入访问密钥。" : "连接未附带访问密钥。"}</p>
-            {preview.isPrivateAddress && (
-              <label className="transfer-check">
-                <input type="checkbox" checked={allowPrivateConfirmed} onChange={e => setAllowPrivateConfirmed(e.target.checked)} />
-                {preview.roaming ? "允许在局域网中重新连接这台已验证的设备" : "我确认允许访问此内网或局域网地址"}
-              </label>
-            )}
-          </div>
+          {(preview.isPrivateAddress || preview.pinned || preview.requiresSecureKey) && (
+            <div className="transfer-verification">
+              <p>{preview.pinned ? <>请与分享者核对证书指纹 <code>{preview.pinFingerprint}</code></> : "使用标准 HTTPS 验证，请确认地址属于分享者。"}</p>
+              <p className="muted">{preview.keyVerified ? "访问密钥已验证。" : preview.hasKey ? "连接中已附带密钥。" : preview.requiresSecureKey ? "请在下一步的安全窗口中输入访问密钥。" : "连接未附带访问密钥。"}</p>
+              {preview.isPrivateAddress && (
+                <label className="transfer-check">
+                  <input type="checkbox" checked={allowPrivateConfirmed} onChange={e => setAllowPrivateConfirmed(e.target.checked)} />
+                  {preview.roaming ? "允许在局域网中重新连接这台已验证的设备" : "我确认允许访问此内网或局域网地址"}
+                </label>
+              )}
+            </div>
+          )}
           <details className="transfer-details">
             <summary>连接详情与技能（{preview.skills.length}）</summary>
             <div className="transfer-fields">

@@ -86,11 +86,31 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
     await refreshSettings()
   }
 
+  const applyRelay = async (p2pRelay: NonNullable<SettingsPatch["p2pRelay"]>): Promise<string | null> => {
+    setBusy(true); setRestarted(null)
+    const saved = await window.flybots.updateSettings({ p2pRelay })
+    settingsRead.current++
+    if (!saved.ok) { setBusy(false); return saved.error.message }
+    setSettings(saved.value)
+    setUnapplied(true)
+    setBusy(false)
+    setRestarting(true)
+    const result = await window.flybots.restartSidecar()
+    setRestarting(false)
+    if (!result.ok) {
+      setRestarted({ tone: "warn", text: `设置已保存，但自动重启失败：${result.error.message}` })
+      return null
+    }
+    setUnapplied(false)
+    setRestarted({ tone: "ok", text: "中转设置已生效。" })
+    await refreshSettings()
+    return null
+  }
   const engines = enginesKey(status)
   useEffect(() => { void refreshSettings() }, [])
   useEffect(() => { void refreshBots(); void refreshPolicy() }, [engines, invitesRefreshKey])
   // While something listens, its state is read again; the forms keep what was typed on their own.
-  const live = settings !== null && (settings.a2aSharing.enabled || settings.p2pRelay?.enabled === true)
+  const live = settings !== null && (settings.a2aSharing.enabled || settings.p2pRelay?.enabled === true || settings.p2pRelay?.configured === true)
   useEffect(() => {
     if (busy || restarting || !live) return
     const refresh = (): void => { if (!document.hidden) void refreshSettings() }
@@ -119,7 +139,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
       {section === "external" && <NetworkConnections imported={imported} external={external} legacy={legacy} keyStorage={settings?.keyStorage} canMigrate={bots.find((bot) => bot.id === "voxloom")?.capabilities?.a2aImport === true} busy={busy || restarting}
         onChanged={refreshBots} onAgentsChanged={onAgentsChanged} onOpenBot={onOpenBot} onImport={onImport} />}
       {/* Mounted while another tab is shown: what was typed survives a look there. */}
-      <div hidden={section !== "settings"}><NetworkSettings settings={settings} busy={busy || restarting} save={save} policy={policy} policyBusy={policyBusy} onDefaultMode={(defaultMode) => void changePolicy({ defaultMode })} onOpenContacts={onOpenContacts} /></div>
+      <div hidden={section !== "settings"}><NetworkSettings settings={settings} busy={busy || restarting} save={save} applyRelay={applyRelay} policy={policy} policyBusy={policyBusy} onDefaultMode={(defaultMode) => void changePolicy({ defaultMode })} onOpenContacts={onOpenContacts} /></div>
     </SettingsFrame>
   )
 }

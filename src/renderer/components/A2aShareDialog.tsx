@@ -11,15 +11,16 @@ interface Props {
   share: A2aShareMetadata | null
   onClose(): void
   onOpenContacts?: (() => void) | undefined
+  onRotate?: (() => void) | undefined
 }
 
 /** The main process keeps the scoped credential. Only an opaque handle, a
  * short fingerprint and pre-rendered QR pixels reach this dialog. */
-export function A2aShareDialog({ share, onClose, onOpenContacts }: Props) {
-  return share === null ? null : <OpenShare key={share.handle} share={share} onClose={onClose} onOpenContacts={onOpenContacts} />
+export function A2aShareDialog({ share, onClose, onOpenContacts, onRotate }: Props) {
+  return share === null ? null : <OpenShare key={share.handle} share={share} onClose={onClose} onOpenContacts={onOpenContacts} onRotate={onRotate} />
 }
 
-function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShareMetadata }) {
+function OpenShare({ share, onClose, onOpenContacts, onRotate }: Props & { share: A2aShareMetadata }) {
   const [pending, setPending] = useState<"label" | "copy" | "save" | "contacts" | null>(null)
   const busy = pending !== null
   const [label, setLabel] = useState("")
@@ -139,7 +140,7 @@ function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShare
           <span role="status" className="transfer-state" data-available={available}>
             {available ? "可分享" : problem?.ended ? "分享窗口已失效" : problem ? "暂时不可用" : "等待网络恢复"}
           </span>
-          <span>{share.p2p ? "中转连接 · 无需对方再审批" : share.automatic ? "局域网直连 · 地址自动更新" : "A2A 直连 · 固定地址"}</span>
+          <span>{share.p2p ? "可重复使用 · 导入后立即可用，无需二次同意" : share.automatic ? "局域网直连 · 地址自动更新" : "A2A 直连 · 固定地址"}</span>
         </div>
         <div className="transfer-share-body" data-large={large && qrAvailable}>
           {qrAvailable ? (
@@ -164,6 +165,11 @@ function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShare
             <button type="button" className="primary transfer-action" disabled={busy || !available} onClick={() => { void copyConnection() }}>
               <Icon name="copy" size={16} />{pending === "copy" ? "正在复制…" : share.p2p ? "复制 Agent 名片" : "复制连接"}
             </button>
+            {share.p2p && onRotate && (
+              <button type="button" className="transfer-action" disabled={busy || !available} onClick={onRotate}>
+                <Icon name="refresh" size={16} />重置名片
+              </button>
+            )}
             {!share.p2p && <button type="button" className="transfer-action" disabled={busy || !available} onClick={() => { void saveFile() }}>
               <Icon name="download" size={16} />{pending === "save" ? "正在保存…" : "保存 .a2a.json 文件…"}
             </button>}
@@ -175,9 +181,9 @@ function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShare
         </div>
         <p className="transfer-caution">二维码、连接和文件都含有访问密钥。持有者可调用这个 Agent，请仅分享给可信的人。</p>
         <details className="transfer-details">
-          <summary>{share.tokenId ? "授权备注与证书指纹" : "授权详情与证书指纹"}</summary>
+          <summary>{share.p2p ? "备注与有效期" : share.tokenId ? "授权备注与证书指纹" : "授权详情与证书指纹"}</summary>
           <div className="transfer-fields">
-            <p>请与接收方核对证书指纹 <code>{share.pinFingerprint}</code></p>
+            {!share.p2p && <p>请与接收方核对证书指纹 <code>{share.pinFingerprint}</code></p>}
             {share.tokenId && (
               <form className="transfer-label" onSubmit={event => { event.preventDefault(); void saveLabel() }}>
                 <input type="text" aria-label="授权备注" placeholder="备注受邀人，便于管理授权" autoComplete="off" maxLength={64}
@@ -188,16 +194,16 @@ function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShare
                 {labelFeedback && <p className="transfer-feedback" role={labelFeedback.warn ? "alert" : "status"}>{labelFeedback.text}</p>}
               </form>
             )}
-            <p className="muted">关闭窗口后，已发出的授权仍然有效。可在网络设置中管理自动唤醒或撤销授权。</p>
+            <p className="muted">{share.p2p ? "关闭窗口后名片仍有效；点「重置名片」可立即作废旧名片。" : "关闭窗口后，已发出的授权仍然有效。可在网络设置中管理自动唤醒或撤销授权。"}</p>
           </div>
         </details>
         {contactError && <p className="transfer-feedback" role="alert">未能关闭当前分享，请重试。{contactError}</p>}
         <div className="transfer-footer">
-          {onOpenContacts
+          {!share.p2p && (onOpenContacts
             ? <button type="button" className="transfer-link" disabled={busy} onClick={() => { void switchToContacts() }}>
                 <Icon name="users" size={16} />跨网访问，前往联系人授权
               </button>
-            : <span className="muted">跨网访问请在联系人中配对并授权。</span>}
+            : <span className="muted">跨网访问请在联系人中配对并授权。</span>)}
           <button type="button" disabled={busy} onClick={close}>关闭</button>
         </div>
       </div>

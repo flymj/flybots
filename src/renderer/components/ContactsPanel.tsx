@@ -625,7 +625,7 @@ export function ContactsListView(props: ListProps) {
         <div className="ct-empty ct-welcome">
           <span className="ct-portrait"><Icon name="users" size={30} /></span>
           <h2>添加第一位好友</h2>
-          <p>填对方的用户名或好友地址就能发申请。对方接受后，你们可以私聊，也可以互相拉进群。</p>
+          <p>复制「我的名片」发给对方，或点「加好友」粘贴对方的名片，双方直接成为好友。</p>
           <div className="ct-actions">
             <button type="button" className="primary" disabled={busy} onClick={onAdd}>加好友</button>
             <button type="button" disabled={busy} onClick={onShare}>生成我的名片</button>
@@ -751,13 +751,14 @@ interface AddProps {
   onSubmitCode?(): void
   onTrustPrivate(value: boolean): void
   onConnect(): void
+  onByUsername?: (() => void) | undefined
   onClose(): void
 }
 
-export function AddContactDialogView({ preview, busy, feedback, code = "", onCode, onPaste, onSubmitCode, onConnect, onClose }: AddProps) {
+export function AddContactDialogView({ preview, busy, feedback, code = "", onCode, onPaste, onSubmitCode, onConnect, onByUsername, onClose }: AddProps) {
   const state = preview?.existing?.state
   return (
-    <Modal title="用名片添加" busy={busy} onClose={onClose}>
+    <Modal title="添加好友" busy={busy} onClose={onClose}>
       <div className="ct-dialog ct-stack">
         {preview === null ? (
           <>
@@ -794,7 +795,7 @@ export function AddContactDialogView({ preview, busy, feedback, code = "", onCod
           </>
         )}
         <Notice value={feedback} />
-        <div className="ct-actions"><span className="ct-spacer" /><button type="button" disabled={busy} onClick={onClose}>关闭</button></div>
+        <div className="ct-actions">{onByUsername && <button type="button" className="ct-link" disabled={busy} onClick={onByUsername}>通过用户名添加</button>}<span className="ct-spacer" /><button type="button" disabled={busy} onClick={onClose}>关闭</button></div>
       </div>
     </Modal>
   )
@@ -870,7 +871,7 @@ function ShareCardDialog({ onClose, onOpenNetwork, fingerprint }: Pick<ContactsP
     onOpenNetwork={onOpenNetwork} onCreate={create} onCopy={copy} onRevoke={revoke} />
 }
 
-function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view: ContactsView, message: string): void }) {
+function AddContactDialog({ onClose, onAdded, onByUsername }: { onClose(): void; onAdded(view: ContactsView, message: string): void; onByUsername?(): void }) {
   const [preview, setPreview] = useState<ContactPreviewView | null>(null)
   const [code, setCode] = useState("")
   const [trustPrivate, setTrustPrivate] = useState(true)
@@ -907,7 +908,7 @@ function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view:
     onClose()
   }
   return <AddContactDialogView preview={preview} trustPrivate={trustPrivate} busy={busy} feedback={feedback} code={code} onCode={setCode}
-    onTrustPrivate={setTrustPrivate} onClose={onClose}
+    onTrustPrivate={setTrustPrivate} onClose={onClose} onByUsername={onByUsername}
     onPaste={() => void read({ mode: "clipboard" })} onSubmitCode={() => void read({ mode: "text", code })} onConnect={connect} />
 }
 
@@ -1043,7 +1044,7 @@ export function ContactsPanel({ agentsOf, onOpenGroup, onOpenNetwork, threads, t
     <>
       <ContactsListView
         view={view} busy={busy} feedback={feedback} threads={threads} tabs={tabs} localAgents={agentsOf?.(view?.homeBotId ?? "") ?? []} groupInvites={groupInvites} friends={friends}
-        onShare={() => setDialog("share")} onAdd={() => setDialog("add")} onOpenNetwork={onOpenNetwork}
+        onShare={() => setDialog("share")} onAdd={() => setDialog("card")} onOpenNetwork={onOpenNetwork}
         onSync={() => void act(() => window.flybots.syncContacts(), (next) => apply(next, "联系人已同步。"))}
         onFriend={(request, answer) => void act(
           async (): Promise<Result<FriendsView | FriendAsked>> => answer === "accept" ? await window.flybots.acceptFriend(request.botId, request.requestId)
@@ -1076,7 +1077,7 @@ export function ContactsPanel({ agentsOf, onOpenGroup, onOpenNetwork, threads, t
       {dialog === "add" && <AddFriendDialog friends={friends} onClose={close} onCard={() => setDialog("card")} onChanged={applyFriends}
         onRequested={(next, name) => apply(next, "申请已发给 " + name + "。")}
         onAsked={(next, name) => { applyFriends(next); void read(); setFeedback({ tone: "ok", text: askedText(next, name) }) }} />}
-      {dialog === "card" && <AddContactDialog onClose={close} onAdded={apply} />}
+      {dialog === "card" && <AddContactDialog onClose={close} onAdded={apply} onByUsername={() => setDialog("add")} />}
     </>
   )
 }

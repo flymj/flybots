@@ -8,6 +8,7 @@ import { SaveLine, SettingsChoices, SettingsDetails, SettingsGroup, SettingsRow,
 
 interface FormProps { settings: SettingsView | null; busy: boolean; /** The problem in words, or null when it was saved. */ save(patch: SettingsPatch): Promise<string | null> }
 interface Props extends FormProps {
+  applyRelay?: ((patch: NonNullable<SettingsPatch["p2pRelay"]>) => Promise<string | null>) | undefined
   policy: A2aInboundPolicyOutcome | null
   policyBusy: boolean
   onDefaultMode(mode: A2aInboundModeView): void
@@ -15,10 +16,10 @@ interface Props extends FormProps {
 }
 
 /** 网络设置. Every form keeps only what was typed, so a new status read never overwrites it. */
-export function NetworkSettings({ settings, busy, save, policy, policyBusy, onDefaultMode, onOpenContacts }: Props) {
+export function NetworkSettings({ settings, busy, save, applyRelay, policy, policyBusy, onDefaultMode, onOpenContacts }: Props) {
   const form = { settings, busy, save }
   return <>
-    <RelaySettings {...form} onOpenContacts={onOpenContacts} />
+    <RelaySettings {...form} applyRelay={applyRelay} onOpenContacts={onOpenContacts} />
     {policy?.status !== "unsupported" && <SettingsGroup title="收到外部消息时" hint="没有单独设置过的 Agent 都这样处理，选了马上生效。">
       <SettingsChoices label="收到外部消息时" name="inbound-default" value={policy?.policy.defaultMode ?? "context"} disabled={busy || policyBusy || policy === null}
         options={A2A_INBOUND_MODE_OPTIONS.map((option) => ({ value: option.mode, label: option.label, detail: option.description }))} onChange={onDefaultMode} />
@@ -49,9 +50,9 @@ function useForm<T extends object, P>(saved: T, check: (form: T) => { ok: true; 
   }
 }
 
-function Foot({ form, busy }: { form: { changed: boolean; problem: string | null; discard(): void }; busy: boolean }) {
+function Foot({ form, busy, saveLabel }: { form: { changed: boolean; problem: string | null; discard(): void }; busy: boolean; saveLabel?: string | undefined }) {
   return <>{form.problem !== null && <p className="settings-note note warn" role="alert">{form.problem}</p>}
-    {form.changed && <SaveLine busy={busy} onDiscard={form.discard} />}</>
+    {form.changed && <SaveLine busy={busy} {...(saveLabel === undefined ? {} : { saveLabel })} onDiscard={form.discard} />}</>
 }
 
 function TextRow({ title, detail, value, placeholder, disabled, onChange }: { title: string; detail?: ReactNode; value: string; placeholder: string; disabled: boolean; onChange(value: string): void }) {
@@ -86,17 +87,38 @@ function LanSettings({ settings, busy, save }: FormProps) {
   )
 }
 
-function RelaySettings({ settings, busy, save, onOpenContacts }: FormProps & Pick<Props, "onOpenContacts">) {
-  const form = useForm(relayForm(settings?.p2pRelay), checkRelay, (p2pRelay) => save({ p2pRelay }))
+function RelaySettings({ settings, busy, save, applyRelay, onOpenContacts }: FormProps & Pick<Props, "applyRelay" | "onOpenContacts">) {
+  const sendRelay = applyRelay ?? ((p2pRelay: NonNullable<SettingsPatch["p2pRelay"]>) => save({ p2pRelay }))
+  const form = useForm(relayForm(settings?.p2pRelay), checkRelay, sendRelay)
   const { values, set } = form
   const off = busy || settings === null
+  const [copiedCmd, setCopiedCmd] = useState(false)
+  const relayCmd = "voxloom relay --port 47830"
+  const resetLocal = (): void => {
+    void sendRelay({ enabled: false, url: null, certPin: null }).then((message) => {
+      if (message === null) form.discard()
+    })
+  }
+  const copyCommand = (): void => {
+    void navigator.clipboard?.writeText(relayCmd).then(() => {
+      setCopiedCmd(true)
+      window.setTimeout(() => setCopiedCmd(false), 2000)
+    }).catch(() => undefined)
+  }
   return (
     <form aria-label="中转服务器" noValidate onSubmit={form.submit}>
       <SettingsGroup title="中转服务器" hint={<>留空则自动使用本机中转；填写固定 IP 或域名（支持 http:// 和 https://）后，对方即使换了 IP 也不影响使用。Agent、{onOpenContacts === undefined ? "好友名片" : <button type="button" className="link" onClick={onOpenContacts}>好友名片</button>}和团队名片都统一走这里。</>}>
-        <SettingsRow title="当前状态" detail={<span role="status">{settings === null ? "正在读取…" : relayState(settings.p2pRelay).text}</span>} control={values.url !== "" ? <button type="button" className="quiet" disabled={off} onClick={() => set({ enabled: false, url: "", pin: "" })}>改回本机</button> : null} />
+        <SettingsRow title="当前状态" detail={<span role="status">{settings === null ? "正在读取…" : relayState(settings.p2pRelay).text}</span>} control={values.url !== "" || settings?.p2pRelay?.mode === "external" ? <button type="button" className="quiet" disabled={off} onClick={resetLocal}>改回本机</button> : null} />
         <TextRow title="固定中转地址（可选）" detail="可直接填 192.168.1.10:47830 或 http://relay.example.com:47830，留空即本机。" value={values.url} placeholder="http://192.168.1.10:47830" disabled={off} onChange={(url) => set({ url, enabled: url.trim() !== "" })} />
         {values.url.trim().toLowerCase().startsWith("https://") && <TextRow title="证书指纹（可选）" detail="自签 HTTPS 证书时填写 SHA-256 指纹。" value={values.pin} placeholder="64 位十六进制字符" disabled={off} onChange={(pin) => set({ pin })} />}
-        <Foot form={form} busy={busy} />
+        <SettingsDetails title="如何在固定机器上部署中转？" detail="只需一行命令，即使走 HTTP 也全程端到端加密">
+          <div className="settings-inline">
+            <code>{relayCmd}</code>
+            <button type="button" className="quiet" onClick={copyCommand}>{copiedCmd ? "已复制" : "复制命令"}</button>
+          </div>
+          <p className="settings-item-detail">在固定 IP 或域名的机器上运行该命令后，把机器地址（例如 <code>192.168.1.10:47830</code>）填到上面并点「保存并生效」。所有消息均端到端加密，中转服务器看不到明文。</p>
+        </SettingsDetails>
+        <Foot form={form} busy={busy} saveLabel="保存并生效" />
       </SettingsGroup>
     </form>
   )

@@ -186,6 +186,7 @@ export const CHANNELS = {
   peersSetQcaHost: "flybots:peers.setQcaHost",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
+  cardsDetectClipboard: "flybots:cards.detectClipboard",
   a2aShareRefresh: "flybots:a2a.shareRefresh",
   a2aShareCopy: "flybots:a2a.shareCopy",
   a2aShareSaveFile: "flybots:a2a.shareSaveFile",
@@ -725,7 +726,8 @@ export interface Payloads {
   [CHANNELS.botsRemove]: { botId: string }
   [CHANNELS.botsRevokeCollab]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
-  [CHANNELS.a2aPublish]: AgentTarget
+  [CHANNELS.a2aPublish]: AgentTarget & { rotate?: boolean }
+  [CHANNELS.cardsDetectClipboard]: undefined
   [CHANNELS.a2aShareRefresh]: { handle: string; revision: number }
   [CHANNELS.a2aShareCopy]: { handle: string }
   [CHANNELS.a2aShareSaveFile]: { handle: string }
@@ -1104,6 +1106,7 @@ export interface Responses {
   [CHANNELS.accountHostPassword]: SecureOpenOutcome
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
+  [CHANNELS.cardsDetectClipboard]: { kind: "a2a" | "contact" | "group" | "pm" | "empty" | "unknown" }
   [CHANNELS.a2aShareRefresh]: A2aShareFrame | null
   [CHANNELS.a2aShareCopy]: null
   [CHANNELS.a2aShareSaveFile]: A2aShareSaveOutcome
@@ -1396,7 +1399,7 @@ const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.pmLink]: MAIN,
   [CHANNELS.pmHub]: MAIN,
-  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
+  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.cardsDetectClipboard]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN, [CHANNELS.a2aGrantsList]: MAIN, [CHANNELS.a2aGrantsSet]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.pzone]: MAIN, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
@@ -2368,9 +2371,15 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { ...(agent.botId === undefined ? {} : { botId: opaque(agent.botId, "botId") }), ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
   },
   [CHANNELS.a2aPublish]: (raw) => {
-    const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId"])
-    return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
+    const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId", "rotate"])
+    if (agent.rotate !== undefined && typeof agent.rotate !== "boolean") throw new Error("a2a.publish.rotate must be a boolean")
+    return {
+      ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"),
+      agentId: opaque(agent.agentId, "agentId"),
+      ...(agent.rotate === true ? { rotate: true } : {}),
+    }
   },
+  [CHANNELS.cardsDetectClipboard]: nothing,
   [CHANNELS.a2aShareRefresh]: (raw) => {
     const r = record(raw, "a2a.shareRefresh", ["handle", "revision"])
     return { handle: bundleHandle(r.handle), revision: revision(r.revision) }
@@ -3760,7 +3769,8 @@ export interface FlybotsApi {
   quickShowMain(): Promise<Result<null>>
   /** Asks the main process to save the Agent as a `.vxagent` file through a native save dialog: the page gets the outcome, not the bytes. */
   exportAgent(payload: BundleExportPayload): Promise<Result<BundleExportOutcome>>
-  publishA2a(agent: AgentTarget): Promise<Result<A2aPublishOutcome>>
+  publishA2a(agent: AgentTarget & { rotate?: boolean }): Promise<Result<A2aPublishOutcome>>
+  detectCardClipboard(): Promise<Result<{ kind: "a2a" | "contact" | "group" | "pm" | "empty" | "unknown" }>>
   refreshA2aShare(handle: string, revision: number): Promise<Result<A2aShareFrame | null>>
   copyA2aShare(handle: string): Promise<Result<null>>
   saveA2aShareFile(handle: string): Promise<Result<A2aShareSaveOutcome>>

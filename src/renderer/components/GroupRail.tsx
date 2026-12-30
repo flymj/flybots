@@ -54,7 +54,7 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
       {menu && onJoin !== undefined && (
         <div className="rail-menu" role="menu" aria-label="群聊" onKeyDown={(event) => { if (event.key === "Escape") setMenu(false) }}>
           <button type="button" role="menuitem" onClick={() => { setMenu(false); onNew() }}>新建群聊…</button>
-          <button type="button" role="menuitem" disabled={!joinable} title={joinable ? undefined : engineWords(NO_PEOPLE_ENGINE)} onClick={() => { setMenu(false); onJoin() }}>用邀请码入群…</button>
+          <button type="button" role="menuitem" disabled={!joinable} title={joinable ? undefined : engineWords(NO_PEOPLE_ENGINE)} onClick={() => { setMenu(false); onJoin() }}>加入团队（粘贴名片）…</button>
           {!joinable && <p className="muted rail-menu-note">{engineWords(NO_PEOPLE_ENGINE)}</p>}
         </div>
       )}

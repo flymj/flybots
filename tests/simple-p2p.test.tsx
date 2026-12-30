@@ -3,6 +3,11 @@ import { createHash } from "node:crypto"
 import { A2aTransferService } from "../src/main/a2a-transfer.ts"
 import { readA2aCard, wrongCardTypeError } from "../src/main/a2a-connection.ts"
 import { GroupPeople } from "../src/main/group-people.ts"
+import { CHANNELS, CHANNEL_SURFACES, parsers } from "../src/shared/ipc.ts"
+import { detectPastedCardKind } from "../src/renderer/components/PasteCardDialog.tsx"
+import { A2aShareDialog } from "../src/renderer/components/A2aShareDialog.tsx"
+import { NetworkSettings } from "../src/renderer/components/NetworkSettings.tsx"
+import { renderToStaticMarkup } from "react-dom/server"
 import { checkRelay, relayForm, relayState } from "../src/renderer/state/network-form.ts"
 import { canCreate, createPayload, newGroupDialog, newGroupReducer } from "../src/renderer/state/new-group.ts"
 import { checkP2pRelayUrl } from "../src/shared/network-settings.ts"
@@ -175,7 +180,7 @@ describe("simple P2P relay & cards", () => {
       },
     }
     const svc = new A2aTransferService({
-      registry: { call: async <T>(_id: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend) } as never,
+      registry: { call: async <T,>(_id: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend) } as never,
       sidecar: { hasChild: true, view: { state: "running" } } as never,
       keys: { current: () => ({ account: { accountId: "acct-me" } }) } as never,
       bots: {} as never,
@@ -245,7 +250,7 @@ describe("simple P2P relay & cards", () => {
     }
     const people = new GroupPeople({
       registry: {
-        call: async <T>(_id: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend),
+        call: async <T,>(_id: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend),
         features: async () => ({ groupInvitations: true }) as never,
       } as never,
       groups: { routeHome: async () => "voxloom" } as never,
@@ -264,5 +269,68 @@ describe("simple P2P relay & cards", () => {
     const emptyTeam = newGroupReducer(newGroupDialog("voxloom"), { type: "name", value: "Project Team" })
     expect(canCreate(emptyTeam)).toBe(true)
     expect(createPayload(emptyTeam, [])).toEqual({ name: "Project Team", agents: [] })
+  })
+
+  test("universal PasteCardDialog classification, rotate IPC, clean P2P share dialog, and relay deploy hint", async () => {
+    expect(CHANNEL_SURFACES[CHANNELS.cardsDetectClipboard]).toEqual(["main"])
+    expect((parsers as Record<string, (r: unknown) => unknown>)[CHANNELS.cardsDetectClipboard]!(undefined)).toBeUndefined()
+    expect((parsers as Record<string, (r: unknown) => unknown>)[CHANNELS.a2aPublish]!({ ownerAccountId: "acct-me", agentId: "a1", rotate: true }))
+      .toEqual({ ownerAccountId: "acct-me", agentId: "a1", rotate: true })
+    expect(() => (parsers as Record<string, (r: unknown) => unknown>)[CHANNELS.a2aPublish]!({ ownerAccountId: "acct-me", agentId: "a1", rotate: "yes" })).toThrow()
+
+    expect(detectPastedCardKind("")).toBe("empty")
+    expect(detectPastedCardKind("vxa1_abc_12345678")).toBe("a2a")
+    expect(detectPastedCardKind("vxc1_abc_12345678")).toBe("contact")
+    expect(detectPastedCardKind("vxgi1_abc_12345678")).toBe("group")
+    expect(detectPastedCardKind("fly.pm.v1.xyz")).toBe("pm")
+    expect(detectPastedCardKind('{"format":"flybots.a2a.v1"}')).toBe("a2a")
+    expect(detectPastedCardKind("random text")).toBe("unknown")
+
+    const inviteOpts: unknown[] = []
+    const backend: Partial<AgentBackend> = {
+      meta: async () => ({
+        capabilities: { a2aSharing: true },
+        engine: { id: ENGINE_ID, publicKey: PUB_KEY, fingerprint: "aaaa-bbbb-cccc-dddd", relay: { configured: true, connected: true, mode: "local", url: "http://10.0.0.9:47830" } },
+      }) as never,
+      agents: async () => [{ ref: "acct-me/a1", ownerAccountId: "acct-me", agentId: "a1", name: "Helper", kind: "local", enabled: true, revision: 2 }] as never,
+      createA2aInvite: async (_ref, _rev, opts) => {
+        inviteOpts.push(opts)
+        return {
+          tokenId: "tok_2",
+          key: BEARER_KEY,
+          address: `vxp2p://${ENGINE_ID}/a2a/agents/a1`,
+          card: encodeTestA2aCard({ v: 1, n: "Helper", a: "a1", e: ENGINE_ID, k: PUB_KEY, r: "http://10.0.0.9:47830", t: BEARER_KEY }),
+          expiresAt: 1_000_000,
+        }
+      },
+    }
+    const svc = new A2aTransferService({
+      registry: { call: async <T,>(_id: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend) } as never,
+      sidecar: { hasChild: true, view: { state: "running" } } as never,
+      keys: { current: () => ({ account: { accountId: "acct-me" } }) } as never,
+      bots: {} as never,
+      clipboard: { readText: async () => "", writeText: async () => {} } as never,
+      clock: { now: () => 1_000, setTimeout: () => null, clearTimeout: () => undefined } as never,
+    })
+    await svc.startShare({ ownerAccountId: "acct-me", agentId: "a1", rotate: true })
+    expect(inviteOpts[0]).toEqual({ reusable: true, rotate: true })
+
+    const shareHtml = renderToStaticMarkup(
+      <A2aShareDialog
+        share={{ status: "ready", handle: "h1", agentName: "Helper", automatic: false, p2p: true, pinFingerprint: "P2P", expiresAt: Date.now() + 86_400_000, revision: 1, online: true }}
+        onClose={() => {}}
+        onRotate={() => {}}
+      />,
+    )
+    expect(shareHtml).toContain("复制 Agent 名片")
+    expect(shareHtml).toContain("重置名片")
+    expect(shareHtml).not.toContain("核对证书指纹")
+    expect(shareHtml).not.toContain("跨网访问，前往联系人授权")
+
+    const settingsHtml = renderToStaticMarkup(
+      <NetworkSettings settings={null} busy={false} save={async () => null} policy={null} policyBusy={false} onDefaultMode={() => {}} />,
+    )
+    expect(settingsHtml).toContain("如何在固定机器上部署中转？")
+    expect(settingsHtml).not.toContain("<details open")
   })
 })

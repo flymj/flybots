@@ -53,6 +53,7 @@ import { InviteDialog } from "./components/InviteDialog.tsx"
 import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
 import { useFriends } from "./hooks/use-friends.ts"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
+import { PasteCardDialog } from "./components/PasteCardDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
 import { ExtensionsPage } from "./components/ExtensionsPage.tsx"
@@ -132,6 +133,8 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general")
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
+  const [a2aShareTarget, setA2aShareTarget] = useState<AgentView | null>(null)
+  const [pasteCardOpen, setPasteCardOpen] = useState(false)
   const [invitesRefreshKey, setInvitesRefreshKey] = useState(0)
   const [importTarget, setImportTarget] = useState<{ host: BotView; navigation: number } | null>(null)
   const [addImagegenOpen, setAddImagegenOpen] = useState(false)
@@ -1128,15 +1131,21 @@ export function App() {
   const openLinks = () => { setPeopleTab("links"); show("contacts") }
   const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} links={peopleTab === "links"}
     onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...(((pmLink && links.contacts.length > 0) || pmHub || peopleTab === "links") && { onLinks: openLinks })} />
-  const publishAgent = (target: AgentView) => {
+  const publishAgent = (target: AgentView, options?: { rotate?: boolean; autoCopy?: boolean }) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
-    setSharing({ message: `正在为 ${target.name} 生成分享链接…`, error: false })
-    void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
-      setSharing(result.ok ? null : { message: `${target.name} · ${result.error.message}`, error: true })
+    setSharing({ message: options?.rotate ? `正在重置 ${target.name} 的名片…` : `正在为 ${target.name} 生成分享名片…`, error: false })
+    void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId, ...(options?.rotate === true ? { rotate: true } : {}) })).then(async (result) => {
       if (result.ok && result.value.status === "ready") {
+        setA2aShareTarget(target)
         setA2aShare(result.value)
         setInvitesRefreshKey((k) => k + 1)
+        if (options?.autoCopy === true) {
+          await window.flybots.copyA2aShare(result.value.handle).catch(() => undefined)
+        }
+        setSharing(null)
+      } else {
+        setSharing(result.ok ? null : { message: `${target.name} · ${result.error.message}`, error: true })
       }
     }).finally(() => { sharingInProgress.current = false })
   }
@@ -1152,6 +1161,11 @@ export function App() {
           linked: links.contacts.map(({ id, name }) => ({ id, name, draft: drafts.hasText(`pm:${id}`) })),
           unread: unreadByBotWithDrafts, earlier: selectedLink ? [] : rows, pages, agentDraft, groupDraft,
         }} />
+        <div className="sidebar-card-entry">
+          <button type="button" className="row" onClick={() => setPasteCardOpen(true)}>
+            <Icon name="scan" size={17} />粘贴名片
+          </button>
+        </div>
         <nav className="sidebar-menu" aria-label="工作区">
           {pages.filter((page) => page.group === undefined).map(({ view, label, icon }) => {
             const waiting = view === "contacts" ? people.waiting : view === "changes" ? totalChangesBadge : 0
@@ -1374,7 +1388,42 @@ export function App() {
         </Modal>
       )}
       <BundleDialogs bundles={bundles} />
-      <A2aShareDialog onOpenContacts={openContacts} share={a2aShare} onClose={() => { setA2aShare(null); setInvitesRefreshKey((k) => k + 1) }} />
+      <A2aShareDialog
+        onOpenContacts={openContacts}
+        share={a2aShare}
+        onRotate={a2aShare?.p2p && a2aShareTarget !== null ? () => {
+          const target = a2aShareTarget
+          const prevHandle = a2aShare.handle
+          void window.flybots.cancelA2aShare(prevHandle)
+          publishAgent(target, { rotate: true, autoCopy: true })
+        } : undefined}
+        onClose={() => { setA2aShare(null); setA2aShareTarget(null); setInvitesRefreshKey((k) => k + 1) }}
+      />
+      <PasteCardDialog
+        open={pasteCardOpen}
+        botId={localHost?.id ?? "voxloom"}
+        onClose={() => setPasteCardOpen(false)}
+        onPmImported={id => {
+          void links.call({ op: "status" }).catch(() => {})
+          openLinked(id)
+        }}
+        onAgentImported={(outcome, targetBotId) => {
+          if (outcome.status === "imported_bot") {
+            rememberImportedBot(outcome.bot, navigation.current)
+            void readAgents(outcome.bot.id, true, true)
+          } else if (outcome.status === "imported_agent") {
+            void openDiscoveredAgent(targetBotId, outcome.agentRef, navigation.current)
+          }
+        }}
+        onContactAdded={() => {
+          openContacts()
+        }}
+        onGroupJoined={(joinedBot, groupId) => {
+          void groups.readList()
+          dispatch({ type: "select_group", botId: joinedBot, groupId })
+          show("chat")
+        }}
+      />
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
         <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}

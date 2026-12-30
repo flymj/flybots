@@ -49,19 +49,23 @@ export function NetworkConnections({ imported, external, legacy, keyStorage, can
     {migrated !== null && <div className={`settings-banner${migrated.failed.length > 0 ? " warn" : ""}`} role="status">
       已迁移 {migrated.migrated} 个 Agent。{migrated.failed.length > 0 && `另外 ${migrated.failed.length} 个没有成功，原来的连接还在：${migrated.failed.map((item) => `${item.name}（${item.reason}）`).join("、")}`}
     </div>}
-    <SettingsGroup title="别人的 Agent" hint="对方换了地址时，请对方重新分享，再导入一次就会更新。" action={<div className="settings-actions">
-      <button type="button" disabled={busy || keyStorage !== "available"} onClick={() => void paste()}>粘贴直连链接</button>
+    <SettingsGroup title="别人的 Agent" hint="导入的 Agent 走统一中转，对方换 IP 也不影响使用；不需要时可直接移除。" action={<div className="settings-actions">
       {onImport && <button type="button" className="primary" disabled={busy} onClick={onImport}>导入 Agent…</button>}
     </div>}>
       {keyStorage === "unavailable" && <p className="settings-note note warn">系统的密钥存储不可用。请先解锁钥匙串，再粘贴链接。</p>}
-      {imported.length + external.length === 0 && <p className="settings-note">还没有添加别人的 Agent。收到名片时，请到“联系人”里发送申请。</p>}
+      {imported.length + external.length === 0 && <p className="settings-note">还没有添加别人的 Agent。点「导入 Agent…」或侧边栏「粘贴名片」即可添加。</p>}
       {imported.map((agent) => <ImportedAgentRow key={agent.ref} agent={agent} busy={busy} onOpenBot={onOpenBot} onChanged={onChanged} onAgentsChanged={onAgentsChanged} onProblem={(text) => setFeedback(text === null ? null : { tone: "warn", text })} />)}
       {external.map(row)}
       {external.length > 0 && canMigrate && <SettingsRow title="改由 VoxLoom 管理" detail={`把 ${external.length} 个直连的 Agent 连同密钥一起迁移过去。`} control={<button type="button" disabled={busy} onClick={() => void migrate()}>{working ? "正在迁移…" : "迁移"}</button>} />}
     </SettingsGroup>
     {legacy.length > 0 && <SettingsGroup title="旧版的本机 CLI 连接" hint="现在任何 VoxLoom Agent 都能在“模型”里直接选用本机的 CLI，还能保留记忆、群聊和定时任务。这里的旧连接可以移除。">{legacy.map(row)}</SettingsGroup>}
     <SettingsGroup title="高级">
-      <SettingsDetails title="手动添加连接" detail="填 A2A 地址和密钥"><AddConnection keyStorage={keyStorage} busy={busy} onAdded={async (name) => { setFeedback({ tone: "ok", text: `已添加“${name}”。` }); await onChanged() }} /></SettingsDetails>
+      <SettingsDetails title="手动添加连接" detail="旧版直连链接或手动填写地址">
+        <div className="settings-actions" style={{ marginBottom: 8 }}>
+          <button type="button" disabled={busy || keyStorage !== "available"} onClick={() => void paste()}>粘贴直连链接</button>
+        </div>
+        <AddConnection keyStorage={keyStorage} busy={busy} onAdded={async (name) => { setFeedback({ tone: "ok", text: `已添加“${name}”。` }); await onChanged() }} />
+      </SettingsDetails>
     </SettingsGroup>
   </>
 }

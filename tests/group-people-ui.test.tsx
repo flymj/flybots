@@ -23,12 +23,13 @@ const noop = () => undefined
 describe("consent card", () => {
   const html = renderToStaticMarkup(<JoinConsentCard preview={preview} choice={{ botId: "voxloom", agents: [], justMe: false }} busy={false} error={null} onChoice={noop} onAccept={noop} onDecline={noop} onClose={noop} />)
   test("says who invites with the fingerprint, the policies, and what the Agent does", () => {
-    for (const text of ["Alice", "aabb:ccdd:eeff:0011", "Scout", "stay", "30 days", "not shared with new members", "Your Agent will run on your model when mentioned", "Just me", "Mine", "Decline the invitation"]) expect(html).toContain(text)
+    for (const text of ["Alice", "aabb:ccdd:eeff:0011", "Scout", "不会写入 Agent 长期记忆", "保留 30 天", "仅可见加入后的新消息", "仅自己加入", "Mine", "拒绝邀请", "群聊规则与设备指纹（可选）"]) expect(html).toContain(text)
+    expect(html).not.toMatch(/<details[^>]+open/u)
   })
   test("Join is disabled until an Agent or Just me is chosen", () => {
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Join the group/u)
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>加入团队/u)
     const chosen = renderToStaticMarkup(<JoinConsentCard preview={preview} choice={{ botId: "voxloom", agents: [ME], justMe: false }} busy={false} error={null} onChoice={noop} onAccept={noop} onDecline={noop} onClose={noop} />)
-    expect(chosen).not.toMatch(/<button[^>]*disabled[^>]*>Join the group/u)
+    expect(chosen).not.toMatch(/<button[^>]*disabled[^>]*>加入团队/u)
   })
 })
 

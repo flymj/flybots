@@ -325,7 +325,7 @@ export class A2aTransferService {
       this.#deps.sidecar.view.state !== "attached" ? sharing : undefined
   }
 
-  async startShare(ref: AgentTarget): Promise<A2aPublishOutcome> {
+  async startShare(ref: AgentTarget & { rotate?: boolean }): Promise<A2aPublishOutcome> {
     if (this.#deps.sidecar.view.state === "attached" || !this.#deps.sidecar.hasChild) {
       throw new AgentApiError("unavailable", "Only Flybots' own VoxLoom can publish an A2A Agent. Stop any external VoxLoom and restart Flybots.", 0)
     }
@@ -353,7 +353,10 @@ export class A2aTransferService {
         }
         current.onIssuing?.()
       }
-      const invite = await backend.createA2aInvite(ref, agent.revision)
+      const invite = await backend.createA2aInvite(ref, agent.revision, {
+        reusable: true,
+        ...(ref.rotate === true ? { rotate: true } : {}),
+      })
       const agentName = agent.name.slice(0, 80)
       if (typeof invite.card === "string" && invite.card.startsWith("vxa1_")) {
         const handle = this.#newHandle()

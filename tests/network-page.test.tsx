@@ -96,7 +96,7 @@ test("Saved connections distinguish direct Bots from imported Agents and keep ma
     bots={[{ id: "direct", kind: "a2a", name: "Direct", capabilities: null, removable: true, hasKey: true }]}
     agents={[agent("remote", "Imported", { kind: "a2a" })]} onOpenBot={() => {}} onImport={() => {}}
     readBots={async () => ({ ok: true, value: [] })} />)
-  for (const text of ["Direct", "Imported", "已添加 2", "直连", "粘贴直连链接", "手动添加连接"]) expect(html).toContain(text)
+  for (const text of ["Direct", "Imported", "已添加 2", "直连", "导入 Agent…", "手动添加连接", "旧版直连链接或手动填写地址"]) expect(html).toContain(text)
   expect(html.match(/打开会话/g)).toHaveLength(2)
   expect(html).not.toContain('aria-expanded="true"')
   expect(html).not.toContain('type="password"')

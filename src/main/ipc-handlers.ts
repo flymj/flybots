@@ -851,6 +851,21 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return deps.bots.connectVerified(connection)
     }),
     [CHANNELS.a2aPublish]: handler(CHANNELS.a2aPublish, (ref) => a2aTransfer.startShare(ref)),
+    [CHANNELS.cardsDetectClipboard]: handler(CHANNELS.cardsDetectClipboard, async () => {
+      const text = (await deps.clipboard.readText()).trim()
+      if (text === "") return { kind: "empty" as const }
+      const compact = text.replace(/\s+/gu, "")
+      if (compact.startsWith("vxa1_")) return { kind: "a2a" as const }
+      if (compact.startsWith("vxc1_")) return { kind: "contact" as const }
+      if (compact.startsWith("vxgi1_")) return { kind: "group" as const }
+      if (compact.startsWith("fly.pm.v1.")) return { kind: "pm" as const }
+      try {
+        readConnection(text)
+        return { kind: "a2a" as const }
+      } catch {
+        return { kind: "unknown" as const }
+      }
+    }),
     [CHANNELS.a2aShareRefresh]: handler(CHANNELS.a2aShareRefresh, async ({ handle, revision }) => a2aTransfer.refreshShare(handle, revision)),
     [CHANNELS.a2aShareCopy]: handler(CHANNELS.a2aShareCopy, ({ handle }) => a2aTransfer.copyShare(handle)),
     [CHANNELS.a2aShareSaveFile]: handler(CHANNELS.a2aShareSaveFile, ({ handle }) => a2aTransfer.saveShareFile(handle)),

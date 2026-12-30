@@ -97,10 +97,10 @@ export function SettingsChoices<T extends string>({ label, name, value, options,
 }
 
 /** Under a form with changes: what is waiting, drop it, keep it. A submit button, so Enter in a field saves too. */
-export function SaveLine({ busy, blocked = false, note = "有改动还没保存", onDiscard }: { busy: boolean; blocked?: boolean; note?: string; onDiscard(): void }) {
+export function SaveLine({ busy, blocked = false, note = "有改动还没保存", saveLabel = "保存", onDiscard }: { busy: boolean; blocked?: boolean; note?: string; saveLabel?: string; onDiscard(): void }) {
   return <div className="settings-item"><div className="settings-item-line">
     <span className="settings-item-text muted">{note}</span>
-    <div className="settings-actions"><button type="button" disabled={busy} onClick={onDiscard}>放弃更改</button><button type="submit" className="primary" disabled={busy || blocked}>保存</button></div>
+    <div className="settings-actions"><button type="button" disabled={busy} onClick={onDiscard}>放弃更改</button><button type="submit" className="primary" disabled={busy || blocked}>{saveLabel}</button></div>
   </div></div>
 }
 
