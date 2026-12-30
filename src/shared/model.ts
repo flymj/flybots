@@ -353,6 +353,7 @@ export interface P2pRelayView {
   /** Live relay state reported by the local VoxLoom engine when running. */
   configured: boolean
   connected: boolean
+  mode?: "external" | "local"
 }
 
 export interface ReleaseUpdateView {
@@ -1032,13 +1033,14 @@ export interface A2aShareFrame {
 
 export type A2aPublishOutcome =
   | { status: "cancelled" }
-  | ({ status: "ready"; handle: string; tokenId?: string; agentName: string; automatic: boolean; pinFingerprint: string; expiresAt: number } & A2aShareFrame)
+  | ({ status: "ready"; handle: string; tokenId?: string; agentName: string; automatic: boolean; p2p?: boolean; pinFingerprint: string; expiresAt: number } & A2aShareFrame)
 
 export type A2aShareSaveOutcome = { saved: false } | { saved: true; fileName: string }
 
 export type A2aImportSourcePayload =
   | { botId: string; mode: "clipboard" }
   | { botId: string; mode: "file" }
+  | { botId: string; mode: "text"; text: string }
   | { botId: string; mode: "url"; cardUrl: string; allowPrivate: boolean; requiresKey: boolean }
 
 export interface A2aImportSkillView {

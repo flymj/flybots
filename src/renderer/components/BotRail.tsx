@@ -17,6 +17,7 @@ interface Props {
     selected: string | null
     open(id: string): void
     hasDraft(id: string): boolean
+    remove?(id: string): void
   }
   bots: BotView[]
   selectedBotId: string | null
@@ -279,6 +280,7 @@ export function BotRail({ linked, bots, selectedBotId, groups, selectedRef, stat
             {c.state === "pending" && <span className="chip agent-server">待批准</span>}
             {linked.hasDraft(c.id) && <span className="draft-mark">草稿</span>}
           </button>
+          {linked.remove && <AgentActions name={c.name} onDelete={() => linked.remove!(c.id)} />}
         </li>
       })}
       {bots.map(bot => {

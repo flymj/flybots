@@ -501,7 +501,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const meta = await registry.call(LOCAL_VOXLOOM_ID, (backend) => backend.meta())
       const relay = meta.engine?.relay
       if (relay !== undefined) {
-        return { ...view, p2pRelay: { ...view.p2pRelay, configured: relay.configured === true, connected: relay.connected === true } }
+        return {
+          ...view,
+          p2pRelay: {
+            ...view.p2pRelay,
+            configured: relay.configured === true,
+            connected: relay.connected === true,
+            ...(relay.mode === "external" || relay.mode === "local" ? { mode: relay.mode } : {}),
+            ...(relay.mode === "local" && typeof relay.url === "string" && relay.url !== "" && view.p2pRelay.url === null ? { url: relay.url } : {}),
+          },
+        }
       }
     } catch { /* local engine may be offline or older; keep stored defaults */ }
     return view

@@ -217,6 +217,7 @@ browserTest("a half-typed network form survives a new status and another tab, an
   await withPage(network, async (page) => {
     const tab = (name: string) => page.getByRole("group", { name: "分享与网络" }).getByRole("button", { name, exact: true }).click()
     await tab("网络设置")
+    await page.getByRole("button", { name: /局域网共享（旧版直连）/u }).click()
     const lan = page.getByRole("form", { name: "局域网共享" })
     await lan.getByRole("spinbutton", { name: "端口" }).fill("80")
     await page.evaluate(() => (window as any).setDiscovery("offline"))

@@ -44,7 +44,7 @@ import type {
 } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import { isA2aIPv4, movableA2aUrl } from "./a2a-dial.ts"
-import { readConnection, type A2aLookup } from "./a2a-connection.ts"
+import { readA2aCard, readConnection, wrongCardTypeError, type A2aLookup } from "./a2a-connection.ts"
 import { a2aLanName, onLink, primaryLan } from "./a2a-lan.ts"
 import type { BackendRegistry } from "./backends.ts"
 import { noBundleFiles, type BundleFiles } from "./bundles.ts"
@@ -190,10 +190,11 @@ export interface A2aTransferOptions {
 interface PendingShare {
   tokenId: string | undefined
   agentName: string
-  address: URL
+  address?: URL
   key: string
   pin: string
   automatic: boolean
+  p2pCard?: string
   validUntil: number
   current?: { origin: string | null; serialized: string | null; frame: A2aShareFrame }
   expiry: unknown
@@ -225,6 +226,10 @@ interface PendingImport {
   skillNames: string[]
   key?: string
   pin?: string
+  peerPublicKey?: string
+  relayUrl?: string
+  relayCertPin?: string
+  p2p?: boolean
   isPrivateAddress: boolean
   requiresSecureKey: boolean
   expiry: unknown
@@ -321,32 +326,60 @@ export class A2aTransferService {
   }
 
   async startShare(ref: AgentTarget): Promise<A2aPublishOutcome> {
-    const sharing = this.#deps.getSharing?.()
-    if (sharing === undefined) {
-      throw new AgentApiError("unavailable", "A2A sharing is unavailable. Enable it in Network settings and wait for the local VoxLoom to start.", 0)
-    }
     if (this.#deps.sidecar.view.state === "attached" || !this.#deps.sidecar.hasChild) {
       throw new AgentApiError("unavailable", "Only Flybots' own VoxLoom can publish an A2A Agent. Stop any external VoxLoom and restart Flybots.", 0)
     }
+    const sharing = this.#deps.getSharing?.()
     return await this.#deps.registry.call("voxloom", async (backend) => {
-      if (backend.createA2aInvite === undefined || (await backend.meta()).capabilities.a2aSharing !== true) {
-        throw new AgentApiError("unavailable", "This VoxLoom does not have a Flybots A2A listener. Use the bundled VoxLoom and restart Flybots.", 0)
+      const meta = await backend.meta()
+      if (backend.createA2aInvite === undefined || meta.capabilities.a2aSharing !== true) {
+        throw new AgentApiError("unavailable", "This VoxLoom does not support Agent sharing. Use the bundled VoxLoom and restart Flybots.", 0)
       }
       const agent = (await backend.agents()).find((row) => row.ownerAccountId === ref.ownerAccountId && row.agentId === ref.agentId)
       if (agent === undefined || agent.ownerAccountId !== this.#deps.keys.current()?.account.accountId || agent.kind !== "local" || !agent.enabled) {
         throw new AgentApiError("not_granted", "Only your own enabled local Agent can be shared.", 0)
       }
-      const automatic = sharing.liveOrigin !== undefined
-      if (!await sharing.confirm(agent.name)) return { status: "cancelled" }
-      // The local engine may be shutting down or changing while the native confirmation is open.
-      const current = this.#matchingSharing(sharing.origin, sharing.pin, automatic)
-      if (!current ||
-          !this.#deps.sidecar.hasChild || this.#deps.sidecar.view.state !== "running" ||
-          this.#deps.keys.current()?.account.accountId !== ref.ownerAccountId) {
-        throw new AgentApiError("unavailable", "A2A sharing changed during confirmation. Wait for the local VoxLoom to start and share this Agent again.", 0)
+      const hasRelay = meta.engine?.relay?.configured === true
+      if (!hasRelay && sharing === undefined) {
+        throw new AgentApiError("unavailable", "请等待本机中转就绪，或在「网络设置」里配置中转服务器后再试。", 0)
       }
-      current.onIssuing?.()
+      if (!hasRelay && sharing !== undefined) {
+        const automatic = sharing.liveOrigin !== undefined
+        if (!await sharing.confirm(agent.name)) return { status: "cancelled" }
+        const current = this.#matchingSharing(sharing.origin, sharing.pin, automatic)
+        if (!current || !this.#deps.sidecar.hasChild || this.#deps.sidecar.view.state !== "running" ||
+            this.#deps.keys.current()?.account.accountId !== ref.ownerAccountId) {
+          throw new AgentApiError("unavailable", "A2A sharing changed during confirmation. Wait for the local VoxLoom to start and share this Agent again.", 0)
+        }
+        current.onIssuing?.()
+      }
       const invite = await backend.createA2aInvite(ref, agent.revision)
+      const agentName = agent.name.slice(0, 80)
+      if (typeof invite.card === "string" && invite.card.startsWith("vxa1_")) {
+        const handle = this.#newHandle()
+        this.#trimOldest(this.#shares, (item) => this.#clock.clearTimeout(item.expiry))
+        const now = this.#clock.now()
+        const validUntil = Math.min(now + this.#ttl, invite.expiresAt)
+        const expiry = this.#clock.setTimeout(() => this.cancelShare(handle), validUntil - now)
+        const qrPixels = shareQrPixels(invite.card)
+        const frame: A2aShareFrame = { revision: 1, online: true, ...(qrPixels === null ? {} : { qrPixels }) }
+        this.#shares.set(handle, { tokenId: invite.tokenId, agentName, key: invite.key, pin: "", automatic: false, p2pCard: invite.card, validUntil, expiry, current: { origin: "p2p", serialized: invite.card, frame } })
+        return {
+          status: "ready",
+          handle,
+          ...(invite.tokenId === undefined ? {} : { tokenId: invite.tokenId }),
+          agentName,
+          automatic: false,
+          p2p: true,
+          pinFingerprint: "P2P",
+          expiresAt: invite.expiresAt,
+          ...frame,
+        }
+      }
+      if (sharing === undefined) {
+        throw new AgentApiError("unavailable", "A2A sharing is unavailable. Enable it in Network settings and wait for the local VoxLoom to start.", 0)
+      }
+      const automatic = sharing.liveOrigin !== undefined
       const address = parseAbsoluteUrl(invite.address)
       if (!address || address.origin !== sharing.origin || address.protocol !== "https:" ||
           address.href !== `${sharing.origin}/a2a/agents/${encodeURIComponent(ref.agentId)}` ||
@@ -357,7 +390,6 @@ export class A2aTransferService {
           0,
         )
       }
-      const agentName = agent.name.slice(0, 80)
       const handle = this.#newHandle()
       this.#trimOldest(this.#shares, (item) => this.#clock.clearTimeout(item.expiry))
       const now = this.#clock.now()
@@ -383,16 +415,19 @@ export class A2aTransferService {
       this.cancelShare(handle)
       throw new AgentApiError("not_found", SHARE_GONE, 404)
     }
-    const sharing = this.#matchingSharing(entry.address.origin, entry.pin, entry.automatic)
+    if (entry.p2pCard !== undefined && entry.current !== undefined) {
+      return { ...entry.current, sharing: this.#deps.getSharing?.(), agentName: entry.agentName }
+    }
+    const sharing = this.#matchingSharing(entry.address!.origin, entry.pin, entry.automatic)
     if (!sharing) {
       this.cancelShare(handle)
       throw new AgentApiError("not_found", "The A2A listener changed. Close this dialog and share the Agent again.", 404)
     }
     const origin = this.#deps.sidecar.hasChild && this.#deps.sidecar.view.state === "running"
-      ? advertisedOrigin(sharing, entry.address) : null
+      ? advertisedOrigin(sharing, entry.address!) : null
     if (entry.current?.origin !== origin) {
       const revision = (entry.current?.frame.revision ?? 0) + 1
-      const endpoint = new URL(entry.address)
+      const endpoint = new URL(entry.address!)
       if (origin !== null) endpoint.hostname = new URL(origin).hostname
       const serialized = origin === null ? null : JSON.stringify({
         format: "flybots.a2a.v1", name: entry.agentName, agentUrl: endpoint.href, key: entry.key, pin: entry.pin,
@@ -417,7 +452,8 @@ export class A2aTransferService {
 
   async copyShare(handle: string): Promise<null> {
     const { serialized, sharing } = this.#exportShare(handle)
-    await sharing.copy(serialized)
+    if (sharing !== undefined) await sharing.copy(serialized)
+    else await (this.#deps.clipboard as { writeText?(text: string): Promise<void> | void }).writeText?.(serialized)
     return null
   }
 
@@ -481,11 +517,72 @@ export class A2aTransferService {
     let pin: string | undefined
     let requiresSecureKey = false
 
-    if (source.mode === "clipboard") {
-      const text = (await this.#deps.clipboard.readText()).trim()
+    if (source.mode === "clipboard" || source.mode === "text") {
+      const text = (source.mode === "clipboard" ? await this.#deps.clipboard.readText() : source.text).trim()
+      if (text === "") {
+        throw new AgentApiError("invalid_request", source.mode === "clipboard" ? "剪贴板是空的，请先复制 Agent 名片。" : "请粘贴 Agent 名片。", 0)
+      }
+      const wrong = wrongCardTypeError(text)
+      if (wrong !== null) throw wrong
       if (text.startsWith("fly.pm.v1.")) {
         const contactId = await acceptPmClipboard(text, this.#deps.importPmInvitation)
         return { status: "pm_imported", contactId }
+      }
+      const p2pCard = readA2aCard(text)
+      if (p2pCard !== null) {
+        const res = await this.#deps.registry.call(source.botId, (backend) => {
+          if (backend.previewA2a === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_IMPORT, 0)
+          return backend.previewA2a({
+            cardUrl: p2pCard.cardUrl,
+            token: p2pCard.key,
+            peerPublicKey: p2pCard.publicKey,
+            relayUrl: p2pCard.relayUrl,
+            ...(p2pCard.relayCertPin === undefined ? {} : { relayCertPin: p2pCard.relayCertPin }),
+            allowPrivate: true,
+          })
+        })
+        if (!res.keyVerified) throw new AgentApiError("not_granted", "对方没有接受这张 Agent 名片，可能已被撤销。", 0)
+        const handle = this.#newHandle()
+        this.#trimOldest(this.#imports, (item) => this.#clock.clearTimeout(item.expiry))
+        const expiry = this.#clock.setTimeout(() => { this.cancelImport(handle) }, this.#ttl)
+        const skills = sanitizeSkills(res.skills)
+        const description = typeof res.description === "string" ? res.description.slice(0, 600) : ""
+        this.#imports.set(handle, {
+          handle,
+          botId: source.botId,
+          backendMode: "first_class",
+          cardUrl: res.cardUrl || p2pCard.cardUrl,
+          auth: "bearer",
+          description,
+          skillNames: skillNamesFrom(skills),
+          key: p2pCard.key,
+          peerPublicKey: p2pCard.publicKey,
+          relayUrl: p2pCard.relayUrl,
+          ...(p2pCard.relayCertPin === undefined ? {} : { relayCertPin: p2pCard.relayCertPin }),
+          p2p: true,
+          isPrivateAddress: false,
+          requiresSecureKey: false,
+          expiry,
+        })
+        return {
+          status: "preview",
+          preview: {
+            handle,
+            backendMode: "first_class",
+            name: (p2pCard.name || res.name || "Agent").slice(0, 80),
+            description,
+            host: res.host || new URL(p2pCard.relayUrl).host,
+            skills,
+            streaming: res.streaming === true,
+            auth: "bearer",
+            keyVerified: true,
+            hasKey: true,
+            requiresSecureKey: false,
+            isPrivateAddress: false,
+            pinned: false,
+            allowPrivate: true,
+          },
+        }
       }
       const parsed = readConnection(text)
       defaultName = parsed.name
@@ -662,7 +759,10 @@ export class A2aTransferService {
         name: cleanName,
         cardUrl: pending.cardUrl,
         ...(pending.pin === undefined ? {} : { pin: pending.pin }),
-        allowPrivate: pending.isPrivateAddress ? input.allowPrivate : false,
+        ...(pending.peerPublicKey === undefined ? {} : { peerPublicKey: pending.peerPublicKey }),
+        ...(pending.relayUrl === undefined ? {} : { relayUrl: pending.relayUrl }),
+        ...(pending.relayCertPin === undefined ? {} : { relayCertPin: pending.relayCertPin }),
+        allowPrivate: pending.p2p === true ? true : (pending.isPrivateAddress ? input.allowPrivate : false),
         description: pending.description,
         skills: pending.skillNames,
         withKey: pending.auth === "bearer" || pending.requiresSecureKey || pending.key !== undefined,
@@ -696,6 +796,9 @@ export class A2aTransferService {
       name: string
       cardUrl: string
       pin?: string
+      peerPublicKey?: string
+      relayUrl?: string
+      relayCertPin?: string
       allowPrivate: boolean
       description?: string
       skills?: string[]
@@ -715,6 +818,9 @@ export class A2aTransferService {
         name: params.name,
         cardUrl: params.cardUrl,
         ...(params.pin === undefined ? {} : { certPin: params.pin }),
+        ...(params.peerPublicKey === undefined ? {} : { peerPublicKey: params.peerPublicKey }),
+        ...(params.relayUrl === undefined ? {} : { relayUrl: params.relayUrl }),
+        ...(params.relayCertPin === undefined ? {} : { relayCertPin: params.relayCertPin }),
         ...(params.allowPrivate ? { allowPrivate: true } : {}),
         ...(params.description !== undefined && params.description !== "" ? { description: params.description.slice(0, 600) } : {}),
         ...(params.skills !== undefined && params.skills.length > 0 ? { skills: params.skills } : {}),

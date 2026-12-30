@@ -139,7 +139,7 @@ function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShare
           <span role="status" className="transfer-state" data-available={available}>
             {available ? "可分享" : problem?.ended ? "分享窗口已失效" : problem ? "暂时不可用" : "等待网络恢复"}
           </span>
-          <span>{share.automatic ? "局域网直连 · 地址自动更新" : "A2A 直连 · 固定地址"}</span>
+          <span>{share.p2p ? "中转连接 · 无需对方再审批" : share.automatic ? "局域网直连 · 地址自动更新" : "A2A 直连 · 固定地址"}</span>
         </div>
         <div className="transfer-share-body" data-large={large && qrAvailable}>
           {qrAvailable ? (
@@ -162,11 +162,11 @@ function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShare
           <div className="transfer-share-actions">
             <p>{qrAvailable ? "用手机端 Flybots 扫码，或将连接发给对方在电脑上导入。" : "对方可以在 Flybots 中粘贴连接或打开分享文件。"}</p>
             <button type="button" className="primary transfer-action" disabled={busy || !available} onClick={() => { void copyConnection() }}>
-              <Icon name="copy" size={16} />{pending === "copy" ? "正在复制…" : "复制连接"}
+              <Icon name="copy" size={16} />{pending === "copy" ? "正在复制…" : share.p2p ? "复制 Agent 名片" : "复制连接"}
             </button>
-            <button type="button" className="transfer-action" disabled={busy || !available} onClick={() => { void saveFile() }}>
+            {!share.p2p && <button type="button" className="transfer-action" disabled={busy || !available} onClick={() => { void saveFile() }}>
               <Icon name="download" size={16} />{pending === "save" ? "正在保存…" : "保存 .a2a.json 文件…"}
-            </button>
+            </button>}
             <p className="transfer-expiry"><Icon name="clock" size={15} />授权有效至
               <time dateTime={expires.toISOString()}>{expires.toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time>
             </p>

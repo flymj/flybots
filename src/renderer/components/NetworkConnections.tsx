@@ -55,9 +55,7 @@ export function NetworkConnections({ imported, external, legacy, keyStorage, can
     </div>}>
       {keyStorage === "unavailable" && <p className="settings-note note warn">系统的密钥存储不可用。请先解锁钥匙串，再粘贴链接。</p>}
       {imported.length + external.length === 0 && <p className="settings-note">还没有添加别人的 Agent。收到名片时，请到“联系人”里发送申请。</p>}
-      {imported.map((agent) => <SettingsRow key={agent.ref} title={<span className="settings-avatar"><AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />{agent.name}</span>}
-        detail={agent.callable ? undefined : agent.callableReason ?? "暂时不能用，请检查授权。"}
-        control={onOpenBot && <button type="button" disabled={!agent.callable} onClick={() => onOpenBot("voxloom", agent.ref)}>打开会话</button>} />)}
+      {imported.map((agent) => <ImportedAgentRow key={agent.ref} agent={agent} busy={busy} onOpenBot={onOpenBot} onChanged={onChanged} onAgentsChanged={onAgentsChanged} onProblem={(text) => setFeedback(text === null ? null : { tone: "warn", text })} />)}
       {external.map(row)}
       {external.length > 0 && canMigrate && <SettingsRow title="改由 VoxLoom 管理" detail={`把 ${external.length} 个直连的 Agent 连同密钥一起迁移过去。`} control={<button type="button" disabled={busy} onClick={() => void migrate()}>{working ? "正在迁移…" : "迁移"}</button>} />}
     </SettingsGroup>
@@ -66,6 +64,26 @@ export function NetworkConnections({ imported, external, legacy, keyStorage, can
       <SettingsDetails title="手动添加连接" detail="填 A2A 地址和密钥"><AddConnection keyStorage={keyStorage} busy={busy} onAdded={async (name) => { setFeedback({ tone: "ok", text: `已添加“${name}”。` }); await onChanged() }} /></SettingsDetails>
     </SettingsGroup>
   </>
+}
+
+function ImportedAgentRow({ agent, busy: blocked, onOpenBot, onChanged, onAgentsChanged, onProblem }: { agent: AgentView; busy: boolean; onOpenBot?: ((id: string, ref?: string) => void) | undefined; onChanged(): Promise<void>; onAgentsChanged?: (() => void) | undefined; onProblem(message: string | null): void }) {
+  const [asking, setAsking] = useState(false)
+  const [working, setWorking] = useState(false)
+  const busy = blocked || working
+  const remove = async (): Promise<void> => {
+    setWorking(true); onProblem(null)
+    const result = await window.flybots.deleteAgent("voxloom", agent.ref)
+    setWorking(false); setAsking(false)
+    if (!result.ok) { onProblem(result.error.message); return }
+    await onChanged()
+    onAgentsChanged?.()
+  }
+  return <SettingsRow title={<span className="settings-avatar"><AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />{agent.name}</span>}
+    detail={agent.callable ? undefined : agent.callableReason ?? "暂时不能用，请检查授权。"}
+    control={<div className="settings-actions">
+      {!asking && onOpenBot && <button type="button" disabled={!agent.callable || busy} onClick={() => onOpenBot("voxloom", agent.ref)}>打开会话</button>}
+      <RemoveButton label="移除" confirm="确认移除" asking={asking} busy={busy} onAsk={setAsking} onRemove={() => void remove()} />
+    </div>} />
 }
 
 function ConnectionRow({ bot, onChanged, onProblem, onOpen }: { bot: BotView; onChanged(): Promise<void>; onProblem(message: string | null): void; onOpen?: (() => void) | undefined }) {

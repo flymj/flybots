@@ -132,8 +132,9 @@ export class AgentCreation {
       }
       const current = (await backend.agents()).find((candidate) => candidate.ref === input.ref)
       if (current === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more.", 404)
-      if (current.access !== "owner") throw new AgentApiError("forbidden", "Only the owner of this Agent can delete it.", 403)
-      if (current.kind === "a2a") throw new AgentApiError("invalid_request", "Remove a remote A2A Agent from its Remote A2A panel.", 0)
+      if (current.callable?.update !== true && current.access !== "owner") {
+        throw new AgentApiError("forbidden", "Only the owner of this Agent can delete it.", 403)
+      }
 
       let revision = current.revision
       if (current.enabled !== false) {

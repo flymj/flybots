@@ -121,12 +121,21 @@ export class GroupPeople {
 
   // ---------------------------------------------------------------- inviting (an administrator, on the home)
 
-  /** Makes an invitation on the group's home. The code stays here; the page gets a handle and a fingerprint to recognise it by. */
-  async invite(botId: string, groupId: string, input: { note?: string; expiresInDays?: number }): Promise<InviteOutcome> {
+  /** Makes a reusable Team Card (or one-time invitation) on the group's home. The code stays here; the page gets a handle and a fingerprint. */
+  async invite(botId: string, groupId: string, input: { note?: string; expiresInDays?: number; reusable?: boolean; rotate?: boolean }): Promise<InviteOutcome> {
     const home = await this.#o.groups.routeHome(groupId, botId)
-    const days = input.expiresInDays ?? INVITE_DAYS.default
+    const reusable = input.reusable !== false
+    const days = input.expiresInDays ?? (reusable ? undefined : INVITE_DAYS.default)
     try {
-      const made = await this.#call(home, (backend) => { if (backend.createGroupInvitation === undefined) throw new AgentApiError("unsupported", NO_PEOPLE_ENGINE, 0); return backend.createGroupInvitation(groupId, { ...(input.note === undefined || input.note === "" ? {} : { note: input.note }), expiresInDays: days }) })
+      const made = await this.#call(home, (backend) => {
+        if (backend.createGroupInvitation === undefined) throw new AgentApiError("unsupported", NO_PEOPLE_ENGINE, 0)
+        return backend.createGroupInvitation(groupId, {
+          ...(input.note === undefined || input.note === "" ? {} : { note: input.note }),
+          ...(days === undefined ? {} : { expiresInDays: days }),
+          ...(reusable ? { reusable: true } : {}),
+          ...(input.rotate === true ? { rotate: true } : {}),
+        })
+      })
       if (!INVITATION_CODE.test(made.code)) throw new AgentApiError("internal_error", "The engine answered with an invitation this app cannot read.", 0)
       const handle = this.#hold({ code: made.code, botId: home, groupId, engines: [], allowPrivate: false, kind: "invite" })
       return { status: "ready", handle, fingerprint: fingerprintOf(createHash("sha256").update(made.code).digest("hex")), invitationId: made.invitationId, expiresAt: seqOf(made.expiresAt) }
@@ -162,6 +171,7 @@ export class GroupPeople {
       invitationId: row.invitationId, expiresAt: seqOf(row.expiresAt), note: typeof row.note === "string" ? line(row.note, 200) || null : null,
       state: row.state === "open" && (row.expired === true || seqOf(row.expiresAt) <= now) ? "expired" : row.state,
       byYou: isYou(row.invitedBy?.accountId, own),
+      ...(row.reusable === true ? { reusable: true, ...(typeof row.useCount === "number" ? { useCount: row.useCount } : {}) } : {}),
     }))
     return { supported: true, reason: null, invitations }
   }
@@ -204,6 +214,8 @@ export class GroupPeople {
     const raw = source.mode === "clipboard" ? await this.#o.clipboard.readText() : source.code
     const code = raw.trim().replace(/\s+/gu, "")
     if (code === "") return { status: "empty", reason: source.mode === "clipboard" ? "The clipboard is empty. Copy the invitation code first, then press the button again." : "Paste or type the invitation code first." }
+    if (code.startsWith("vxa1_")) throw new AgentApiError("invalid_request", "这是一张 Agent 名片，请到「网络 → 导入 Agent」里添加。", 0, "invalid_code")
+    if (code.startsWith("vxc1_")) throw new AgentApiError("invalid_request", "这是一张好友名片，请到「联系人」里添加。", 0, "invalid_code")
     if (!INVITATION_CODE.test(code)) throw new AgentApiError("invalid_request", INVITATION_REFUSALS.invalid_code!, 0, "invalid_code")
     const engines = await this.#engineChoices()
     const chosen = options.botId !== undefined ? engines.find((engine) => engine.botId === options.botId) : engines.find((engine) => this.#o.links.machines().some((machine) => machine.botId === engine.botId && machine.account === true)) ?? engines.find((engine) => engine.local) ?? engines[0]

@@ -4,7 +4,7 @@ import type { A2aInboundModeView, A2aInboundPolicyOutcome, ProxyMode, SettingsVi
 import type { SettingsPatch } from "../../shared/ipc.ts"
 import { A2A_INBOUND_MODE_OPTIONS } from "../state/network-agents.ts"
 import { checkLan, checkProxy, checkRelay, CUSTOM_HOST, lanForm, lanState, proxyForm, relayForm, relayState, same } from "../state/network-form.ts"
-import { SaveLine, SettingsChoices, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsKit.tsx"
+import { SaveLine, SettingsChoices, SettingsDetails, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsKit.tsx"
 
 interface FormProps { settings: SettingsView | null; busy: boolean; /** The problem in words, or null when it was saved. */ save(patch: SettingsPatch): Promise<string | null> }
 interface Props extends FormProps {
@@ -18,13 +18,15 @@ interface Props extends FormProps {
 export function NetworkSettings({ settings, busy, save, policy, policyBusy, onDefaultMode, onOpenContacts }: Props) {
   const form = { settings, busy, save }
   return <>
-    <LanSettings {...form} />
+    <RelaySettings {...form} onOpenContacts={onOpenContacts} />
     {policy?.status !== "unsupported" && <SettingsGroup title="收到外部消息时" hint="没有单独设置过的 Agent 都这样处理，选了马上生效。">
       <SettingsChoices label="收到外部消息时" name="inbound-default" value={policy?.policy.defaultMode ?? "context"} disabled={busy || policyBusy || policy === null}
         options={A2A_INBOUND_MODE_OPTIONS.map((option) => ({ value: option.mode, label: option.label, detail: option.description }))} onChange={onDefaultMode} />
     </SettingsGroup>}
-    <RelaySettings {...form} onOpenContacts={onOpenContacts} />
     <ProxyRows {...form} />
+    <SettingsGroup title="高级">
+      <SettingsDetails title="局域网共享（旧版直连）" detail="仅在需要兼容旧版 HTTPS 证书直连时开启"><LanSettings {...form} /></SettingsDetails>
+    </SettingsGroup>
   </>
 }
 
@@ -89,13 +91,11 @@ function RelaySettings({ settings, busy, save, onOpenContacts }: FormProps & Pic
   const { values, set } = form
   const off = busy || settings === null
   return (
-    <form aria-label="跨网中继" noValidate onSubmit={form.submit}>
-      <SettingsGroup title="跨网中继" hint={<>不在同一个网络时，靠中继和联系人的 Agent 通信。先在{onOpenContacts === undefined ? "联系人" : <button type="button" className="link" onClick={onOpenContacts}>联系人</button>}里加好友并授权 Agent；普通的分享链接只能直连。</>}>
-        <SettingsSwitch title="启用中继" detail={<span role="status">{settings === null ? "正在读取…" : relayState(settings.p2pRelay).text}</span>} checked={values.enabled} disabled={off} onChange={(enabled) => set({ enabled })} />
-        {(values.enabled || values.url !== "") && <>
-          <TextRow title="中继地址" value={values.url} placeholder="https://relay.example.com:47830" disabled={off} onChange={(url) => set({ url })} />
-          <TextRow title="证书指纹" detail="可以不填。中继用自签证书时，填它的 SHA-256 指纹。" value={values.pin} placeholder="64 位十六进制字符" disabled={off} onChange={(pin) => set({ pin })} />
-        </>}
+    <form aria-label="中转服务器" noValidate onSubmit={form.submit}>
+      <SettingsGroup title="中转服务器" hint={<>留空则自动使用本机中转；填写固定 IP 或域名（支持 http:// 和 https://）后，对方即使换了 IP 也不影响使用。Agent、{onOpenContacts === undefined ? "好友名片" : <button type="button" className="link" onClick={onOpenContacts}>好友名片</button>}和团队名片都统一走这里。</>}>
+        <SettingsRow title="当前状态" detail={<span role="status">{settings === null ? "正在读取…" : relayState(settings.p2pRelay).text}</span>} control={values.url !== "" ? <button type="button" className="quiet" disabled={off} onClick={() => set({ enabled: false, url: "", pin: "" })}>改回本机</button> : null} />
+        <TextRow title="固定中转地址（可选）" detail="可直接填 192.168.1.10:47830 或 http://relay.example.com:47830，留空即本机。" value={values.url} placeholder="http://192.168.1.10:47830" disabled={off} onChange={(url) => set({ url, enabled: url.trim() !== "" })} />
+        {values.url.trim().toLowerCase().startsWith("https://") && <TextRow title="证书指纹（可选）" detail="自签 HTTPS 证书时填写 SHA-256 指纹。" value={values.pin} placeholder="64 位十六进制字符" disabled={off} onChange={(pin) => set({ pin })} />}
         <Foot form={form} busy={busy} />
       </SettingsGroup>
     </form>

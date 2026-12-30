@@ -90,6 +90,23 @@ export function checkA2aPort(raw: unknown): { ok: true; value: number | undefine
 
 const CERT_PIN_RE = /^[a-f0-9]{64}$/iu
 
+function isDisallowedRelayIp(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/gu, "").toLowerCase()
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(bare)
+  if (v4 !== null) {
+    const a = Number(v4[1]), b = Number(v4[2])
+    if (a > 255 || b > 255 || Number(v4[3]) > 255 || Number(v4[4]) > 255) return true
+    return a === 0 || (a === 169 && b === 254) || a >= 224
+  }
+  if (bare === "::") return true
+  if (bare.includes(":")) {
+    const head = Number.parseInt(bare.split(":")[0] || "0", 16)
+    if (Number.isNaN(head)) return true
+    return (head & 0xffc0) === 0xfe80 || (head & 0xffc0) === 0xfec0 || (head & 0xff00) === 0xff00
+  }
+  return false
+}
+
 export function checkP2pRelayUrl(raw: unknown): { ok: true; value: string | undefined } | { ok: false; message: string } {
   if (raw === undefined || raw === null) return { ok: true, value: undefined }
   if (typeof raw !== "string") return { ok: false, message: "P2P relay URL must be a string" }
@@ -98,14 +115,14 @@ export function checkP2pRelayUrl(raw: unknown): { ok: true; value: string | unde
   if (trimmed.length > MAX_PROXY_URL) return { ok: false, message: `P2P relay URL is too long (at most ${MAX_PROXY_URL} characters)` }
   if (CONTROL_CHARS.test(trimmed) || /\s/u.test(trimmed)) return { ok: false, message: "P2P relay URL must not contain spaces or control characters" }
   let url: URL
-  try { url = new URL(trimmed) } catch { return { ok: false, message: "P2P relay URL must be a valid https:// or wss:// URL" } }
-  const host = url.hostname.toLowerCase()
-  const loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1"
-  if (url.protocol !== "https:" && url.protocol !== "wss:" && !(loopback && (url.protocol === "http:" || url.protocol === "ws:"))) {
-    return { ok: false, message: "P2P relay URL must use https:// or wss:// (http:// / ws:// is only allowed on localhost)" }
+  try { url = new URL(trimmed) } catch { return { ok: false, message: "P2P relay URL must be a valid http://, https://, ws:// or wss:// URL" } }
+  if (url.protocol !== "https:" && url.protocol !== "wss:" && url.protocol !== "http:" && url.protocol !== "ws:") {
+    return { ok: false, message: "P2P relay URL must use http://, https://, ws:// or wss://" }
   }
   if (url.username !== "" || url.password !== "") return { ok: false, message: "P2P relay URL must not contain embedded credentials" }
   if (url.search !== "" || url.hash !== "") return { ok: false, message: "P2P relay URL must not contain a query string or fragment" }
+  if (url.pathname !== "" && url.pathname !== "/") return { ok: false, message: "P2P relay URL must not contain a path" }
+  if (isDisallowedRelayIp(url.hostname)) return { ok: false, message: "P2P relay URL cannot use an unspecified, link-local, or multicast address" }
   const normalizedProtocol = url.protocol === "wss:" ? "https:" : url.protocol === "ws:" ? "http:" : url.protocol
   return { ok: true, value: `${normalizedProtocol}//${url.host}` }
 }

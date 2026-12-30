@@ -46,7 +46,7 @@ export const INVITE_EXPIRIES: ReadonlyArray<{ days: InviteExpiry; label: string 
 export function fingerprintOf(value: string): string { const clean = value.replace(/[^0-9a-fA-F]/gu, "").toLowerCase().slice(0, 16); return clean.match(/.{1,4}/gu)?.join(":") ?? "" }
 
 export type InvitationStateView = "open" | "used" | "declined" | "revoked" | "expired"
-export interface InvitationView { invitationId: string; state: InvitationStateView; expiresAt: number; note: string | null; byYou: boolean }
+export interface InvitationView { invitationId: string; state: InvitationStateView; expiresAt: number; note: string | null; byYou: boolean; reusable?: boolean; useCount?: number }
 /** A code just made: the page gets a handle and a short fingerprint to recognise it by; the code itself stays in the main process, which copies it. */
 export type InviteOutcome =
   | { status: "ready"; handle: string; fingerprint: string; invitationId: string; expiresAt: number }

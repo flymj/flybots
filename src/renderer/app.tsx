@@ -1127,7 +1127,7 @@ export function App() {
   const openContacts = () => { setPeopleTab("contacts"); show("contacts") }
   const openLinks = () => { setPeopleTab("links"); show("contacts") }
   const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} links={peopleTab === "links"}
-    onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...((pmLink || pmHub) && { onLinks: openLinks })} />
+    onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...(((pmLink && links.contacts.length > 0) || pmHub || peopleTab === "links") && { onLinks: openLinks })} />
   const publishAgent = (target: AgentView) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
@@ -1161,7 +1161,7 @@ export function App() {
             </button>
           })}
         </nav>
-        <BotRail linked={{ contacts: links.contacts, selected: selectedLink, open: openLinked, hasDraft: id => drafts.hasText(`pm:${id}`) }} hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
+        <BotRail linked={{ contacts: links.contacts, selected: selectedLink, open: openLinked, hasDraft: id => drafts.hasText(`pm:${id}`), remove: (id) => { void links.call({ op: "remove", contactId: id }); if (selectedLink === id) { setLinkedId(null); show("chat") } } }} hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={openAgent}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={importAgent}

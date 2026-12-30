@@ -35,6 +35,7 @@ function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpe
   const [qcaBusy, setQcaBusy] = useState(false)
   const [step, setStep] = useState<Step>({ type: "choose" })
   const [manualOpen, setManualOpen] = useState(false)
+  const [pastedCard, setPastedCard] = useState("")
   const [cardUrl, setCardUrl] = useState("")
   const [urlAllowPrivate, setUrlAllowPrivate] = useState(false)
   const [urlRequiresKey, setUrlRequiresKey] = useState(false)
@@ -137,14 +138,21 @@ function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpe
               </div>
             </>}
             {tab === "remote" && <>
-              <p>打开对方分享的连接，核对身份后再添加。模型和工具都在对方的设备上运行。</p>
-              <div className="transfer-sources">
-                <button type="button" className="primary transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "clipboard" }) }}>
-                  <Icon name="copy" size={17} />从剪贴板粘贴连接
-                </button>
-                <button type="button" className="transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "file" }) }}>
-                  <Icon name="file" size={17} />打开 .a2a.json 文件…
-                </button>
+              <p>粘贴对方的 Agent 名片（<code>vxa1_…</code>），导入后立即可用，无需对方再次同意。</p>
+              <div className="transfer-fields">
+                <textarea rows={3} aria-label="Agent 名片" value={pastedCard} placeholder="粘贴 vxa1_… 名片" autoComplete="off" spellCheck={false}
+                  onChange={e => setPastedCard(e.target.value)} />
+                <div className="transfer-sources">
+                  <button type="button" className="primary transfer-action" disabled={!pastedCard.trim()} onClick={() => { void runPreview({ botId: bot.id, mode: "text", text: pastedCard.trim() }) }}>
+                    读取并导入
+                  </button>
+                  <button type="button" className="transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "clipboard" }) }}>
+                    <Icon name="copy" size={17} />从剪贴板读取
+                  </button>
+                  <button type="button" className="transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "file" }) }}>
+                    <Icon name="file" size={17} />打开 .a2a.json 文件…
+                  </button>
+                </div>
               </div>
               <details className="transfer-details" open={manualOpen} onToggle={event => setManualOpen(event.currentTarget.open)}>
                 <summary>手动填写 A2A 地址</summary>

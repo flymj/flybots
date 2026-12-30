@@ -381,11 +381,11 @@ describe("New group dialog state", () => {
     })
   })
 
-  test("Create needs a name and at least one Agent; a long name is a problem; the Agents are capped at 16", () => {
+  test("Create needs a name (0 local Agents allowed for a team); a long name is a problem; the Agents are capped at 16", () => {
     let d = newGroupDialog("voxloom")
     expect(canCreate(d)).toBe(false)
     d = newGroupReducer(d, { type: "name", value: "  Crew " })
-    expect(canCreate(d)).toBe(false)
+    expect(canCreate(d)).toBe(true)
     d = newGroupReducer(d, { type: "toggle", key: `${O}/a1`, on: true })
     expect(canCreate(d)).toBe(true)
     expect(canCreate(newGroupReducer(d, { type: "name", value: "x".repeat(121) }))).toBe(false)
@@ -402,10 +402,10 @@ describe("New group dialog state", () => {
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1, A2], routing: { policy: "mention_only" } })
     d = newGroupReducer(newGroupReducer(d, { type: "routing", value: "facilitator" }), { type: "facilitator", key: `${O}/a2` })
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1, A2], routing: { policy: "facilitator", facilitator: A2 } })
-    // Un-picking the facilitator falls back to the first picked Agent; picking nothing sends nothing.
+    // Un-picking the facilitator falls back to the first picked Agent; picking nothing sends an empty agents list.
     d = newGroupReducer(d, { type: "toggle", key: `${O}/a2`, on: false })
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1] })
-    expect(createPayload(newGroupDialog("voxloom"), choices)).toBeNull()
+    expect(createPayload(newGroupDialog("voxloom"), choices)).toEqual({ name: "", agents: [] })
   })
 
   test("a failure brings the form back with the reason", () => {

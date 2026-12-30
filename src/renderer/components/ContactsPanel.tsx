@@ -688,14 +688,14 @@ interface ShareProps {
   feedback: Feedback
   onExpiry(days: InviteExpiry): void
   onNote(note: string): void
-  onCreate(): void
+  onCreate(rotate?: boolean): void
   onCopy(): void
   onRevoke(inviteId: string): void
   onClose(): void
 }
 
 export function ShareCardDialogView({
-  outcome, cards, expiry, note, busy, feedback, fingerprint, onExpiry, onNote, onCreate, onCopy, onRevoke, onClose, onOpenNetwork,
+  outcome, cards, busy, feedback, fingerprint, onCreate, onCopy, onRevoke, onClose, onOpenNetwork,
 }: ShareProps & Pick<ContactsPanelProps, "onOpenNetwork"> & { fingerprint?: string | null }) {
   const mine = outcome?.status === "ready" ? outcome.yourFingerprint : fingerprint
   return (
@@ -707,23 +707,18 @@ export function ShareCardDialogView({
             <Notice value={alertFor(outcome.reason)} />
             {onOpenNetwork && <div><button type="button" onClick={onOpenNetwork}>打开网络设置</button></div>}
           </>
-        ) : outcome?.status === "ready" ? (
-          <>
-            <p>名片已生成，有效期至 {dateTime(outcome.expiresAt)}。请仅私发给一位联系人，并通过其他渠道与对方核对本机指纹。</p>
-            <div><button type="button" className="primary" disabled={busy} onClick={onCopy}><Icon name="copy" size={15} />复制名片</button></div>
-          </>
         ) : (
           <>
-            <p className="ct-dim">每张名片仅可使用一次。对方发来申请后，由你决定是否接受及共享哪些 Agent。</p>
-            <label className="ct-field">有效期
-              <select value={expiry} disabled={busy} onChange={(event) => onExpiry(Number(event.target.value) as InviteExpiry)}>
-                {INVITE_EXPIRIES.map(({ days }) => <option key={days} value={days}>{days} 天</option>)}
-              </select>
-            </label>
-            <label className="ct-field">给对方的备注（选填）
-              <input value={note} maxLength={CONTACT_NOTE_MAX} disabled={busy} onChange={(event) => onNote(event.target.value)} />
-            </label>
-            <div><button type="button" className="primary" disabled={busy} onClick={onCreate}>生成名片</button></div>
+            <p className="ct-dim">这张名片可重复使用。对方添加后，双方会直接成为好友，群聊邀请也会直接可见。重置后旧名片失效。</p>
+            <div className="ct-actions">
+              {outcome?.status === "ready" ? (
+                <button type="button" className="primary" disabled={busy} onClick={onCopy}><Icon name="copy" size={15} />复制我的名片</button>
+              ) : (
+                <button type="button" className="primary" disabled={busy} onClick={() => onCreate(false)}><Icon name="copy" size={15} />复制我的名片</button>
+              )}
+              <button type="button" disabled={busy} onClick={() => onCreate(true)}>重置名片</button>
+            </div>
+            {outcome?.status === "ready" && <small className="ct-dim">有效期至 {dateTime(outcome.expiresAt)}</small>}
           </>
         )}
         <Notice value={feedback} />
@@ -750,21 +745,34 @@ interface AddProps {
   trustPrivate: boolean
   busy: boolean
   feedback: Feedback
+  code?: string
+  onCode?(value: string): void
   onPaste(): void
+  onSubmitCode?(): void
   onTrustPrivate(value: boolean): void
   onConnect(): void
   onClose(): void
 }
 
-export function AddContactDialogView({ preview, trustPrivate, busy, feedback, onPaste, onTrustPrivate, onConnect, onClose }: AddProps) {
+export function AddContactDialogView({ preview, busy, feedback, code = "", onCode, onPaste, onSubmitCode, onConnect, onClose }: AddProps) {
   const state = preview?.existing?.state
   return (
     <Modal title="用名片添加" busy={busy} onClose={onClose}>
       <div className="ct-dialog ct-stack">
         {preview === null ? (
           <>
-            <p>复制对方私发的 Flybots 名片，读取后确认是对方，再发送申请。</p>
+            <p>粘贴对方的 Flybots 名片（<code>vxc1_…</code>）或从剪贴板读取，添加后双方直接成为好友。</p>
             <div><button type="button" className="primary" disabled={busy} onClick={onPaste}><Icon name="copy" size={16} />从剪贴板读取</button></div>
+            {onCode && (
+              <label className="ct-field">或粘贴名片
+                <input value={code} placeholder="vxc1_…" spellCheck={false} autoComplete="off" disabled={busy}
+                  onChange={(event) => onCode(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && code.trim() !== "") onSubmitCode?.() }} />
+              </label>
+            )}
+            {onSubmitCode && code.trim() !== "" && (
+              <div><button type="button" disabled={busy} onClick={onSubmitCode}>读取名片</button></div>
+            )}
           </>
         ) : (
           <>
@@ -774,18 +782,12 @@ export function AddContactDialogView({ preview, trustPrivate, busy, feedback, on
             </div>
             <details><summary>核对对方身份（可选）</summary><Fingerprint value={preview.fingerprint} /><p className="ct-dim">应和对方「我的名片」里的本机指纹一致。</p></details>
             {state === "active" || state === "pending_out" ? (
-              <p className="ct-note">{state === "active" ? "对方已是你的联系人。" : "已向对方发送申请，请等待对方接受。"}</p>
+              <p className="ct-note">{state === "active" ? "对方已是你的好友。" : "已向对方发送申请，请等待对方接受。"}</p>
             ) : (
               <>
-                {state === "pending_in" && <p className="ct-note">对方也已申请添加你。接受后，你们将成为联系人。</p>}
-                {preview.privateAddress && (
-                  <label className="ct-check ct-box">
-                    <input type="checkbox" checked={trustPrivate} disabled={busy} onChange={(event) => onTrustPrivate(event.target.checked)} />
-                    该设备位于家庭或办公内网。我确认认识这台设备的所有者，并同意连接。
-                  </label>
-                )}
-                <div><button type="button" className="primary" disabled={busy || (preview.privateAddress && !trustPrivate)} onClick={onConnect}>
-                  {state === "pending_in" ? "接受申请" : "发送申请"}
+                {state === "pending_in" && <p className="ct-note">对方也已申请添加你。接受后，你们将成为好友。</p>}
+                <div><button type="button" className="primary" disabled={busy} onClick={onConnect}>
+                  {state === "pending_in" ? "接受申请" : "立即添加"}
                 </button></div>
               </>
             )}
@@ -834,12 +836,16 @@ function ShareCardDialog({ onClose, onOpenNetwork, fingerprint }: Pick<ContactsP
   }
   useEffect(() => { void readCards() }, [])
 
-  async function create() {
+  async function create(rotate = false) {
     setBusy(true)
     setFeedback(null)
-    const result = await window.flybots.createContactCard({ expiresInDays: expiry, ...(note.trim() && { note: note.trim() }) })
+    const result = await window.flybots.createContactCard({ reusable: true, ...(rotate ? { rotate: true } : {}), ...(note.trim() && { note: note.trim() }) })
     if (!result.ok) { setBusy(false); setFeedback(alertFor(result.error.message)); return }
-    if (result.value.status === "ready") hold(result.value.handle)
+    if (result.value.status === "ready") {
+      hold(result.value.handle)
+      const copied = await window.flybots.copyContactCard(result.value.handle)
+      setFeedback(copied.ok ? { tone: "ok", text: rotate ? "已重置并复制新的名片。" : "名片已复制，发送给对方即可互加好友。" } : alertFor(copied.error.message))
+    }
     setOutcome(result.value)
     await readCards()
   }
@@ -866,38 +872,43 @@ function ShareCardDialog({ onClose, onOpenNetwork, fingerprint }: Pick<ContactsP
 
 function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view: ContactsView, message: string): void }) {
   const [preview, setPreview] = useState<ContactPreviewView | null>(null)
-  const [trustPrivate, setTrustPrivate] = useState(false)
+  const [code, setCode] = useState("")
+  const [trustPrivate, setTrustPrivate] = useState(true)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>(null)
   const hold = useHeldCard()
-  async function read() {
+  async function read(source: { mode: "clipboard" } | { mode: "text"; code: string }) {
     setBusy(true)
     setFeedback(null)
-    const result = await window.flybots.previewContactCard({ mode: "clipboard" })
+    const result = await window.flybots.previewContactCard(source)
     setBusy(false)
     if (!result.ok) { setFeedback(alertFor(result.error.message)); return }
     if (result.value.status === "empty") { setFeedback(alertFor("没有读到名片，请复制完整名片后重试。")); return }
     hold(result.value.preview.handle)
     setPreview(result.value.preview)
-    setTrustPrivate(false)
+    setTrustPrivate(true)
   }
   async function connect() {
-    if (!preview || (preview.privateAddress && !trustPrivate)) return
+    if (!preview) return
     setBusy(true)
     setFeedback(null)
-    const result = await window.flybots.connectContact(preview.handle, preview.privateAddress && trustPrivate)
+    const result = await window.flybots.connectContact(preview.handle, true)
     setBusy(false)
     if (!result.ok) {
       setFeedback(alertFor(result.error.message))
       if (result.error.code !== "unavailable") { hold(null); setPreview(null) }
       return
     }
-    onAdded(result.value, preview.existing?.state === "pending_in" ? "已接受 " + preview.name + " 的申请。" : "申请已发送，等待对方接受。")
+    const added = result.value.contacts.find((c) => c.fingerprint === preview.fingerprint && c.name === preview.name)
+    const msg = added?.state === "active"
+      ? `已和 ${preview.name} 互为好友！`
+      : preview.existing?.state === "pending_in" ? "已接受 " + preview.name + " 的申请。" : "申请已发送，等待对方接受。"
+    onAdded(result.value, msg)
     onClose()
   }
-  return <AddContactDialogView preview={preview} trustPrivate={trustPrivate} busy={busy} feedback={feedback}
+  return <AddContactDialogView preview={preview} trustPrivate={trustPrivate} busy={busy} feedback={feedback} code={code} onCode={setCode}
     onTrustPrivate={setTrustPrivate} onClose={onClose}
-    onPaste={() => void read()} onConnect={connect} />
+    onPaste={() => void read({ mode: "clipboard" })} onSubmitCode={() => void read({ mode: "text", code })} onConnect={connect} />
 }
 
 export const askedText = (next: FriendAsked, name: string) => next.outcome === "sent" ? "申请已发给 " + name + "。"

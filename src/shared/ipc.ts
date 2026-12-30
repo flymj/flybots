@@ -906,7 +906,7 @@ export interface Payloads {
   [CHANNELS.contactsDecline]: { contactId: string }
   /** The main process asks the native confirmation before it ends the contact. */
   [CHANNELS.contactsRemove]: { contactId: string }
-  [CHANNELS.contactsCardCreate]: { note?: string; expiresInDays?: number }
+  [CHANNELS.contactsCardCreate]: { note?: string; expiresInDays?: number; reusable?: boolean; rotate?: boolean }
   [CHANNELS.contactsCardCopy]: { handle: string }
   /** Drops a card made here or a card read for a preview (the dialog closed). */
   [CHANNELS.contactsCardDiscard]: { handle: string }
@@ -952,7 +952,7 @@ export interface Payloads {
   [CHANNELS.friendsAccept]: { botId: string; requestId: string }
   [CHANNELS.friendsRemove]: { botId: string; requestId: string }
   [CHANNELS.friendsBlock]: { botId: string; username: string; on: boolean }
-  [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
+  [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number; reusable?: boolean; rotate?: boolean }
   [CHANNELS.groupsInviteCopy]: { handle: string }
   [CHANNELS.groupsInviteDiscard]: { handle: string }
   [CHANNELS.groupsInvitations]: { botId: string; groupId: string }
@@ -2035,6 +2035,10 @@ function pmCommand(raw: unknown): Payloads[typeof CHANNELS.pmLink] {
       const r = request("route", "contactId")
       return { op, route: route(r), contactId: pmId(r.contactId) }
     }
+    case "remove": {
+      const r = request("contactId")
+      return { op, contactId: pmId(r.contactId) }
+    }
     case "configure": {
       const rawNetwork = request("network").network
       const network = record(rawNetwork, "network", ["mode", "url", "certPin"])
@@ -2376,13 +2380,19 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.a2aShareCancel]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.shareCancel", ["handle"]).handle) }),
   [CHANNELS.a2aImport]: nothing,
   [CHANNELS.a2aImportPreview]: (raw) => {
-    const r = record(raw, "a2a.importPreview", ["botId", "mode", "cardUrl", "allowPrivate", "requiresKey"])
+    const r = record(raw, "a2a.importPreview", ["botId", "mode", "text", "cardUrl", "allowPrivate", "requiresKey"])
     const botId = opaque(r.botId, "botId")
     if (r.mode === "clipboard" || r.mode === "file") {
-      if (r.cardUrl !== undefined || r.allowPrivate !== undefined || r.requiresKey !== undefined) {
+      if (r.text !== undefined || r.cardUrl !== undefined || r.allowPrivate !== undefined || r.requiresKey !== undefined) {
         throw new IpcValidationError("a2a.importPreview clipboard/file mode does not take URL fields")
       }
       return { botId, mode: r.mode }
+    }
+    if (r.mode === "text") {
+      if (typeof r.text !== "string" || r.text.length > 8_192) {
+        throw new IpcValidationError("a2a.importPreview text mode requires a card string")
+      }
+      return { botId, mode: "text", text: r.text }
     }
     if (r.mode === "url") {
       const checked = checkAgentUrl(r.cardUrl)
@@ -3082,14 +3092,17 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.contactsDecline]: (raw) => ({ contactId: pattern(record(raw, "contacts.decline", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
   [CHANNELS.contactsRemove]: (raw) => ({ contactId: pattern(record(raw, "contacts.remove", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
   [CHANNELS.contactsCardCreate]: (raw) => {
-    const r = record(raw, "contacts.card.create", ["note", "expiresInDays"])
-    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < CONTACT_DAYS.min || r.expiresInDays > CONTACT_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${CONTACT_DAYS.min} to ${CONTACT_DAYS.max}`)
+    const r = record(raw, "contacts.card.create", ["note", "expiresInDays", "reusable", "rotate"])
+    if (r.reusable !== undefined && typeof r.reusable !== "boolean") throw new IpcValidationError("reusable must be a boolean")
+    if (r.rotate !== undefined && typeof r.rotate !== "boolean") throw new IpcValidationError("rotate must be a boolean")
+    const maxDays = r.reusable === true ? 365 : CONTACT_DAYS.max
+    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < CONTACT_DAYS.min || r.expiresInDays > maxDays)) throw new IpcValidationError(`expiresInDays must be a whole number from ${CONTACT_DAYS.min} to ${maxDays}`)
     let note: string | undefined
     if (r.note !== undefined) {
       note = text(r.note, "note", CONTACT_NOTE_MAX, { empty: true }).trim()
       if (/[\u0000-\u001f\u007f]/u.test(note)) throw new IpcValidationError("note must be one line of text")
     }
-    return { ...(note === undefined || note === "" ? {} : { note }), ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }) }
+    return { ...(note === undefined || note === "" ? {} : { note }), ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }), ...(r.reusable === undefined ? {} : { reusable: r.reusable }), ...(r.rotate === undefined ? {} : { rotate: r.rotate }) }
   },
   [CHANNELS.contactsCardCopy]: (raw) => ({ handle: pattern(record(raw, "contacts.card.copy", ["handle"]).handle, "handle", CONTACT_HANDLE) }),
   [CHANNELS.contactsCardDiscard]: (raw) => ({ handle: pattern(record(raw, "contacts.card.discard", ["handle"]).handle, "handle", CONTACT_HANDLE) }),
@@ -3243,12 +3256,15 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { ...teamOf(r), agent: teamAgent(r.agent), message, ...(r.conversationId === undefined ? {} : { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }) }
   },
   [CHANNELS.groupsInvite]: (raw) => {
-    const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays"])
-    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < INVITE_DAYS.min || r.expiresInDays > INVITE_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${INVITE_DAYS.min} to ${INVITE_DAYS.max}`)
+    const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays", "reusable", "rotate"])
+    if (r.reusable !== undefined && typeof r.reusable !== "boolean") throw new IpcValidationError("reusable must be a boolean")
+    if (r.rotate !== undefined && typeof r.rotate !== "boolean") throw new IpcValidationError("rotate must be a boolean")
+    const maxDays = r.reusable === true ? 365 : INVITE_DAYS.max
+    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < INVITE_DAYS.min || r.expiresInDays > maxDays)) throw new IpcValidationError(`expiresInDays must be a whole number from ${INVITE_DAYS.min} to ${maxDays}`)
     let note: string | undefined
     if (r.note !== undefined) { note = text(r.note, "note", 200, { empty: true }).trim(); // eslint-disable-next-line no-control-regex
       if (/[\u0000-\u001f\u007f]/u.test(note)) throw new IpcValidationError("note must be one line of text") }
-    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(note === undefined || note === "" ? {} : { note }), ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }) }
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(note === undefined || note === "" ? {} : { note }), ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }), ...(r.reusable === undefined ? {} : { reusable: r.reusable }), ...(r.rotate === undefined ? {} : { rotate: r.rotate }) }
   },
   [CHANNELS.groupsInviteCopy]: (raw) => ({ handle: pattern(record(raw, "groups.invite.copy", ["handle"]).handle, "handle", INVITE_HANDLE) }),
   [CHANNELS.groupsInviteDiscard]: (raw) => ({ handle: pattern(record(raw, "groups.invite.discard", ["handle"]).handle, "handle", INVITE_HANDLE) }),
@@ -3918,7 +3934,7 @@ export interface FlybotsApi {
   declineContact(contactId: string): Promise<Result<ContactsView>>
   /** `cancelled`: the person said no in the native confirmation. */
   removeContact(contactId: string): Promise<Result<ContactsView | { cancelled: true }>>
-  createContactCard(input: { note?: string; expiresInDays?: number }): Promise<Result<ContactCardOutcome>>
+  createContactCard(input: { note?: string; expiresInDays?: number; reusable?: boolean; rotate?: boolean }): Promise<Result<ContactCardOutcome>>
   copyContactCard(handle: string): Promise<Result<null>>
   discardContactCard(handle: string): Promise<Result<null>>
   contactCards(): Promise<Result<ContactCardsView>>
@@ -3936,7 +3952,7 @@ export interface FlybotsApi {
   contactGroupInvites(): Promise<Result<ContactGroupInvitesView>>
   acceptContactGroupInvite(inviteId: string, input: { agents: AgentTarget[]; asHumanOnly: boolean }): Promise<Result<ContactGroupInviteAcceptOutcome>>
   declineContactGroupInvite(inviteId: string): Promise<Result<ContactGroupInvitesView>>
-  inviteToGroup(botId: string, groupId: string, input: { note?: string; expiresInDays?: number }): Promise<Result<InviteOutcome>>
+  inviteToGroup(botId: string, groupId: string, input: { note?: string; expiresInDays?: number; reusable?: boolean; rotate?: boolean }): Promise<Result<InviteOutcome>>
   copyGroupInvite(handle: string): Promise<Result<null>>
   discardGroupInvite(handle: string): Promise<Result<null>>
   groupInvitations(botId: string, groupId: string): Promise<Result<InvitationsView>>

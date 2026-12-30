@@ -104,8 +104,8 @@ export function JoinGroupDialog({ onJoined, onClose }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [preview, setPreview] = useState<JoinPreviewView | null>(null)
-  const [choice, setChoice] = useState<JoinChoice>({ botId: "", agents: [], justMe: false })
-  const [allowPrivate, setAllowPrivate] = useState(false)
+  const [choice, setChoice] = useState<JoinChoice>({ botId: "", agents: [], justMe: true })
+  const allowPrivate = true
 
   const read = async (source: { mode: "clipboard" } | { mode: "text"; code: string }): Promise<void> => {
     setBusy(true); setError(null)
@@ -114,7 +114,7 @@ export function JoinGroupDialog({ onJoined, onClose }: Props) {
     if (!result.ok) { setError(engineWords(result.error.message)); return }
     if (result.value.status === "empty") { setError(result.value.reason); return }
     setPreview(result.value.preview)
-    setChoice({ botId: result.value.preview.botId, agents: [], justMe: false })
+    setChoice({ botId: result.value.preview.botId, agents: [], justMe: true })
   }
   const accept = async (): Promise<void> => {
     if (preview === null) return
@@ -135,21 +135,20 @@ export function JoinGroupDialog({ onJoined, onClose }: Props) {
     return <JoinConsentCard preview={preview} choice={choice} busy={busy} error={error} onChoice={setChoice} onAccept={() => { void accept() }} onDecline={() => { void decline() }} onClose={onClose} />
   }
   return (
-    <Modal title="Join with an invitation" busy={busy} onClose={onClose}>
-      <p className="muted">Someone invited you to a group of people. Copy the invitation code they sent you, then press the button: Flybots reads it from the clipboard and shows what you would be joining. Nothing is joined until you say so.</p>
+    <Modal title="加入团队" busy={busy} onClose={onClose}>
+      <p className="muted">粘贴团队名片（<code>vxgi1_…</code>）或从剪贴板读取，确认后即可直接进入同一个团队群聊。</p>
       <div className="choices">
-        <button type="button" className="primary" disabled={busy} onClick={() => { void read({ mode: "clipboard" }) }}>Read the code from the clipboard</button>
+        <button type="button" className="primary" disabled={busy} onClick={() => { void read({ mode: "clipboard" }) }}>从剪贴板读取</button>
       </div>
       <label className="field">
-        <span>Or paste or type the code</span>
+        <span>或粘贴团队名片</span>
         <input autoFocus value={code} placeholder="vxgi1_…" spellCheck={false} autoComplete="off" disabled={busy} onChange={(event) => setCode(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && code.trim() !== "") void read({ mode: "text", code }) }} />
       </label>
-      <label className="toggle"><input type="checkbox" checked={allowPrivate} disabled={busy} onChange={(event) => setAllowPrivate(event.target.checked)} /><span>The address is on a private network and I know whose computer it is</span></label>
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       <div className="choices">
-        <button type="button" disabled={busy || code.trim() === ""} onClick={() => { void read({ mode: "text", code }) }}>Show the invitation</button>
-        <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" disabled={busy || code.trim() === ""} onClick={() => { void read({ mode: "text", code }) }}>查看团队</button>
+        <button type="button" disabled={busy} onClick={onClose}>取消</button>
       </div>
     </Modal>
   )

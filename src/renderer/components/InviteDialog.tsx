@@ -17,24 +17,41 @@ interface ViewProps {
   feedback: { tone: "ok" | "warn"; text: string } | null
   onExpiry(days: InviteExpiry): void
   onNote(note: string): void
-  onCreate(): void
+  onCreate(rotate?: boolean): void
   onCopy(): void
   onRevoke(invitationId: string): void
   onInviteContact?: ((contactId: string) => void) | undefined
   onClose(): void
 }
 
-/** The invitation dialog: 1-click invite from active Contacts (C4), plus fallback vxgi1_ invitation code & open invitations. */
+/** The invitation dialog: 1-click reusable Team Card, plus 1-click invite from active Contacts (C4). */
 export function InviteDialogView({
-  outcome, invitations, contacts = [], invitedContacts, expiry, note, busy, feedback,
-  onExpiry, onNote, onCreate, onCopy, onRevoke, onInviteContact, onClose,
+  outcome, invitations, contacts = [], invitedContacts, busy, feedback,
+  onCreate, onCopy, onRevoke, onInviteContact, onClose,
 }: ViewProps) {
   const activeContacts = contacts.filter((row) => row.state === "active")
   return (
-    <Modal title="邀请人进群" busy={busy} onClose={onClose}>
+    <Modal title="团队名片与邀请" busy={busy} onClose={onClose}>
+      <h3 className="card-title">团队名片（可多人重复加入）</h3>
+      {outcome?.status === "no_public_origin" ? (
+        <p className="note warn" role="alert">{outcome.reason}</p>
+      ) : (
+        <>
+          <p className="muted">一张团队名片可以发给所有人，加入后会自动进入同一个团队群聊。重置后旧名片立即失效。</p>
+          <div className="choices">
+            {outcome?.status === "ready" ? (
+              <button type="button" className="primary" disabled={busy} onClick={onCopy}>复制团队名片</button>
+            ) : (
+              <button type="button" className="primary" disabled={busy} onClick={() => onCreate(false)}>复制团队名片</button>
+            )}
+            <button type="button" disabled={busy} onClick={() => onCreate(true)}>重置团队名片</button>
+          </div>
+          {outcome?.status === "ready" && <p className="muted">指纹：<code>{outcome.fingerprint}</code> · 有效期至 {new Date(outcome.expiresAt).toLocaleDateString()}</p>}
+        </>
+      )}
       {activeContacts.length > 0 && onInviteContact !== undefined && (
         <section aria-label="邀请好友">
-          <h3 className="card-title">好友</h3>
+          <h3 className="card-title">拉好友进群</h3>
           <ul className="member-list">
             {activeContacts.map((contact) => {
               const sent = invitedContacts?.has(contact.contactId) === true
@@ -50,35 +67,14 @@ export function InviteDialogView({
           </ul>
         </section>
       )}
-      <h3 className="card-title">不是好友？用邀请码</h3>
-      {outcome?.status === "no_public_origin" ? (
-        <p className="note warn" role="alert">{outcome.reason}</p>
-      ) : outcome?.status === "ready" ? (
-        <>
-          <p>邀请码已生成，请私下发给对方。它只能用一次，<strong>{new Date(outcome.expiresAt).toLocaleString()}</strong> 前有效。</p>
-          <p className="muted">邀请码指纹：<code>{outcome.fingerprint}</code></p>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCopy}>复制邀请码</button></div>
-        </>
-      ) : (
-        <>
-          <label className="field">
-            <span>有效期</span>
-            <select aria-label="有效期" value={expiry} disabled={busy} onChange={(event) => onExpiry(Number(event.target.value) as InviteExpiry)}>
-              {INVITE_EXPIRIES.map((item) => <option key={item.days} value={item.days}>{item.days} 天</option>)}
-            </select>
-          </label>
-          <label className="field"><span>附言（可不填）</span><input value={note} maxLength={200} disabled={busy} onChange={(event) => onNote(event.target.value)} /></label>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCreate}>生成邀请码</button></div>
-        </>
-      )}
       {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      <h3 className="card-title">邀请码记录</h3>
-      {invitations === null ? <p className="muted" role="status">正在读取…</p> : invitations.length === 0 ? <p className="muted">还没有邀请码。</p> : (
+      <h3 className="card-title">已发出的名片</h3>
+      {invitations === null ? <p className="muted" role="status">正在读取…</p> : invitations.length === 0 ? <p className="muted">还没有团队名片。</p> : (
         <ul className="member-list">
           {invitations.map((item) => (
             <li key={item.invitationId} className="member-row" data-state={item.state}>
-              <span className="member-name">{STATE_WORDS[item.state]}{item.byYou ? " · 我发的" : ""} · {new Date(item.expiresAt).toLocaleDateString()} 到期{item.note !== null && <span className="muted"> — “{item.note}”</span>}</span>
-              {item.state === "open" && <button type="button" className="quiet" disabled={busy} aria-label="撤回邀请码" onClick={() => onRevoke(item.invitationId)}>撤回</button>}
+              <span className="member-name">{item.reusable ? "可重复" : "一次性"} · {STATE_WORDS[item.state]}{item.useCount !== undefined ? ` · 已加入 ${item.useCount} 人` : ""}{item.byYou ? " · 我发的" : ""} · {new Date(item.expiresAt).toLocaleDateString()} 到期{item.note !== null && <span className="muted"> — “{item.note}”</span>}</span>
+              {item.state === "open" && <button type="button" className="quiet" disabled={busy} aria-label="撤回名片" onClick={() => onRevoke(item.invitationId)}>撤回</button>}
             </li>
           ))}
         </ul>
@@ -139,7 +135,20 @@ export function InviteDialog({ botId, groupId, onClose }: Props) {
           }
         })()
       }}
-      onCreate={() => { void (async () => { setBusy(true); setFeedback(null); const r = await window.flybots.inviteToGroup(botId, groupId, { expiresInDays: expiry, ...(note.trim() === "" ? {} : { note: note.trim() }) }); setBusy(false); if (r.ok) { setOutcome(r.value); await readList() } else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
+      onCreate={(rotate) => {
+        void (async () => {
+          setBusy(true); setFeedback(null)
+          const r = await window.flybots.inviteToGroup(botId, groupId, { reusable: true, ...(rotate ? { rotate: true } : {}), ...(note.trim() === "" ? {} : { note: note.trim() }) })
+          if (!r.ok) { setBusy(false); setFeedback({ tone: "warn", text: engineWords(r.error.message) }); return }
+          setOutcome(r.value)
+          if (r.value.status === "ready") {
+            const copied = await window.flybots.copyGroupInvite(r.value.handle)
+            setFeedback(copied.ok ? { tone: "ok", text: rotate ? "已重置并复制新的团队名片。" : "团队名片已复制，发送给对方即可加入群聊。" } : { tone: "warn", text: engineWords(copied.error.message) })
+          }
+          setBusy(false)
+          await readList()
+        })()
+      }}
       onCopy={() => { if (outcome?.status !== "ready") return; void (async () => { setBusy(true); const r = await window.flybots.copyGroupInvite(outcome.handle); setBusy(false); setFeedback(r.ok ? { tone: "ok", text: "邀请码已复制。" } : { tone: "warn", text: engineWords(r.error.message) }) })() }}
       onRevoke={(id) => { void (async () => { setBusy(true); const r = await window.flybots.revokeGroupInvitation(botId, groupId, id); setBusy(false); if (r.ok) setInvitations(r.value.invitations); else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
     />

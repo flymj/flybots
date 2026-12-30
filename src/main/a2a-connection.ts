@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { X509Certificate } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:net"
@@ -12,7 +13,63 @@ import { createPinnedFetch, type A2aLookup } from "./a2a-dial.ts"
 
 export const A2A_PORT = 47822
 export const A2A_PIN = /^[a-f0-9]{64}$/u
+export const A2A_CARD_PREFIX = "vxa1_"
 export interface A2aConnection { name: string; agentUrl: string; key: string; pin: string }
+export interface P2pA2aCard { name: string; agentId: string; engineId: string; publicKey: string; relayUrl: string; relayCertPin?: string; key: string; cardUrl: string; raw: string }
+
+const ENGINE_ID_RE = /^eng_[A-Za-z0-9_-]{22}$/u
+const AGENT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/u
+const BEARER_KEY_RE = /^vlu_[A-Za-z0-9_-]{43}$/u
+
+export function wrongCardTypeError(text: string): AgentApiError | null {
+  const trimmed = text.trim()
+  if (trimmed.startsWith("vxc1_")) return new AgentApiError("invalid_request", "这是一张好友名片，请到「联系人」里添加。", 0)
+  if (trimmed.startsWith("vxgi1_")) return new AgentApiError("invalid_request", "这是一张团队名片，请到「群聊 → 加入团队」里添加。", 0)
+  return null
+}
+
+export function readA2aCard(text: string): P2pA2aCard | null {
+  const code = text.trim().replace(/\s+/gu, "")
+  if (!code.startsWith(A2A_CARD_PREFIX)) return null
+  const invalid = () => new AgentApiError("invalid_request", "Agent 名片不完整或已损坏，请让对方重新复制。", 0)
+  if (code.length > 4_096) throw invalid()
+  const rest = code.slice(A2A_CARD_PREFIX.length)
+  const cut = rest.lastIndexOf("_")
+  if (cut < 1) throw invalid()
+  const payload = rest.slice(0, cut)
+  const sum = rest.slice(cut + 1)
+  if (!/^[A-Za-z0-9_-]+$/u.test(payload) || !/^[0-9a-f]{8}$/u.test(sum)) throw invalid()
+  const expected = createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 8)
+  if (expected !== sum) throw invalid()
+  let parsed: Record<string, unknown>
+  try { parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown> } catch { throw invalid() }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || parsed.v !== 1) throw invalid()
+  const { n, a, e, k, r, rp, t } = parsed
+  if (typeof n !== "string" || n.trim() === "" || n.trim().length > 80) throw invalid()
+  if (typeof a !== "string" || !AGENT_ID_RE.test(a)) throw invalid()
+  if (typeof e !== "string" || !ENGINE_ID_RE.test(e)) throw invalid()
+  if (typeof k !== "string" || k.length < 32 || k.length > 128) throw invalid()
+  if (typeof r !== "string" || r.trim() === "") throw invalid()
+  if (rp !== undefined && (typeof rp !== "string" || !A2A_PIN.test(rp.toLowerCase()))) throw invalid()
+  if (typeof t !== "string" || !BEARER_KEY_RE.test(t)) throw invalid()
+  let relayUrl: string
+  try {
+    const u = new URL(r)
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw invalid()
+    relayUrl = `${u.protocol}//${u.host}`
+  } catch { throw invalid() }
+  return {
+    name: n.trim(),
+    agentId: a,
+    engineId: e,
+    publicKey: k,
+    relayUrl,
+    ...(typeof rp === "string" ? { relayCertPin: rp.toLowerCase() } : {}),
+    key: t,
+    cardUrl: `vxp2p://${e}/a2a/agents/${encodeURIComponent(a)}`,
+    raw: code,
+  }
+}
 
 /** A QCA Forward agent-card URL pasted into the Share import is a real misuse: the card's RPC address hides in
  *  `supportedInterfaces`, it authenticates with the Qoder PAT and has no certificate pin, so the generic A2A

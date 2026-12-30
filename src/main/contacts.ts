@@ -259,11 +259,17 @@ export class Contacts {
 
   // ---------------------------------------------------------------- my card
 
-  /** Makes a contact card on this computer's VoxLoom. The card stays here; the page gets a handle and a fingerprint to recognise it by. */
-  async createCard(input: { note?: string; expiresInDays?: number }): Promise<ContactCardOutcome> {
-    const days = input.expiresInDays ?? CONTACT_DAYS.default
+  /** Makes a contact card on this computer's VoxLoom. Defaults to reusable + instant mutual friend until rotated or revoked. */
+  async createCard(input: { note?: string; expiresInDays?: number; reusable?: boolean; rotate?: boolean }): Promise<ContactCardOutcome> {
+    const reusable = input.reusable !== false
+    const days = input.expiresInDays ?? (reusable ? undefined : CONTACT_DAYS.default)
     try {
-      const made = await this.#call((backend) => backend.createContactInvite?.({ ...(input.note === undefined || input.note === "" ? {} : { note: input.note }), expiresInDays: days }))
+      const made = await this.#call((backend) => backend.createContactInvite?.({
+        ...(input.note === undefined || input.note === "" ? {} : { note: input.note }),
+        ...(days === undefined ? {} : { expiresInDays: days }),
+        ...(reusable ? { reusable: true, friend: true } : {}),
+        ...(input.rotate === true ? { rotate: true } : {}),
+      }))
       if (!CONTACT_CODE.test(made.code)) throw new AgentApiError("internal_error", "The engine answered with a contact card this app cannot read.", 0)
       const handle = this.#hold({ code: made.code, kind: "card", allowPrivate: false })
       return { status: "ready", handle, yourFingerprint: await this.#yourFingerprint(), inviteId: made.inviteId, expiresAt: seqOf(made.expiresAt) }
@@ -313,6 +319,8 @@ export class Contacts {
     const raw = source.mode === "clipboard" ? await this.#o.clipboard.readText() : source.code
     const code = raw.trim().replace(/\s+/gu, "")
     if (code === "") return { status: "empty", reason: source.mode === "clipboard" ? "The clipboard is empty. Copy the contact card first, then press the button again." : "Paste or type the contact card first." }
+    if (code.startsWith("vxa1_")) throw new AgentApiError("invalid_request", "这是一张 Agent 名片，请到「网络 → 导入 Agent」里添加。", 0, "invalid_code")
+    if (code.startsWith("vxgi1_")) throw new AgentApiError("invalid_request", "这是一张团队名片，请到「群聊 → 加入团队」里添加。", 0, "invalid_code")
     if (!CONTACT_CODE.test(code)) throw new AgentApiError("invalid_request", CONTACT_REFUSALS.invalid_code!, 0, "invalid_code")
     const preview = await this.#call((backend) => backend.previewContactCard?.(code))
     const handle = this.#hold({ code, kind: "preview", allowPrivate: preview.privateAddress === true })

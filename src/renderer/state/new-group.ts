@@ -146,7 +146,7 @@ export const nameProblem = (name: string): string | null => {
   return trimmed.length > NAME_MAX ? `群名最多 ${NAME_MAX} 个字。` : null
 }
 
-export const canCreate = (state: NewGroupDialog): boolean => state.phase === "form" && state.name.trim() !== "" && nameProblem(state.name) === null && state.picked.length + state.friends.length >= 1
+export const canCreate = (state: NewGroupDialog): boolean => state.phase === "form" && state.name.trim() !== "" && nameProblem(state.name) === null
 
 /** The facilitator the dialog will send: the chosen one while it is still picked, else the first picked Agent. */
 export const facilitatorOf = (state: NewGroupDialog): string | null => (state.facilitator !== null && state.picked.includes(state.facilitator) ? state.facilitator : state.picked[0] ?? null)
@@ -155,7 +155,7 @@ export const facilitatorOf = (state: NewGroupDialog): string | null => (state.fa
 export function createPayload(state: NewGroupDialog, choices: readonly AgentChoice[]): { name: string; agents: AgentTarget[]; routing?: GroupRoutingView } | null {
   const byKey = new Map(choices.map((choice) => [choice.key, choice]))
   const agents = state.picked.flatMap((key) => { const row = byKey.get(key); return row?.disabled === null && row.target !== null ? [row.target] : [] })
-  if (agents.length + state.friends.length === 0 || agents.length !== state.picked.length) return null
+  if (agents.length !== state.picked.length) return null
   const name = state.name.trim()
   if (agents.length === 0) return { name, agents }
   // Free conversation is chosen on purpose, with one Agent too; otherwise one Agent needs no routing (the engine answers every message with it).

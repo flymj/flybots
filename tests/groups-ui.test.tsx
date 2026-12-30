@@ -120,7 +120,7 @@ describe("New group dialog", () => {
     expect(view(alone, { friends })).toMatch(/<input type="checkbox" checked=""\/>(?:(?!<\/label>).)*Bob/su)
     expect(view(alone, { friends })).not.toMatch(/<button class="primary" disabled="">/u)
     expect(createPayload(alone, choices)).toEqual({ name: "Trip", agents: [] })
-    expect(createPayload(dialog({ type: "name", value: "Trip" }), choices)).toBeNull()
+    expect(createPayload(dialog({ type: "name", value: "Trip" }), choices)).toEqual({ name: "Trip", agents: [] })
     expect(view(dialog(), { friends: null })).toContain("群聊得放在你账号所在的电脑上")
     expect(view(dialog())).not.toContain("好友")
     expect(withHost(alone, "srv").friends).toEqual([])

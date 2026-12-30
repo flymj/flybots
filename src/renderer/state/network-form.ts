@@ -38,15 +38,19 @@ export function checkProxy(form: ProxyForm): Checked<ProxySettings> {
 }
 
 export function relayForm(view: P2pRelayView | undefined): RelayForm {
-  return { enabled: view?.enabled ?? false, url: view?.url ?? "", pin: view?.certPin ?? "" }
+  return { enabled: view?.enabled ?? false, url: view?.mode === "local" && !view.enabled ? "" : (view?.url ?? ""), pin: view?.certPin ?? "" }
 }
 export function checkRelay(form: RelayForm): Checked<{ enabled: boolean; url: string | null; certPin: string | null }> {
-  const url = checkP2pRelayUrl(form.url.trim() || null)
-  if (!url.ok) return refused("中继地址要以 https:// 或 wss:// 开头，里面不能带用户名、密码和参数。")
-  if (form.enabled && url.value === undefined) return refused("开启中继前，请先填写中继地址。")
+  const raw = form.url.trim()
+  if (raw === "") {
+    return { ok: true, value: { enabled: false, url: null, certPin: null } }
+  }
+  const normalizedInput = /^[a-z][a-z0-9+.-]*:\/\//iu.test(raw) ? raw : `http://${raw}`
+  const url = checkP2pRelayUrl(normalizedInput)
+  if (!url.ok) return refused("请输入有效的 IP 或域名（支持 http://、https://，不能带用户名、密码、路径或参数）。")
   const pin = checkP2pRelayCertPin(form.pin.trim() || null)
   if (!pin.ok) return refused("证书指纹是 64 位的 SHA-256 十六进制字符。")
-  return { ok: true, value: { enabled: form.enabled, url: url.value ?? null, certPin: pin.value ?? null } }
+  return { ok: true, value: { enabled: true, url: url.value ?? null, certPin: pin.value ?? null } }
 }
 
 /** What the engine is doing now; `restart` when it still runs on the settings from before. */
@@ -62,7 +66,10 @@ export function lanState(view: A2aSharingView): LiveState {
   }
 }
 export function relayState(view: P2pRelayView | undefined): LiveState {
+  if (view?.enabled && view.mode === "local") return { text: "重启后生效", restart: true }
+  if (!view?.enabled && view?.mode === "external") return { text: "重启后切换为本机中转", restart: true }
+  if (view?.mode === "local") return { text: view.url ? `本机中转（已自动开启）：${view.url}` : "本机中转（已自动开启）", restart: false }
   if (view?.connected) return { text: "已连接", restart: false }
   if (view?.configured) return { text: "正在重连", restart: false }
-  return view?.enabled ? { text: "重启后开启", restart: true } : { text: "未开启", restart: false }
+  return view?.enabled ? { text: "重启后生效", restart: true } : { text: "默认使用本机中转", restart: false }
 }

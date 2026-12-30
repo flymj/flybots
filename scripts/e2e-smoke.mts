@@ -123,13 +123,8 @@ async function caseSettings(): Promise<void> {
     check((await names(".sidebar-menu .row:visible")).replace(",待确认", "") === expected, "the sidebar names each place once")
     if (desktopLinks) {
       await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "联系人", exact: true }).click()
-      await page.locator(".ct-tabs").getByRole("button", { name: "Agent links", exact: true }).click()
-      const links = page.getByRole("region", { name: "Agent links", exact: true })
-      await links.getByText("Add connections from Agents → Import").waitFor()
-      check(await links.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "Agent links fits at 800×600")
-      await page.locator(".ct-tabs").getByRole("button", { name: "好友" }).click()
-      await page.locator(".ct-tabs").getByRole("button", { name: "Agent links", exact: true }).click()
-      await links.waitFor()
+      await page.getByRole("region", { name: "联系人", exact: true }).waitFor()
+      check((await page.locator(".ct-tabs").getByRole("button", { name: "Agent links", exact: true }).count()) === 0, "Agent links tab is hidden when no legacy pm: links exist")
       await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "会话", exact: true }).click()
     }
     await openPage(page, "通用")

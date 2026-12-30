@@ -2,14 +2,14 @@
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
 var __require = import.meta.require;
 
-// node_modules/qrcode/lib/can-promise.js
+// ../voxloom/node_modules/qrcode/lib/can-promise.js
 var require_can_promise = __commonJS(function(exports, module) {
   module.exports = function() {
     return typeof Promise === "function" && Promise.prototype && Promise.prototype.then;
   };
 });
 
-// node_modules/qrcode/lib/core/utils.js
+// ../voxloom/node_modules/qrcode/lib/core/utils.js
 var require_utils = __commonJS(function(exports) {
   var toSJISFunction;
   var CODEWORDS_COUNT = [
@@ -87,7 +87,7 @@ var require_utils = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/error-correction-level.js
+// ../voxloom/node_modules/qrcode/lib/core/error-correction-level.js
 var require_error_correction_level = __commonJS(function(exports) {
   exports.L = { bit: 1 };
   exports.M = { bit: 0 };
@@ -130,7 +130,7 @@ var require_error_correction_level = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/bit-buffer.js
+// ../voxloom/node_modules/qrcode/lib/core/bit-buffer.js
 var require_bit_buffer = __commonJS(function(exports, module) {
   function BitBuffer() {
     this.buffer = [];
@@ -163,7 +163,7 @@ var require_bit_buffer = __commonJS(function(exports, module) {
   module.exports = BitBuffer;
 });
 
-// node_modules/qrcode/lib/core/bit-matrix.js
+// ../voxloom/node_modules/qrcode/lib/core/bit-matrix.js
 var require_bit_matrix = __commonJS(function(exports, module) {
   function BitMatrix(size) {
     if (!size || size < 1) {
@@ -191,7 +191,7 @@ var require_bit_matrix = __commonJS(function(exports, module) {
   module.exports = BitMatrix;
 });
 
-// node_modules/qrcode/lib/core/alignment-pattern.js
+// ../voxloom/node_modules/qrcode/lib/core/alignment-pattern.js
 var require_alignment_pattern = __commonJS(function(exports) {
   var getSymbolSize = require_utils().getSymbolSize;
   exports.getRowColCoords = function getRowColCoords(version) {
@@ -223,7 +223,7 @@ var require_alignment_pattern = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/finder-pattern.js
+// ../voxloom/node_modules/qrcode/lib/core/finder-pattern.js
 var require_finder_pattern = __commonJS(function(exports) {
   var getSymbolSize = require_utils().getSymbolSize;
   var FINDER_PATTERN_SIZE = 7;
@@ -237,7 +237,7 @@ var require_finder_pattern = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/mask-pattern.js
+// ../voxloom/node_modules/qrcode/lib/core/mask-pattern.js
 var require_mask_pattern = __commonJS(function(exports) {
   exports.Patterns = {
     PATTERN000: 0,
@@ -386,7 +386,7 @@ var require_mask_pattern = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/error-correction-code.js
+// ../voxloom/node_modules/qrcode/lib/core/error-correction-code.js
 var require_error_correction_code = __commonJS(function(exports) {
   var ECLevel = require_error_correction_level();
   var EC_BLOCKS_TABLE = [
@@ -743,7 +743,7 @@ var require_error_correction_code = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/galois-field.js
+// ../voxloom/node_modules/qrcode/lib/core/galois-field.js
 var require_galois_field = __commonJS(function(exports) {
   var EXP_TABLE = new Uint8Array(512);
   var LOG_TABLE = new Uint8Array(256);
@@ -776,7 +776,7 @@ var require_galois_field = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/polynomial.js
+// ../voxloom/node_modules/qrcode/lib/core/polynomial.js
 var require_polynomial = __commonJS(function(exports) {
   var GF = require_galois_field();
   exports.mul = function mul2(p1, p2) {
@@ -811,7 +811,7 @@ var require_polynomial = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/reed-solomon-encoder.js
+// ../voxloom/node_modules/qrcode/lib/core/reed-solomon-encoder.js
 var require_reed_solomon_encoder = __commonJS(function(exports, module) {
   var Polynomial = require_polynomial();
   function ReedSolomonEncoder(degree) {
@@ -842,14 +842,14 @@ var require_reed_solomon_encoder = __commonJS(function(exports, module) {
   module.exports = ReedSolomonEncoder;
 });
 
-// node_modules/qrcode/lib/core/version-check.js
+// ../voxloom/node_modules/qrcode/lib/core/version-check.js
 var require_version_check = __commonJS(function(exports) {
   exports.isValid = function isValid(version) {
     return !isNaN(version) && version >= 1 && version <= 40;
   };
 });
 
-// node_modules/qrcode/lib/core/regex.js
+// ../voxloom/node_modules/qrcode/lib/core/regex.js
 var require_regex = __commonJS(function(exports) {
   var numeric = "[0-9]+";
   var alphanumeric = "[A-Z $%*+\\-./:]+";
@@ -876,7 +876,7 @@ var require_regex = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/mode.js
+// ../voxloom/node_modules/qrcode/lib/core/mode.js
 var require_mode = __commonJS(function(exports) {
   var VersionCheck = require_version_check();
   var Regex = require_regex();
@@ -963,7 +963,7 @@ var require_mode = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/version.js
+// ../voxloom/node_modules/qrcode/lib/core/version.js
 var require_version = __commonJS(function(exports) {
   var Utils = require_utils();
   var ECCode = require_error_correction_code();
@@ -1058,7 +1058,7 @@ var require_version = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/format-info.js
+// ../voxloom/node_modules/qrcode/lib/core/format-info.js
 var require_format_info = __commonJS(function(exports) {
   var Utils = require_utils();
   var G15 = 1 << 10 | 1 << 8 | 1 << 5 | 1 << 4 | 1 << 2 | 1 << 1 | 1 << 0;
@@ -1074,7 +1074,7 @@ var require_format_info = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/numeric-data.js
+// ../voxloom/node_modules/qrcode/lib/core/numeric-data.js
 var require_numeric_data = __commonJS(function(exports, module) {
   var Mode = require_mode();
   function NumericData(data) {
@@ -1107,7 +1107,7 @@ var require_numeric_data = __commonJS(function(exports, module) {
   module.exports = NumericData;
 });
 
-// node_modules/qrcode/lib/core/alphanumeric-data.js
+// ../voxloom/node_modules/qrcode/lib/core/alphanumeric-data.js
 var require_alphanumeric_data = __commonJS(function(exports, module) {
   var Mode = require_mode();
   var ALPHA_NUM_CHARS = [
@@ -1184,7 +1184,7 @@ var require_alphanumeric_data = __commonJS(function(exports, module) {
   module.exports = AlphanumericData;
 });
 
-// node_modules/qrcode/lib/core/byte-data.js
+// ../voxloom/node_modules/qrcode/lib/core/byte-data.js
 var require_byte_data = __commonJS(function(exports, module) {
   var Mode = require_mode();
   function ByteData(data) {
@@ -1212,7 +1212,7 @@ var require_byte_data = __commonJS(function(exports, module) {
   module.exports = ByteData;
 });
 
-// node_modules/qrcode/lib/core/kanji-data.js
+// ../voxloom/node_modules/qrcode/lib/core/kanji-data.js
 var require_kanji_data = __commonJS(function(exports, module) {
   var Mode = require_mode();
   var Utils = require_utils();
@@ -1248,7 +1248,7 @@ var require_kanji_data = __commonJS(function(exports, module) {
   module.exports = KanjiData;
 });
 
-// node_modules/dijkstrajs/dijkstra.js
+// ../voxloom/node_modules/dijkstrajs/dijkstra.js
 var require_dijkstra = __commonJS(function(exports, module) {
   var dijkstra = {
     single_source_shortest_paths: function(graph, s, d) {
@@ -1333,7 +1333,7 @@ var require_dijkstra = __commonJS(function(exports, module) {
   }
 });
 
-// node_modules/qrcode/lib/core/segments.js
+// ../voxloom/node_modules/qrcode/lib/core/segments.js
 var require_segments = __commonJS(function(exports) {
   var Mode = require_mode();
   var NumericData = require_numeric_data();
@@ -1517,7 +1517,7 @@ var require_segments = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/core/qrcode.js
+// ../voxloom/node_modules/qrcode/lib/core/qrcode.js
 var require_qrcode = __commonJS(function(exports) {
   var Utils = require_utils();
   var ECLevel = require_error_correction_level();
@@ -1777,7 +1777,7 @@ var require_qrcode = __commonJS(function(exports) {
   };
 });
 
-// node_modules/pngjs/lib/chunkstream.js
+// ../voxloom/node_modules/pngjs/lib/chunkstream.js
 var require_chunkstream = __commonJS(function(exports, module) {
   var util = __require("util");
   var Stream = __require("stream");
@@ -1909,7 +1909,7 @@ var require_chunkstream = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/interlace.js
+// ../voxloom/node_modules/pngjs/lib/interlace.js
 var require_interlace = __commonJS(function(exports) {
   var imagePasses = [
     {
@@ -1982,7 +1982,7 @@ var require_interlace = __commonJS(function(exports) {
   };
 });
 
-// node_modules/pngjs/lib/paeth-predictor.js
+// ../voxloom/node_modules/pngjs/lib/paeth-predictor.js
 var require_paeth_predictor = __commonJS(function(exports, module) {
   module.exports = function paethPredictor(left, above, upLeft) {
     let paeth = left + above - upLeft;
@@ -1999,7 +1999,7 @@ var require_paeth_predictor = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/filter-parse.js
+// ../voxloom/node_modules/pngjs/lib/filter-parse.js
 var require_filter_parse = __commonJS(function(exports, module) {
   var interlaceUtils = require_interlace();
   var paethPredictor = require_paeth_predictor();
@@ -2134,7 +2134,7 @@ var require_filter_parse = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/filter-parse-async.js
+// ../voxloom/node_modules/pngjs/lib/filter-parse-async.js
 var require_filter_parse_async = __commonJS(function(exports, module) {
   var util = __require("util");
   var ChunkStream = require_chunkstream();
@@ -2157,7 +2157,7 @@ var require_filter_parse_async = __commonJS(function(exports, module) {
   util.inherits(FilterAsync, ChunkStream);
 });
 
-// node_modules/pngjs/lib/constants.js
+// ../voxloom/node_modules/pngjs/lib/constants.js
 var require_constants = __commonJS(function(exports, module) {
   module.exports = {
     PNG_SIGNATURE: [137, 80, 78, 71, 13, 10, 26, 10],
@@ -2184,7 +2184,7 @@ var require_constants = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/crc.js
+// ../voxloom/node_modules/pngjs/lib/crc.js
 var require_crc = __commonJS(function(exports, module) {
   var crcTable = [];
   (function() {
@@ -2221,7 +2221,7 @@ var require_crc = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/parser.js
+// ../voxloom/node_modules/pngjs/lib/parser.js
 var require_parser = __commonJS(function(exports, module) {
   var constants = require_constants();
   var CrcCalculator = require_crc();
@@ -2438,7 +2438,7 @@ var require_parser = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/bitmapper.js
+// ../voxloom/node_modules/pngjs/lib/bitmapper.js
 var require_bitmapper = __commonJS(function(exports) {
   var interlaceUtils = require_interlace();
   var pixelBppMapper = [
@@ -2649,7 +2649,7 @@ var require_bitmapper = __commonJS(function(exports) {
   };
 });
 
-// node_modules/pngjs/lib/format-normaliser.js
+// ../voxloom/node_modules/pngjs/lib/format-normaliser.js
 var require_format_normaliser = __commonJS(function(exports, module) {
   function dePalette(indata, outdata, width, height, palette) {
     let pxPos = 0;
@@ -2725,7 +2725,7 @@ var require_format_normaliser = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/parser-async.js
+// ../voxloom/node_modules/pngjs/lib/parser-async.js
 var require_parser_async = __commonJS(function(exports, module) {
   var util = __require("util");
   var zlib = __require("zlib");
@@ -2847,7 +2847,7 @@ var require_parser_async = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/bitpacker.js
+// ../voxloom/node_modules/pngjs/lib/bitpacker.js
 var require_bitpacker = __commonJS(function(exports, module) {
   var constants = require_constants();
   module.exports = function(dataIn, width, height, options) {
@@ -2976,7 +2976,7 @@ var require_bitpacker = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/filter-pack.js
+// ../voxloom/node_modules/pngjs/lib/filter-pack.js
 var require_filter_pack = __commonJS(function(exports, module) {
   var paethPredictor = require_paeth_predictor();
   function filterNone(pxData, pxPos, byteWidth, rawData, rawPos) {
@@ -3115,7 +3115,7 @@ var require_filter_pack = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/packer.js
+// ../voxloom/node_modules/pngjs/lib/packer.js
 var require_packer = __commonJS(function(exports, module) {
   var constants = require_constants();
   var CrcStream = require_crc();
@@ -3203,7 +3203,7 @@ var require_packer = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/packer-async.js
+// ../voxloom/node_modules/pngjs/lib/packer-async.js
 var require_packer_async = __commonJS(function(exports, module) {
   var util = __require("util");
   var Stream = __require("stream");
@@ -3236,7 +3236,7 @@ var require_packer_async = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/sync-inflate.js
+// ../voxloom/node_modules/pngjs/lib/sync-inflate.js
 var require_sync_inflate = __commonJS(function(exports, module) {
   var assert = __require("assert").ok;
   var zlib = __require("zlib");
@@ -3355,7 +3355,7 @@ var require_sync_inflate = __commonJS(function(exports, module) {
   exports.inflateSync = inflateSync;
 });
 
-// node_modules/pngjs/lib/sync-reader.js
+// ../voxloom/node_modules/pngjs/lib/sync-reader.js
 var require_sync_reader = __commonJS(function(exports, module) {
   var SyncReader = module.exports = function(buffer) {
     this._buffer = buffer;
@@ -3389,7 +3389,7 @@ var require_sync_reader = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/filter-parse-sync.js
+// ../voxloom/node_modules/pngjs/lib/filter-parse-sync.js
 var require_filter_parse_sync = __commonJS(function(exports) {
   var SyncReader = require_sync_reader();
   var Filter = require_filter_parse();
@@ -3409,7 +3409,7 @@ var require_filter_parse_sync = __commonJS(function(exports) {
   };
 });
 
-// node_modules/pngjs/lib/parser-sync.js
+// ../voxloom/node_modules/pngjs/lib/parser-sync.js
 var require_parser_sync = __commonJS(function(exports, module) {
   var hasSyncZlib = true;
   var zlib = __require("zlib");
@@ -3495,7 +3495,7 @@ var require_parser_sync = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/packer-sync.js
+// ../voxloom/node_modules/pngjs/lib/packer-sync.js
 var require_packer_sync = __commonJS(function(exports, module) {
   var hasSyncZlib = true;
   var zlib = __require("zlib");
@@ -3528,7 +3528,7 @@ var require_packer_sync = __commonJS(function(exports, module) {
   };
 });
 
-// node_modules/pngjs/lib/png-sync.js
+// ../voxloom/node_modules/pngjs/lib/png-sync.js
 var require_png_sync = __commonJS(function(exports) {
   var parse = require_parser_sync();
   var pack = require_packer_sync();
@@ -3540,7 +3540,7 @@ var require_png_sync = __commonJS(function(exports) {
   };
 });
 
-// node_modules/pngjs/lib/png.js
+// ../voxloom/node_modules/pngjs/lib/png.js
 var require_png = __commonJS(function(exports) {
   var util = __require("util");
   var Stream = __require("stream");
@@ -3664,7 +3664,7 @@ var require_png = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/utils.js
+// ../voxloom/node_modules/qrcode/lib/renderer/utils.js
 var require_utils2 = __commonJS(function(exports) {
   function hex2rgba(hex) {
     if (typeof hex === "number") {
@@ -3745,7 +3745,7 @@ var require_utils2 = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/png.js
+// ../voxloom/node_modules/qrcode/lib/renderer/png.js
 var require_png2 = __commonJS(function(exports) {
   var fs = __require("fs");
   var PNG = require_png().PNG;
@@ -3812,7 +3812,7 @@ var require_png2 = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/utf8.js
+// ../voxloom/node_modules/qrcode/lib/renderer/utf8.js
 var require_utf8 = __commonJS(function(exports) {
   var Utils = require_utils2();
   var BLOCK_CHAR = {
@@ -3877,7 +3877,7 @@ var require_utf8 = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/terminal/terminal.js
+// ../voxloom/node_modules/qrcode/lib/renderer/terminal/terminal.js
 var require_terminal = __commonJS(function(exports) {
   exports.render = function(qrData, options, cb) {
     const size = qrData.modules.size;
@@ -3906,7 +3906,7 @@ var require_terminal = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/terminal/terminal-small.js
+// ../voxloom/node_modules/qrcode/lib/renderer/terminal/terminal-small.js
 var require_terminal_small = __commonJS(function(exports) {
   var backgroundWhite = "\x1B[47m";
   var backgroundBlack = "\x1B[40m";
@@ -3965,7 +3965,7 @@ var require_terminal_small = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/terminal.js
+// ../voxloom/node_modules/qrcode/lib/renderer/terminal.js
 var require_terminal2 = __commonJS(function(exports) {
   var big = require_terminal();
   var small = require_terminal_small();
@@ -3977,7 +3977,7 @@ var require_terminal2 = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/svg-tag.js
+// ../voxloom/node_modules/qrcode/lib/renderer/svg-tag.js
 var require_svg_tag = __commonJS(function(exports) {
   var Utils = require_utils2();
   function getColorAttrib(color, attrib) {
@@ -4036,7 +4036,7 @@ var require_svg_tag = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/svg.js
+// ../voxloom/node_modules/qrcode/lib/renderer/svg.js
 var require_svg = __commonJS(function(exports) {
   var svgTagRenderer = require_svg_tag();
   exports.render = svgTagRenderer.render;
@@ -4052,7 +4052,7 @@ var require_svg = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/renderer/canvas.js
+// ../voxloom/node_modules/qrcode/lib/renderer/canvas.js
 var require_canvas = __commonJS(function(exports) {
   var Utils = require_utils2();
   function clearCanvas(ctx, canvas, size) {
@@ -4105,7 +4105,7 @@ var require_canvas = __commonJS(function(exports) {
   };
 });
 
-// node_modules/qrcode/lib/browser.js
+// ../voxloom/node_modules/qrcode/lib/browser.js
 var require_browser = __commonJS(function(exports) {
   var canPromise = require_can_promise();
   var QRCode = require_qrcode();
@@ -4173,24 +4173,24 @@ var require_browser = __commonJS(function(exports) {
   });
 });
 
-// sdk/pm-link/helper.ts
+// ../voxloom/sdk/pm-link/helper.ts
 import { createInterface } from "readline";
 import { isAbsolute } from "path";
 
-// sdk/pm-link/execution.ts
+// ../voxloom/sdk/pm-link/execution.ts
 import { randomUUID as randomUUID2 } from "crypto";
 
-// sdk/pm-link/ledger.ts
+// ../voxloom/sdk/pm-link/ledger.ts
 import { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
 import { join } from "path";
 import { chmodSync as chmodSync2, mkdirSync as mkdirSync2 } from "fs";
 
-// src/groups/identity.ts
+// ../voxloom/src/groups/identity.ts
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 
-// src/storage/publish-exclusive.ts
+// ../voxloom/src/storage/publish-exclusive.ts
 import { closeSync, constants, fsyncSync, linkSync, openSync, writeSync } from "fs";
 var FSYNC_UNSUPPORTED_CODES = new Set(["EINVAL", "EOPNOTSUPP", "ENOTSUP", "EROFS", "EBADF"]);
 var LINK_UNSUPPORTED_CODES = new Set(["EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EINVAL"]);
@@ -4237,7 +4237,7 @@ function publishFileExclusive(temporaryPath, targetPath, content, mode = 384) {
   }
 }
 
-// src/groups/identity.ts
+// ../voxloom/src/groups/identity.ts
 import { dirname } from "path";
 var ENGINE_ID_PATTERN = /^eng_[A-Za-z0-9_-]{22}$/u;
 var KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
@@ -4302,7 +4302,7 @@ function canonicalJson(value) {
 var sha256Hex = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 var LINK_AUTH_WINDOW_MS = 5 * 60000;
 
-// src/p2p/crypto.ts
+// ../voxloom/src/p2p/crypto.ts
 import {
   createCipheriv,
   createDecipheriv,
@@ -4312,24 +4312,53 @@ import {
   hkdfSync,
   randomBytes as randomBytes2
 } from "crypto";
+import { isIP as isIP2 } from "net";
 
-// src/account-server/lan.ts
-var LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-var isLoopbackHost = (hostname) => LOOPBACK.has(hostname.toLowerCase());
-function isLanHost(hostname) {
-  const host = hostname.toLowerCase();
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/u.exec(host);
-  if (v4 !== null) {
-    const a = Number(v4[1]), b = Number(v4[2]);
-    return a === 10 || a === 11 || a === 30 || a === 33 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127;
-  }
-  if (host.startsWith("["))
-    return /^\[f[cd][0-9a-f]{2}:/u.test(host);
-  return !isLoopbackHost(host) && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9-]+)*$/u.test(host) && (!host.includes(".") || /\.(local|lan|internal|home\.arpa)$/u.test(host));
+// ../voxloom/src/accounts/personal-tools/net-policy.ts
+import { isIP } from "net";
+var LOOPBACK_NAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+function v4(ip) {
+  const parts = ip.split(".");
+  if (parts.length !== 4)
+    return null;
+  const out = parts.map((part) => /^\d{1,3}$/.test(part) ? Number(part) : NaN);
+  return out.some((n) => !Number.isInteger(n) || n < 0 || n > 255) ? null : out;
 }
-var plainHttpAllowed = (hostname) => isLoopbackHost(hostname) || isLanHost(hostname);
+function normalizeV6(ip) {
+  const bare = ip.replace(/^\[|\]$/g, "").toLowerCase();
+  const zone = bare.indexOf("%");
+  return zone === -1 ? bare : bare.slice(0, zone);
+}
+function isDisallowedSpecialAddress(ip) {
+  const bare = ip.replace(/^\[|\]$/g, "");
+  const kind = isIP(bare);
+  if (kind === 4) {
+    const p = v4(bare);
+    if (p === null)
+      return true;
+    const [a, b, c] = p;
+    return a === 0 || a === 169 && b === 254 || a >= 224 || a === 192 && b === 0 && (c === 0 || c === 2) || a === 198 && b === 51 && c === 100 || a === 203 && b === 0 && c === 113;
+  }
+  if (kind !== 6)
+    return true;
+  const n = normalizeV6(ip);
+  if (n.startsWith("::ffff:")) {
+    const mapped = n.slice(7);
+    return isIP(mapped) === 4 ? isDisallowedSpecialAddress(mapped) : true;
+  }
+  if (n === "::")
+    return true;
+  const head = Number.parseInt(n.split(":")[0] || "0", 16);
+  if (Number.isNaN(head))
+    return true;
+  if ((head & 65472) === 65152 || (head & 65472) === 65216 || (head & 65280) === 65280)
+    return true;
+  if (head === 8193 && (n.split(":")[1] || "") === "db8")
+    return true;
+  return false;
+}
 
-// src/accounts/personal-tools/a2a-tls.ts
+// ../voxloom/src/accounts/personal-tools/a2a-tls.ts
 import { createHash as createHash2, X509Certificate } from "crypto";
 function normalizeCertPin(raw) {
   const normalized = raw.trim().toLowerCase().replace(/:/g, "");
@@ -4356,7 +4385,7 @@ function verifyPinnedCertificate(rawDer, expectedPin, now = Date.now()) {
   return actualPin === expectedPin ? { ok: true } : { ok: false, reason: "pin_mismatch" };
 }
 
-// src/p2p/crypto.ts
+// ../voxloom/src/p2p/crypto.ts
 var P2P_ORIGIN_PREFIX = "vxp2p://";
 var P2P_AUTH_WINDOW_MS = 5 * 60000;
 var P2P_MAX_FRAME_BYTES = 512 * 1024;
@@ -4383,11 +4412,15 @@ function normalizeRelayUrl(raw) {
     return null;
   if (parsed.pathname !== "" && parsed.pathname !== "/")
     return null;
-  const host = parsed.hostname.toLowerCase();
+  const bareHost = parsed.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+  if (bareHost === "")
+    return null;
+  if (isIP2(bareHost) !== 0 && isDisallowedSpecialAddress(bareHost))
+    return null;
   if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
     return `https://${parsed.host}`;
   }
-  if ((parsed.protocol === "http:" || parsed.protocol === "ws:") && plainHttpAllowed(host)) {
+  if (parsed.protocol === "http:" || parsed.protocol === "ws:") {
     return `http://${parsed.host}`;
   }
   return null;
@@ -4475,10 +4508,10 @@ function decryptTunnelFrame(key, dir, seq, streamId, kind, encoded) {
   return Buffer.concat([decipher.update(body), decipher.final()]);
 }
 
-// sdk/pm-link/contracts.ts
+// ../voxloom/sdk/pm-link/contracts.ts
 var WORK_NETWORK = Object.freeze({ mode: "custom", url: "https://30.21.200.104:27443", certPin: "acd5aab0bcaee246a070a08380a4eb69e1f1f5f69eaa6fb4d3b057d75d881e8a" });
 
-// sdk/pm-link/work-certificate.ts
+// ../voxloom/sdk/pm-link/work-certificate.ts
 var WORK_CERTIFICATE = `-----BEGIN CERTIFICATE-----
 MIIERjCCAq6gAwIBAgIUG1nvJwtOM+NklYlqysH3+l6I88gwDQYJKoZIhvcNAQEL
 BQAwJDEiMCAGA1UEAwwZc2gwMWctc3d1MzQuZW5nLnQtaGVhZC5jbjAeFw0yNjEy
@@ -4506,7 +4539,7 @@ HYs7alKh8AqhWqERfCKKbXueac3yWnHXQBCnS0pWKotDv7H49132Afhj
 -----END CERTIFICATE-----
 `;
 
-// sdk/pm-link/policy.ts
+// ../voxloom/sdk/pm-link/policy.ts
 import tls from "tls";
 import { createHash as createHash3 } from "crypto";
 var OFFICIAL = "https://voxloom.cloud.run";
@@ -4617,7 +4650,7 @@ function initialNetwork(old) {
   }
 }
 
-// sdk/pm-link/ledger.ts
+// ../voxloom/sdk/pm-link/ledger.ts
 var terminal = (s) => ["completed", "failed", "cancelled", "rejected"].includes(s);
 function check(test, reason = "invalid_request") {
   if (!test)
@@ -4735,7 +4768,7 @@ class Ledger {
   }
 }
 
-// sdk/pm-link/execution.ts
+// ../voxloom/sdk/pm-link/execution.ts
 function authorize(db, grant) {
   check(db.role === "aerie", "not_authorized");
   const binding = db.bound(grant.route);
@@ -4840,7 +4873,7 @@ function settle(db, taskId, result) {
   });
 }
 
-// node_modules/qrcode/lib/server.js
+// ../voxloom/node_modules/qrcode/lib/server.js
 var canPromise = require_can_promise();
 var QRCode = require_qrcode();
 var PngRenderer = require_png2();
@@ -4908,13 +4941,13 @@ var $toDataURL = function toDataURL(text, opts, cb) {
   return render(renderer.renderToDataURL, text, params);
 };
 
-// sdk/pm-link/engine.ts
+// ../voxloom/sdk/pm-link/engine.ts
 import { randomUUID as randomUUID4 } from "crypto";
 
-// src/p2p/relay-client.ts
+// ../voxloom/src/p2p/relay-client.ts
 import tls2 from "tls";
 import { X509Certificate as X509Certificate2 } from "crypto";
-import { isIP } from "net";
+import { isIP as isIP3 } from "net";
 var DEFAULT_CONNECT_TIMEOUT_MS = 1e4;
 var DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
 var DEFAULT_HEARTBEAT_MS = 25000;
@@ -4935,7 +4968,7 @@ async function verifyRelayTlsPin(relayOrigin, certPin, timeoutMs) {
       host: bareHost,
       port,
       rejectUnauthorized: false,
-      ...isIP(bareHost) === 0 ? { servername: bareHost } : {}
+      ...isIP3(bareHost) === 0 ? { servername: bareHost } : {}
     });
     const timer = setTimeout(() => {
       socket.destroy();
@@ -5754,7 +5787,7 @@ class P2pRelayClient {
   }
 }
 
-// sdk/pm-link/protocol.ts
+// ../voxloom/sdk/pm-link/protocol.ts
 import { randomUUID as randomUUID3 } from "crypto";
 var tag = "fly.pm.v1";
 var base = "/api/pm-link/v1/";
@@ -5972,7 +6005,7 @@ async function inbound(db, req, peer) {
   }
 }
 
-// sdk/pm-link/engine.ts
+// ../voxloom/sdk/pm-link/engine.ts
 function decide(db, cmd) {
   db.bound(cmd.route);
   const task = db.get("tasks", id(cmd.taskId));
@@ -6227,6 +6260,20 @@ class PmEngine {
           }
           break;
         }
+        case "remove": {
+          const cid = id(cmd.contactId);
+          const link = db.get("links", cid);
+          check(link && (link.direction === "out" || link.state === "revoked"), "invalid_contact");
+          for (const task of db.all("tasks")) {
+            if (task.contactId === cid) {
+              db.drop("executions", task.id);
+              db.drop("tasks", task.id);
+            }
+          }
+          db.drop("links", cid);
+          db.log("remove", cid);
+          break;
+        }
         case "decide":
           decide(db, cmd);
           break;
@@ -6392,7 +6439,7 @@ class PmEngine {
   }
 }
 
-// sdk/pm-link/helper.ts
+// ../voxloom/sdk/pm-link/helper.ts
 process.umask(63);
 var engine;
 var timer;

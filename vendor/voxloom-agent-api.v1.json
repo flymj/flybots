@@ -611,7 +611,9 @@
     "createInviteFields": [
       "expiresInDays",
       "friend",
-      "note"
+      "note",
+      "reusable",
+      "rotate"
     ],
     "createdInviteKeys": [
       "code",
@@ -657,7 +659,8 @@
       "state"
     ],
     "inviteViewOptionalKeys": [
-      "note"
+      "note",
+      "reusable"
     ],
     "limits": {
       "contactsMax": 500,

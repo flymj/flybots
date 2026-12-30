@@ -175,15 +175,16 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
     )
     expect(render(false)).toContain(preview.fingerprint)
     expect(render(false)).not.toContain(preview.handle)
-    expect(render(false)).toMatch(/<button[^>]+disabled[^>]*>发送申请/)
-    expect(render(true)).not.toMatch(/<button[^>]+disabled[^>]*>发送申请/)
+    expect(render(false)).toMatch(/<button[^>]*>立即添加<\/button>/u)
+    expect(render(false)).not.toMatch(/<button[^>]+disabled[^>]*>立即添加/u)
     const mine = renderToStaticMarkup(
       <ShareCardDialogView cards={[]} expiry={7} note="" busy={false} feedback={null} onExpiry={noop} onNote={noop}
         onCreate={noop} onCopy={noop} onRevoke={noop} onClose={noop}
         outcome={{ status: "ready", handle: "do-not-render", inviteId: "ci_hidden", expiresAt: Date.now(), yourFingerprint: "1111:2222:3333:4444" }} />,
     )
     expect(mine).toContain("1111:2222:3333:4444")
-    expect(mine).toContain("复制名片")
+    expect(mine).toContain("复制我的名片")
+    expect(mine).toContain("重置名片")
     expect(mine).not.toContain("do-not-render")
     expect(mine).not.toContain("ci_hidden")
   })
@@ -227,10 +228,11 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
         onClose={() => undefined}
       />,
     )
-    expect(html).toContain("邀请好友")
+    expect(html).toContain("拉好友进群")
     expect(html).toContain("Bob")
     expect(html).not.toContain("Charlie")
-    expect(html).toContain("不是好友？用邀请码")
+    expect(html).toContain("团队名片（可多人重复加入）")
+    expect(html).toContain("复制团队名片")
   })
 
   test("NetworkPage offers a separate relay configuration in settings", () => {
@@ -242,7 +244,8 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
         readBots={async () => ({ ok: true, value: [] })}
       />,
     )
-    expect(html).toContain("跨网中继")
-    expect(html).toContain("启用中继")
+    expect(html).toContain("中转服务器")
+    expect(html).toContain("固定中转地址（可选）")
+    expect(html).toContain("局域网共享（旧版直连）")
   })
 })

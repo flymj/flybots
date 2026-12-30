@@ -79,7 +79,7 @@ describe("NetworkPage — agent grouping, invite sorting and navigation", () => 
     )
     for (const text of ["SLA大屎", "代码大屎", "我的分享", "已添加", "网络设置", "分享…", "收到外部消息时", "默认（Agent 下次对话时能看到）", "只记在“外部消息”里", "马上进入主对话"]) expect(html).toContain(text)
     // The forms are there but not shown, so a half-typed one survives a look at another tab.
-    expect(html).toMatch(/<div hidden="">.*局域网共享.*跨网中继.*代理/u)
+    expect(html).toMatch(/<div hidden="">.*中转服务器.*代理.*局域网共享（旧版直连）/u)
     expect(html).not.toContain("acct-1/sla")
   })
 
@@ -116,7 +116,8 @@ describe("the network forms check what is typed before it is sent", () => {
     expect(checkProxy({ mode: "direct", http: "junk", https: "", bypass: "" })).toEqual({ ok: true, value: { mode: "direct" } })
     expect(checkProxy({ mode: "manual", http: "http://127.0.0.1:7890", https: "", bypass: "" })).toEqual({ ok: true, value: { mode: "manual", httpProxy: "http://127.0.0.1:7890" } })
     expect(checkProxy({ mode: "manual", http: "http://a:b@host", https: "", bypass: "" })).toMatchObject({ ok: false })
-    expect(checkRelay({ enabled: true, url: "", pin: "" })).toMatchObject({ ok: false, message: expect.stringContaining("中继地址") })
+    expect(checkRelay({ enabled: true, url: "", pin: "" })).toEqual({ ok: true, value: { enabled: false, url: null, certPin: null } })
+    expect(checkRelay({ enabled: true, url: "http://user:pass@relay.example.com", pin: "" })).toMatchObject({ ok: false })
     expect(checkRelay({ enabled: false, url: "", pin: "" })).toEqual({ ok: true, value: { enabled: false, url: null, certPin: null } })
     expect(checkRelay({ enabled: true, url: "https://relay.example.com", pin: "abc" })).toMatchObject({ ok: false, message: expect.stringContaining("指纹") })
   })

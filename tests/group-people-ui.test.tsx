@@ -59,7 +59,7 @@ describe("controls, drafts, invite, words", () => {
     const no = renderToStaticMarkup(<InviteDialogView outcome={{ status: "no_public_origin", reason: NO_PUBLIC_ORIGIN }} invitations={[]} expiry={7} note="" busy={false} feedback={null} onExpiry={noop} onNote={noop} onCreate={noop} onCopy={noop} onRevoke={noop} onClose={noop} />)
     expect(no).toContain("Share Agents over A2A")
     const ready = renderToStaticMarkup(<InviteDialogView outcome={{ status: "ready", handle: "h", fingerprint: "aaaa:bbbb:cccc:dddd", invitationId: "i", expiresAt: 1 }} invitations={[{ invitationId: "i", state: "open", expiresAt: 1, note: null, byYou: true }]} expiry={7} note="" busy={false} feedback={null} onExpiry={noop} onNote={noop} onCreate={noop} onCopy={noop} onRevoke={noop} onClose={noop} />)
-    expect(ready).toContain("aaaa:bbbb:cccc:dddd"); expect(ready).toContain("复制邀请码"); expect(ready).toContain("撤回"); expect(ready).not.toContain("vxgi1")
+    expect(ready).toContain("aaaa:bbbb:cccc:dddd"); expect(ready).toContain("复制团队名片"); expect(ready).toContain("重置团队名片"); expect(ready).toContain("撤回"); expect(ready).not.toContain("vxgi1")
   })
   test("outcomes and waits of other people are words", () => {
     expect(turnOutcomeText("Bobs", "unavailable", "owner_offline")).toContain("主人的电脑不在线")

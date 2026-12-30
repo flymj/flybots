@@ -133,17 +133,45 @@ describe("AgentCreation.delete", () => {
     expect(decisions).toEqual([{ id: "chg-weird", decision: "reject" }])
   })
 
-  test("refuses non-owned and remote A2A Agents", async () => {
+  test("deletes Agents whose VoxLoom access is off/registered/public when callable.update is true, including imported kind: a2a", async () => {
+    for (const [access, kind] of [["off", "local"], ["registered", "local"], ["public", "local"], ["off", "a2a"]] as const) {
+      let enabled = true
+      const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
+      const bot = fakeVoxBot(LOCAL_VOXLOOM_ID, {
+        agents: async (): Promise<AgentInfo[]> => [{
+          ref: `owner/${kind}-${access}`,
+          ownerAccountId: "owner",
+          agentId: `${kind}-${access}`,
+          revision: 1,
+          name: `Agent-${kind}-${access}`,
+          access,
+          serviceProfile: "usage",
+          kind,
+          enabled,
+          callable: { submitTask: true, getTask: true, update: true },
+        }],
+        createChange: async ({ tool, args }) => {
+          calls.push({ tool, args: args ?? {} })
+          if (tool === "update_agent") {
+            enabled = false
+            return { change: { changeId: "chg-1", tool, state: "applied", tier: "direct", digest: "d1", items: [], outcome: null } as unknown as ChangeInfo }
+          }
+          return { change: { changeId: "chg-2", tool, state: "pending", tier: "confirm", digest: "d2", items: [{ key: "agent", label: `Agent Agent-${kind}-${access}`, before: "存在", after: "删除（无法恢复）" }], outcome: null } as unknown as ChangeInfo }
+        },
+        decideChange: async (id) => ({ changeId: id, state: "applied", outcome: null } as unknown as ChangeInfo),
+      })
+      const creation = new AgentCreation(new BackendRegistry([bot]))
+      await creation.delete({ botId: LOCAL_VOXLOOM_ID, ref: `owner/${kind}-${access}` })
+      expect(calls.map((c) => c.tool)).toEqual(["update_agent", "delete_agent"])
+    }
+  })
+
+  test("refuses non-owned Agents when callable.update is false and access is not owner", async () => {
     const bot = fakeVoxBot(LOCAL_VOXLOOM_ID, {
       agents: async (): Promise<AgentInfo[]> => [
         {
           ref: "other/shared", ownerAccountId: "other", agentId: "shared", revision: 1, name: "Shared",
           access: "registered", serviceProfile: "usage", kind: "local", enabled: true,
-          callable: { submitTask: true, getTask: true, update: false },
-        },
-        {
-          ref: "owner/remote", ownerAccountId: "owner", agentId: "remote", revision: 1, name: "Remote",
-          access: "owner", serviceProfile: "usage", kind: "a2a", enabled: true,
           callable: { submitTask: true, getTask: true, update: false },
         },
       ],
@@ -153,7 +181,6 @@ describe("AgentCreation.delete", () => {
 
     const creation = new AgentCreation(new BackendRegistry([bot]))
     await expect(creation.delete({ botId: LOCAL_VOXLOOM_ID, ref: "other/shared" })).rejects.toThrow(/Only the owner/u)
-    await expect(creation.delete({ botId: LOCAL_VOXLOOM_ID, ref: "owner/remote" })).rejects.toThrow(/remote A2A/u)
   })
 })
 

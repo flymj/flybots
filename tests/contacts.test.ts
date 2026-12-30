@@ -112,7 +112,10 @@ describe("contacts in the main process", () => {
     const made = await contacts.createCard({ note: "hi" })
     expect(made).toMatchObject({ status: "ready", handle: "handle000001", yourFingerprint: "aaaa:bbbb:cccc:dddd", inviteId: "ci_0123456789abcdef", expiresAt: 99 })
     expect(JSON.stringify(made)).not.toContain(CARD)
-    expect(calls).toContain('card {"note":"hi","expiresInDays":7}')
+    expect(calls).toContain('card {"note":"hi","reusable":true,"friend":true}')
+    const oneTime = await contacts.createCard({ note: "once", reusable: false })
+    expect(oneTime.status).toBe("ready")
+    expect(calls).toContain('card {"note":"once","expiresInDays":7}')
     await contacts.copyCard("handle000001")
     expect(copied).toEqual([CARD])
     contacts.discard("handle000001")
@@ -319,7 +322,9 @@ describe("contacts IPC", () => {
   test("C3 P2P relay URL/pin validation, settings persistence, and packagedEngineEnv pass-through", async () => {
     expect(checkP2pRelayUrl("wss://relay.example.com:47830")).toEqual({ ok: true, value: "https://relay.example.com:47830" })
     expect(checkP2pRelayUrl("ws://127.0.0.1:47830")).toEqual({ ok: true, value: "http://127.0.0.1:47830" })
-    expect(checkP2pRelayUrl("http://relay.example.com:47830").ok).toBe(false)
+    expect(checkP2pRelayUrl("http://relay.example.com:47830")).toEqual({ ok: true, value: "http://relay.example.com:47830" })
+    expect(checkP2pRelayUrl("http://0.0.0.0:47830").ok).toBe(false)
+    expect(checkP2pRelayUrl("http://169.254.169.254:47830").ok).toBe(false)
     expect(checkP2pRelayCertPin("AA".repeat(32))).toEqual({ ok: true, value: "aa".repeat(32) })
     expect(checkP2pRelayCertPin("not-a-pin").ok).toBe(false)
 
