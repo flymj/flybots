@@ -124,7 +124,10 @@ async function caseSettings(): Promise<void> {
     if (desktopLinks) {
       await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "联系人", exact: true }).click()
       await page.getByRole("region", { name: "联系人", exact: true }).waitFor()
-      check((await page.locator(".ct-tabs").getByRole("button", { name: "Agent links", exact: true }).count()) === 0, "Agent links tab is hidden when no legacy pm: links exist")
+      await page.locator(".ct-tabs").getByRole("button", { name: "Agent links", exact: true }).click()
+      const links = page.getByRole("region", { name: "Agent links (PM)", exact: true })
+      await links.waitFor()
+      check(await links.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "Agent links fits at 800×600")
       await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "会话", exact: true }).click()
     }
     await openPage(page, "通用")
