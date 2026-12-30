@@ -130,6 +130,7 @@ export const CHANNELS = {
   appStatus: "flybots:app.status",
   appPage: "flybots:app.page",
   pmLink: "flybots:pm-link",
+  pmHub: "flybots:pm-hub",
   unreadReport: "flybots:unread.report",
   fullscreenStatus: "flybots:window.fullscreenStatus",
   fullscreenExit: "flybots:window.fullscreenExit",
@@ -660,6 +661,7 @@ export interface Payloads {
   /** The main window's two pages: the QCA workspace (default) and the complete local VoxLoom app. The page names one; the main process loads the file. */
   [CHANNELS.appPage]: { page: AppPage; section?: "agent-links" }
   [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Command
+  [CHANNELS.pmHub]: import("./pm-hub-types.ts").PmHubCommand
   /** How many things in the chat window have new activity (the one number the app icon shows). The page is the source; main never counts. */
   [CHANNELS.unreadReport]: { count: number }
   [CHANNELS.botsList]: { botId?: string }
@@ -1048,6 +1050,7 @@ export interface Responses {
   [CHANNELS.fullscreenExit]: undefined
   [CHANNELS.appPage]: { page: AppPage }
   [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Snapshot
+  [CHANNELS.pmHub]: import("./pm-hub-types.ts").PmHubSnapshot
   [CHANNELS.unreadReport]: undefined
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
@@ -1392,6 +1395,7 @@ const SECURE: readonly Surface[] = ["secure"]
 const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.pmLink]: MAIN,
+  [CHANNELS.pmHub]: MAIN,
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN, [CHANNELS.a2aGrantsList]: MAIN, [CHANNELS.a2aGrantsSet]: MAIN,
@@ -2072,6 +2076,18 @@ function pmCommand(raw: unknown): Payloads[typeof CHANNELS.pmLink] {
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.pmLink]: pmCommand,
+  [CHANNELS.pmHub]: (raw): Payloads[typeof CHANNELS.pmHub] => {
+    const r = record(raw, "pmHub", ["op", "serverUrl", "username", "password"])
+    if (r.op === "status" || r.op === "refresh" || r.op === "logout") return { op: r.op }
+    if (r.op === "register" || r.op === "login") {
+      if (typeof r.username !== "string" || !r.username.trim() || typeof r.password !== "string" || r.password.length < 6) {
+        throw new IpcValidationError("Username and password (6+ chars) are required.")
+      }
+      const serverUrl = typeof r.serverUrl === "string" && r.serverUrl.trim() ? r.serverUrl.trim() : undefined
+      return { op: r.op, ...(serverUrl ? { serverUrl } : {}), username: r.username.trim(), password: r.password }
+    }
+    throw new IpcValidationError("Unknown pmHub operation.")
+  },
   [CHANNELS.appStatus]: nothing,
   [CHANNELS.fullscreenStatus]: nothing,
   [CHANNELS.fullscreenExit]: nothing,
@@ -3637,6 +3653,7 @@ function assertNoForbiddenHistoryKeys(value: unknown, depth = 0): void {
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
 export interface FlybotsApi {
   pmLink?(command: Payloads[typeof CHANNELS.pmLink]): Promise<Result<Responses[typeof CHANNELS.pmLink]>>
+  pmHub?(command: Payloads[typeof CHANNELS.pmHub]): Promise<Result<Responses[typeof CHANNELS.pmHub]>>
   status(): Promise<Result<AppStatus>>
   /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
   appPage(page: AppPage, section?: "agent-links"): Promise<Result<{ page: AppPage }>>

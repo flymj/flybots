@@ -558,6 +558,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (!desktop.pmLink) throw new AgentApiError("unavailable", "Agent links need the desktop app.", 0)
       return desktop.pmLink(command)
     }),
+    [CHANNELS.pmHub]: handler(CHANNELS.pmHub, async (command) => {
+      if (!desktop.pmHub) throw new AgentApiError("unavailable", "Account PMs need the desktop app.", 0)
+      return desktop.pmHub.command(command)
+    }),
     [CHANNELS.unreadReport]: handler(CHANNELS.unreadReport, async ({ count }) => { desktop.setUnreadCount(count); return undefined }),
     [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
     [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),
@@ -1412,7 +1416,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.qcaShellUnregisterNotifications]: handler(CHANNELS.qcaShellUnregisterNotifications, () => qcaShell.unregisterNotifications()),
     // ------------------------------------------------------------ a2aShell (mobile-A2A Task 3): main window only; the key, pin and Authorization stay here
     [CHANNELS.a2aShellBots]: handler(CHANNELS.a2aShellBots, () => a2aShell.a2aBots()),
-    [CHANNELS.a2aShellPmChat]: handler(CHANNELS.a2aShellPmChat, input => workspacePmChat(desktop.pmLink, input)),
+    [CHANNELS.a2aShellPmChat]: handler(CHANNELS.a2aShellPmChat, input => workspacePmChat(desktop.pmLink, input, desktop.pmHub)),
     [CHANNELS.a2aShellPaste]: handler(CHANNELS.a2aShellPaste, async () => {
       const text = (await deps.clipboard.readText()).trim()
       if (!text.startsWith("fly.pm.v1.")) return a2aShell.a2aPaste(text)

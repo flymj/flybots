@@ -1,0 +1,109 @@
+import { useCallback, useEffect, useState } from "react";
+import { DEFAULT_PM_HUB_URL, type PmHubSnapshot } from "../../shared/pm-hub-types.ts";
+
+export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId: string) => void }) {
+  const api = window.flybots.pmHub;
+  const [snapshot, setSnapshot] = useState<PmHubSnapshot | null>(null);
+  const [serverUrl, setServerUrl] = useState(DEFAULT_PM_HUB_URL);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    if (!api) return;
+    const res = await api({ op: "status" });
+    if (res.ok) {
+      setSnapshot(res.value);
+      if (res.value.serverUrl) setServerUrl(res.value.serverUrl);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (!api) return null;
+
+  const submit = async (op: "login" | "register") => {
+    if (busy || !username.trim() || password.length < 6) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api({ op, serverUrl: serverUrl.trim() || DEFAULT_PM_HUB_URL, username: username.trim(), password });
+      if (res.ok) {
+        setSnapshot(res.value);
+        setPassword("");
+      } else {
+        setError(res.error.message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (snapshot?.loggedIn) {
+    const peers = snapshot.pms.filter((p) => p.pmId !== snapshot.selfPmId);
+    return (
+      <section className="pm-hub-card" aria-label="Account PMs" style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border, #e5e7eb)", marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div>
+            <strong>{snapshot.username} @ {snapshot.serverUrl}</strong>
+            <div style={{ fontSize: 12, opacity: 0.75 }}>
+              {snapshot.connected ? "Connected" : "Reconnecting…"} · {peers.length} other PM{peers.length === 1 ? "" : "s"} online
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" disabled={busy} onClick={() => {
+              setBusy(true);
+              void api({ op: "refresh" }).then((res) => { if (res.ok) setSnapshot(res.value); }).finally(() => setBusy(false));
+            }}>Refresh</button>
+            <button type="button" disabled={busy} onClick={() => {
+              setBusy(true);
+              void api({ op: "logout" }).then((res) => { if (res.ok) setSnapshot(res.value); }).finally(() => setBusy(false));
+            }}>Sign out</button>
+          </div>
+        </div>
+        {snapshot.error && <p role="alert" style={{ fontSize: 12, color: "#b45309", marginTop: 8 }}>{snapshot.error}</p>}
+        {peers.length > 0 ? (
+          <div style={{ display: "grid", gap: 6, marginTop: 10 }}>
+            {peers.map((pm) => (
+              <button
+                key={pm.pmId}
+                type="button"
+                onClick={() => onOpenContact(`hub:${pm.pmId}`)}
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border, #e5e7eb)", textAlign: "left" }}
+              >
+                <span><strong>{pm.name}</strong> <small style={{ opacity: 0.7 }}>({pm.clientKind} · {pm.hostname})</small></span>
+                <small>P2P</small>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p style={{ fontSize: 12, opacity: 0.75, marginTop: 8 }}>
+            Sign in to the same hub and account from Aerie Desktop or CLI (`/login`) to chat over P2P.
+          </p>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section className="pm-hub-card" aria-label="Account PMs" style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border, #e5e7eb)", marginBottom: 16 }}>
+      <h4 style={{ margin: "0 0 6px" }}>Account PM login</h4>
+      <p style={{ fontSize: 12, opacity: 0.75, margin: "0 0 10px" }}>
+        Sign in to see every PM on the same account. Messages stay P2P E2E encrypted.
+      </p>
+      {error && <p role="alert" style={{ fontSize: 12, color: "#b91c1c", margin: "0 0 8px" }}>{error}</p>}
+      <div style={{ display: "grid", gap: 8 }}>
+        <input aria-label="Hub server" placeholder={DEFAULT_PM_HUB_URL} value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} />
+        <input aria-label="Hub username" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
+        <input aria-label="Hub password" type="password" placeholder="Password (6+ chars)" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          <button type="button" disabled={busy || !username.trim() || password.length < 6} onClick={() => void submit("register")}>Register</button>
+          <button type="button" disabled={busy || !username.trim() || password.length < 6} onClick={() => void submit("login")}>Sign in</button>
+        </div>
+      </div>
+    </section>
+  );
+}

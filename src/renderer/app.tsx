@@ -2,6 +2,7 @@ import { useLinkedAgents } from "./hooks/use-linked-agents.ts"
 import { LinkedConversation } from "./components/LinkedConversation.tsx"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { PmPanel } from "../../vendor/pm-link/Panel.tsx"
+import { PmHubAccountCard } from "./components/PmHubAccountCard.tsx"
 import { flushSync } from "react-dom"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
@@ -124,7 +125,8 @@ export function App() {
   const [contactThreads] = useState(() => new ContactThreads())
   const [teamThreads] = useState(() => new ContactThreads())
   const pmLink = window.flybots.pmLink
-  const [startInLinks] = useState(() => !!pmLink && window.location.hash === "#agent-links")
+  const pmHub = window.flybots.pmHub
+  const [startInLinks] = useState(() => !!(pmLink || pmHub) && window.location.hash === "#agent-links")
   const [peopleTab, setPeopleTab] = useState<"contacts" | "teams" | "links">(startInLinks ? "links" : "contacts")
   const [networkSettings, setNetworkSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general")
@@ -1125,7 +1127,7 @@ export function App() {
   const openContacts = () => { setPeopleTab("contacts"); show("contacts") }
   const openLinks = () => { setPeopleTab("links"); show("contacts") }
   const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} links={peopleTab === "links"}
-    onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...(pmLink && { onLinks: openLinks })} />
+    onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...((pmLink || pmHub) && { onLinks: openLinks })} />
   const publishAgent = (target: AgentView) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
@@ -1207,9 +1209,12 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage key={engineBot?.id} bot={engineBot} {...engineChoice} status={statusFor(state.status, engineBot?.id ?? null)} refreshKey={modelsRefreshKey} onAddModel={engineSecrets ? () => { void addModel.open(engineBot.id, "status") } : undefined} onAddImagegen={engineSecrets && engineBot.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={engineSecrets ? () => addModel.openTOne(engineBot.id, "status") : undefined} onModelChanged={reloadAfterModel} voice={voiceSettings} onVoice={setVoiceSettings} onAddVoice={() => setAddVoiceOpen(true)} />}
         {state.view === "extensions" && <ExtensionsPage key={engineBot?.id} bot={engineBot} {...engineChoice} agents={engineIsSelected ? state.agents : state.railGroups[engineBot.id]?.agents ?? []} refreshKey={extensionsRefreshKey} oauthEntries={engineOAuth.entries} onAuthorizeOAuth={engineOAuthSupported ? (serverId) => { void engineOAuth.authorize(serverId) } : undefined} onChanged={() => { if (engineBot !== null) void readAgents(engineBot.id, false, true); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "contacts" && peopleTab === "links" && pmLink && <section className="contacts-workspace" aria-label="Agent links (PM)">
+        {state.view === "contacts" && peopleTab === "links" && (pmLink || pmHub) && <section className="contacts-workspace" aria-label="Agent links (PM)">
           <header className="ct-toolbar">{peopleTabs}</header>
-          <div className="ct-agent-links"><PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} /></div>
+          <div className="ct-agent-links">
+            {pmHub && <PmHubAccountCard onOpenContact={openLinked} />}
+            {pmLink && <PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} />}
+          </div>
         </section>}
         {state.view === "contacts" && peopleTab === "teams" && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
           (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}

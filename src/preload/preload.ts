@@ -45,6 +45,7 @@ const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> 
 
 const api: FlybotsApi = {
   ...(process.platform === "darwin" && { pmLink: (command) => call(CHANNELS.pmLink, command) }),
+  pmHub: (command) => call(CHANNELS.pmHub, command),
   status: () => call(CHANNELS.appStatus),
   appPage: (page, section) => call(CHANNELS.appPage, { page, ...(section && { section }) }),
   reportUnread: (count) => call(CHANNELS.unreadReport, { count }),

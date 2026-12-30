@@ -4,6 +4,7 @@ import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { createPmDesktop } from "../../vendor/pm-link/desktop.ts"
 import { closeInvitationKey, invitationViewer, pmLinkHandler, verifyPmHelper } from "./pm-link.ts"
+import { createFlybotsPmHub } from "./pm-hub.ts"
 import { legacyPmNetwork } from "./pm-link-policy.ts"
 import { NoticeBatch } from "./notice-batch.ts"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
@@ -82,6 +83,7 @@ if (singleInstance) {
 }
 let mainWindow: BrowserWindow | null = null
 let pmLink: ReturnType<typeof createPmDesktop> | null = null
+let pmHub: ReturnType<typeof createFlybotsPmHub> | null = null
 let invitationWindow: BrowserWindow | null = null
 let quickWindow: BrowserWindow | null = null
 let secureWindow: BrowserWindow | null = null
@@ -471,6 +473,7 @@ const desktop: DesktopHooks = {
   showMain: () => { showMain(); hideQuick() },
   showPage: (page, section) => showPage(page, section),
   pmLink: handlePmLink,
+  get pmHub() { return pmHub ?? undefined },
   importPmInvitation: text => handlePmLink.importText(text),
   fullscreenStatus: () => isWindowFullscreen(mainWindow) || fullscreenGuard.guarding,
   exitFullscreen: () => {
@@ -1118,7 +1121,7 @@ function registerIpc(): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
       const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }) : null
-      if (surface === null || ((channel === CHANNELS.pmLink || channel === CHANNELS.a2aShellPmChat || channel === CHANNELS.a2aShellPaste) && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
+      if (surface === null || ((channel === CHANNELS.pmLink || channel === CHANNELS.pmHub || channel === CHANNELS.a2aShellPmChat || channel === CHANNELS.a2aShellPaste) && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })
   }
@@ -1138,6 +1141,7 @@ if (singleInstance) {
       showInvitationQr,
       ...(app.isPackaged ? { beforeSpawn: () => verifyPmHelper(process.resourcesPath) }
         : { helperPath: join(app.getAppPath(), "vendor", "pm-link", "helper.mjs") }) })
+    pmHub = createFlybotsPmHub({ home: userData })
     // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
     powerMonitor.on("resume", () => lanPublisher.refresh(true))
     // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. The one exception is the microphone, for the chat window, while its voice call is open.
@@ -1248,6 +1252,7 @@ if (singleInstance) {
     quitting = true
     closeInvitation()
     pmLink?.close()
+    pmHub?.close()
     releaseUpdater.cleanup()
     clearUnread()
     shortcuts.dispose()

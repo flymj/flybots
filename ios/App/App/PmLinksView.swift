@@ -11,7 +11,7 @@ import CryptoKit
     }
     // Listing ordinary Agents must not create a PM device identity.
     static var hasBook: Bool {
-        if instance != nil { return true }
+        if instance != nil || PMHubStore.hasSession { return true }
         guard let directory = try? folder(create: false) else { return true }
         return FileManager.default.fileExists(atPath: directory.appendingPathComponent("contacts.v1").path)
     }
@@ -88,6 +88,14 @@ import CryptoKit
     }
 
     func chat(_ command: PMChatCommand) async throws -> PMObject {
+        let now = PMIdentity.now
+        let linkContacts = book.contacts.map { $0.chatView(at: now) }
+        if let id = command.contactId, id.hasPrefix("hub:") {
+            return await PMHubStore.shared.handleChat(command, existingContacts: linkContacts)
+        }
+        if command.contactId == nil {
+            return ["contacts": PMHubStore.shared.pmContacts() + linkContacts]
+        }
         guard let id = command.contactId else { return try book.chatView() }
         switch command.action {
         case .list, .open: break
@@ -96,7 +104,12 @@ import CryptoKit
             guard change({ try $0.apply(command) }) else { throw PMError.invalid }
             await refresh(id)
         }
-        return try book.chatView(id, notice: noticeId == id ? notice : "")
+        var view = try book.chatView(id, notice: noticeId == id ? notice : "")
+        let hubContacts = PMHubStore.shared.pmContacts()
+        if !hubContacts.isEmpty, let existing = view["contacts"] as? [PMObject] {
+            view["contacts"] = hubContacts + existing
+        }
+        return view
     }
 
     func refresh(_ id: String, retry: Bool = false) async {
@@ -270,6 +283,7 @@ import CryptoKit
         NavigationStack {
             List {
                 if !store.notice.isEmpty { Text(store.notice).foregroundStyle(.secondary) }
+                PMHubAccountSection(hub: PMHubStore.shared, onOpen: { finish("hub:\($0)") })
                 Section("Add a PM") {
                     Button("Scan invitation", systemImage: "qrcode.viewfinder") { Task { add(await scan()) } }
                     Button("Add from clipboard", systemImage: "doc.on.clipboard") { add(UIPasteboard.general.string) }

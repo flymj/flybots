@@ -23,6 +23,7 @@ export interface DesktopHooks {
   /** Shows the main window on one of its two pages (the QCA workspace or the local VoxLoom app) and brings it forward. */
   showPage(page: AppPage, section?: "agent-links"): void
   pmLink?(command: import("../../vendor/pm-link/contracts.ts").Command): Promise<import("../../vendor/pm-link/contracts.ts").Snapshot>
+  pmHub?: Pick<ReturnType<typeof import("./pm-hub.ts").createFlybotsPmHub>, "command" | "listAsPmContacts" | "chat"> | undefined
   /** Main-only: import the exact clipboard text inspected by the trusted importer. */
   importPmInvitation?(text: string): Promise<import("../../vendor/pm-link/contracts.ts").Snapshot>
   /** The chat window's count of things with new activity (already clamped), shown as a hint on the app icon. */

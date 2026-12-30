@@ -1,0 +1,36 @@
+export const DEFAULT_PM_HUB_URL = "https://voxloom.cloud.run";
+
+export type PmHubTransport = "direct" | "relay";
+
+export interface PmHubPeerEntry {
+  pmId: string;
+  username: string;
+  name: string;
+  clientKind: string;
+  hostname: string;
+  workspace?: string;
+  publicKey: string;
+  endpoints: string[];
+  observedIp?: string;
+  directPort?: number;
+  online: boolean;
+  updatedAt: number;
+}
+
+export interface PmHubSnapshot {
+  loggedIn: boolean;
+  serverUrl: string;
+  username: string;
+  connected: boolean;
+  selfPmId: string;
+  selfName: string;
+  pms: PmHubPeerEntry[];
+  error?: string;
+}
+
+export type PmHubCommand =
+  | { op: "status" }
+  | { op: "refresh" }
+  | { op: "logout" }
+  | { op: "register"; serverUrl?: string; username: string; password: string }
+  | { op: "login"; serverUrl?: string; username: string; password: string };

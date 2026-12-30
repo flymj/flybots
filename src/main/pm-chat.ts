@@ -8,9 +8,29 @@ const states: Record<Task["state"],string> = {
   completed:"COMPLETED", cancelled:"CANCELED", rejected:"REJECTED", failed:"FAILED",
 }
 
+type HubChat = { listAsPmContacts(): PmChatSnapshot["contacts"]; chat(input: PmChatInput): Promise<PmChatSnapshot> }
+
 /** The workspace never gets PM configuration, incoming requests, owner controls or execution handles. */
-export async function workspacePmChat(call: Call | undefined, input: PmChatInput): Promise<PmChatSnapshot> {
-  if (!call) throw new AgentApiError("unavailable","Agent connections are unavailable.",0)
+export async function workspacePmChat(call: Call | undefined, input: PmChatInput, pmHub?: HubChat): Promise<PmChatSnapshot> {
+  const hubContacts = pmHub?.listAsPmContacts() ?? []
+  if (input.contactId?.startsWith("hub:")) {
+    if (!pmHub) throw new AgentApiError("unavailable", "Account PMs are unavailable.", 0)
+    const hubSnap = await pmHub.chat(input)
+    let linkContacts: PmChatSnapshot["contacts"] = []
+    if (call) {
+      try {
+        const s = await call({ op: "status" })
+        linkContacts = s.contacts.filter(c => c.direction === "out").map(({ id, name, fingerprint, state }) => ({
+          id, name, fingerprint, state, status: state === "active" ? "Active" : state === "pending" ? "Waiting for owner approval" : "Revoked",
+        }))
+      } catch { /* ignore */ }
+    }
+    return { ...hubSnap, contacts: [...hubContacts, ...linkContacts] }
+  }
+  if (!call) {
+    if (pmHub && input.op === "list") return { contacts: hubContacts }
+    throw new AgentApiError("unavailable","Agent connections are unavailable.",0)
+  }
   const { contactId, threadId } = input
   let snapshot = await call({op: input.op === "refresh" ? "sync" : "status"})
   if (input.op !== "list") {
@@ -24,9 +44,12 @@ export async function workspacePmChat(call: Call | undefined, input: PmChatInput
       op:"send", contactId:contact.id, text:input.text, messageId:input.submission, ...(task ? {taskId:task.id} : {}),
     })
   }
-  const contacts = snapshot.contacts.filter(c => c.direction === "out").map(({id,name,fingerprint,state}) => ({
-    id, name, fingerprint, state, status:state === "active" ? "Active" : state === "pending" ? "Waiting for owner approval" : "Revoked",
-  }))
+  const contacts = [
+    ...hubContacts,
+    ...snapshot.contacts.filter(c => c.direction === "out").map(({id,name,fingerprint,state}) => ({
+      id, name, fingerprint, state, status:state === "active" ? "Active" : state === "pending" ? "Waiting for owner approval" : "Revoked",
+    })),
+  ]
   if (!contactId) return { contacts }
   const threads = snapshot.tasks.filter(t => t.direction === "out" && t.contactId === contactId).map((t): PmThread => {
     const messages = t.messages.map((m): PmThread["messages"][number] => ({
