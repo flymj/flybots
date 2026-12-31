@@ -185,7 +185,7 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
     <button type="button" className="qbtn danger" disabled={busy}
       onClick={() => void perform({ op: "cancel", contactId, threadId: thread.id })}>Cancel task</button>
   )
-  const status = !contact ? "Loading…" : !active ? contact.status : parallel ? `${open.length} open tasks` : `Authorized · ${contact.fingerprint}`
+  const status = !contact ? (error ? "Connection error" : "Loading…") : !active ? contact.status : parallel ? `${open.length} open tasks` : `Authorized · ${contact.fingerprint}`
   const hint = !active || !open.length ? "" : single ? taskStatus(single)
     : reply ? `Replying to task ${threads.length - threads.indexOf(reply)}`
     : open.some(canAnswer) ? "Choose a question above to reply." : "Waiting for the PM"

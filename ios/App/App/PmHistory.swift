@@ -174,6 +174,16 @@ enum PMRelay: Hashable {
 }
 
 /// No generic RPC, pairing material or transport settings on the Capacitor surface.
+private func pmValidChatID(_ id: String) -> Bool {
+    if id.hasPrefix("hub:") {
+        let rest = id.dropFirst(4)
+        return !rest.isEmpty && rest.utf8.count <= 192 && rest.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 || $0 == 58 || $0 == 46
+        }
+    }
+    return pmValidID(id)
+}
+
 struct PMChatCommand {
     enum Action {
         case list, open, refresh
@@ -186,9 +196,9 @@ struct PMChatCommand {
     init(_ fields: [String: String]) throws {
         contactId = fields["contactId"]
         if fields == ["op": "list"] { action = .list; return }
-        guard let contactId, pmValidID(contactId) else { throw PMError.invalid }
+        guard let contactId, pmValidChatID(contactId) else { throw PMError.invalid }
         let thread = fields["threadId"]
-        if let thread, !pmValidID(thread) { throw PMError.invalid }
+        if let thread, !pmValidChatID(thread) { throw PMError.invalid }
         switch fields["op"] {
         case "open" where fields.count == 2: action = .open
         case "refresh" where fields.count == 2: action = .refresh

@@ -613,12 +613,15 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             guard UIApplication.shared.applicationState != .background else {
                 throw QcaFailure(code: "unavailable", message: "Return to Flybots to refresh this conversation.", status: 0)
             }
+            if let id = command.contactId, id.hasPrefix("hub:") {
+                let linkContacts: [PMObject] = PMStore.hasBook
+                    ? ((try? self.pmStore().book.contacts.map { $0.chatView(at: PMIdentity.now) }) ?? [])
+                    : []
+                return await PMHubStore.shared.handleChat(command, existingContacts: linkContacts)
+            }
             if !PMStore.hasBook {
                 if case .list = command.action {
                     return ["contacts": PMHubStore.shared.pmContacts()]
-                }
-                if let id = command.contactId, id.hasPrefix("hub:") {
-                    return await PMHubStore.shared.handleChat(command, existingContacts: [])
                 }
             }
             let store = try self.pmStore()
