@@ -322,9 +322,17 @@ export function ModelsPage({ bot, engines = [], onEngine, status, refreshKey = 0
     onEdit={(draft) => setImagegenDrafts((current) => ({ ...current, [p.providerId]: draft }))} onSave={(draft) => saveImagegenProvider(p, draft)}
     keyLabel={known.find((item) => item.providerId === p.keyProviderId)?.label} keySources={sourcesAt("image", p.baseUrl)} onShareKey={(id) => { void shareImagegenKey(p, id) }}
     onRotateKey={() => { void rotateImagegenKey(p) }} onRemove={() => { void deleteImagegenProvider(p.providerId) }} /> }))
+  const refreshVoice = async (id: string): Promise<void> => {
+    setVoiceBusy(true); setFeedback(null)
+    const r = await window.flybots.refreshVoiceModels(id)
+    setVoiceBusy(false)
+    if (!r.ok) { warn(r.error); return }
+    onVoice?.(r.value.settings)
+    say(r.value.discovered.length > 0 ? `已刷新，获取到 ${r.value.discovered.length} 个实时语音模型。` : "接口可连通，未发现额外实时语音模型。")
+  }
   const voices = voice?.providers ?? []
   const voiceSources = voices.map((p) => ({ key: `voice:${p.id}`, label: p.label, count: p.models.length, changed: voiceChanged(p, voiceDrafts[p.id] ?? null), pane: <VoiceProviderPane key={`voice:${p.id}`} provider={p} current={voice?.current ?? null} edited={voiceDrafts[p.id] ?? null} busy={voiceBusy}
-    onEdit={(draft) => setVoiceDrafts((current) => ({ ...current, [p.id]: draft }))} onSave={(draft) => saveVoice(() => window.flybots.saveVoiceProvider({ id: p.id, protocol: p.protocol, ...draft }), p.label)}
+    onEdit={(draft) => setVoiceDrafts((current) => ({ ...current, [p.id]: draft }))} onRefresh={() => { void refreshVoice(p.id) }} onSave={(draft) => saveVoice(() => window.flybots.saveVoiceProvider({ id: p.id, protocol: p.protocol, ...draft }), p.label)}
     keySources={sourcesAt("voice", p.url)} onShareKey={(providerId) => { void saveVoice(() => window.flybots.saveVoiceProvider({ id: p.id, label: p.label, protocol: p.protocol, url: p.url, models: p.models, voice: p.voice, from: { botId: bot.id, providerId } }), p.label) }}
     onRotateKey={() => { void saveVoice(() => window.flybots.changeVoiceKey(p.id), p.label) }} onRemove={() => { setPicked(null); void changeVoice(() => window.flybots.removeVoiceProvider(p.id), "已删除。") }} /> }))
   const everySource = [...sources, ...imageSources, ...voiceSources]

@@ -160,29 +160,60 @@ describe("providers", () => {
   test("the page's calls are bounded", () => {
     const ok = { protocol: "qwen", label: "a", url: "wss://a", models: ["m"], voice: "v" }
     expect(parsers[CHANNELS.voiceSave](ok)).toEqual(ok as never)
-    for (const bad of [{ ...ok, apiKey: "k" }, { ...ok, protocol: "gemini" }, { ...ok, models: [] }]) expect(() => parsers[CHANNELS.voiceSave](bad)).toThrow(IpcValidationError)
+    expect(parsers[CHANNELS.voiceSave]({ ...ok, protocol: "gemini" })).toEqual({ ...ok, protocol: "gemini" } as never)
+    for (const bad of [{ ...ok, apiKey: "k" }, { ...ok, protocol: "unknown" }, { ...ok, models: [] }]) expect(() => parsers[CHANNELS.voiceSave](bad)).toThrow(IpcValidationError)
     for (const pcm of ["", "not base64!", "A".repeat(300_000)]) expect(() => parsers[CHANNELS.voiceAudio]({ callId: "c", pcm })).toThrow(IpcValidationError)
   })
 })
 
 describe("a call", () => {
   test("opens each dialect as its documentation says, with the key in the handshake only", async () => {
-    for (const protocol of ["openai", "qwen"] as const) {
+    for (const protocol of ["openai", "qwen", "gemini"] as const) {
       const t = setup()
       await t.add(protocol)
       const call = await t.start()
-      expect(call.inputRate).toBe(protocol === "qwen" ? 16_000 : 24_000)
-      expect(call.socket.url).toBe(`${VOICE_PRESETS[protocol].url}?model=${VOICE_PRESETS[protocol].models[0]}`)
-      expect(call.socket.headers).toEqual({ Authorization: `Bearer ${KEY}` })
-      call.live()
-      const { session } = call.socket.sent[0]!
-      expect(session.instructions).toContain("小助手")
-      expect(session.instructions).toContain("用户：早上好")
-      if (protocol === "qwen") expect(session).toMatchObject({ modalities: ["text", "audio"], voice: "Tina", tools: [{ type: "function", function: { name: "ask_agent" } }] })
-      else expect(session).toMatchObject({ type: "realtime", output_modalities: ["audio"], audio: { output: { voice: "marin" } }, tools: [{ type: "function", name: "ask_agent" }] })
+      expect(call.inputRate).toBe(protocol === "openai" ? 24_000 : 16_000)
+      if (protocol === "gemini") {
+        expect(call.socket.url).toBe(`${VOICE_PRESETS.gemini.url}?key=${encodeURIComponent(KEY)}`)
+        expect(call.socket.headers).toEqual({})
+        call.socket.on.open()
+        const { setup: cfg } = call.socket.sent[0]!
+        expect(cfg.systemInstruction.parts[0].text).toContain("小助手")
+        expect(cfg.tools[0].functionDeclarations[0].name).toBe("ask_agent")
+        call.say({ setupComplete: {} })
+        expect(t.events).toEqual([{ callId: call.callId, type: "live" }])
+        t.voice.audio(t.owner, call.callId, "AAAA")
+        expect(call.socket.sent.at(-1)).toEqual({ realtimeInput: { mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: "AAAA" }] } })
+        call.say({ toolCall: { functionCalls: [{ id: "g1", name: "ask_agent", args: { message: "查状态" } }] } })
+        t.voice.answer(t.owner, call.callId, "g1", "正常")
+        expect(call.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: "g1", name: "ask_agent", response: { output: "正常" } }] } })
+      } else {
+        expect(call.socket.url).toBe(`${VOICE_PRESETS[protocol].url}?model=${VOICE_PRESETS[protocol].models[0]}`)
+        expect(call.socket.headers).toEqual({ Authorization: `Bearer ${KEY}` })
+        call.live()
+        const { session } = call.socket.sent[0]!
+        expect(session.instructions).toContain("小助手")
+        expect(session.instructions).toContain("用户：早上好")
+        if (protocol === "qwen") expect(session).toMatchObject({ modalities: ["text", "audio"], voice: "Tina", tools: [{ type: "function", function: { name: "ask_agent" } }] })
+        else expect(session).toMatchObject({ type: "realtime", output_modalities: ["audio"], audio: { output: { voice: "marin" } }, tools: [{ type: "function", name: "ask_agent" }] })
+      }
       expect(JSON.stringify(call.socket.sent)).not.toContain(KEY)
       expect(JSON.stringify(t.events)).not.toContain(KEY)
+      t.voice.close()
     }
+  })
+
+  test("Token Plan qwen-audio-* uses server_vad and pcm formats without transcription", async () => {
+    const t = setup()
+    await t.add("qwen", { url: "wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime", model: "qwen-audio-3.0-realtime-plus" })
+    const call = await t.start()
+    call.live()
+    const { session } = call.socket.sent[0]!
+    expect(session.input_audio_format).toBe("pcm")
+    expect(session.output_audio_format).toBe("pcm")
+    expect(session.input_audio_transcription).toBeUndefined()
+    expect(session.turn_detection).toEqual({ type: "server_vad", threshold: 0.5, silence_duration_ms: 800 })
+    t.voice.close()
   })
 
   test("sound goes out only once it is live, only for its own window, and only one call is open", async () => {
@@ -300,6 +331,36 @@ describe("a call", () => {
   test("events that mean nothing here are ignored", () => {
     for (const raw of [null, 1, {}, { type: "rate_limits.updated" }, { type: "response.audio.delta" }]) expect(readServerEvent(raw)).toBeNull()
     expect(readServerEvent({ type: "response.function_call_arguments.done", call_id: "c", arguments: "{" })).toEqual({ kind: "ask", callId: "c", message: "" })
+  })
+
+  test("refreshModels discovers and merges realtime models for Bailian, OpenAI, and Gemini", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fb-voice-refresh-")); dirs.push(dir)
+    const file = join(dir, "bot-keys.json")
+    const keys = new BotKeyStore(file, { isEncryptionAvailable: () => true, encryptString: (text) => Buffer.from(text).reverse(), decryptString: (bytes) => Buffer.from(bytes).reverse().toString() })
+    const store = new SettingsStore(memorySettingsIo())
+    const secure = new SecureInput({ registry: new BackendRegistry([]), shell: { show: () => undefined, close: () => undefined, ended: () => undefined }, afterModelAdded: async () => { throw new Error("no") } })
+    const voice = new VoiceService({
+      store, keys, secure,
+      fetchImpl: (async (url: string | URL | Request) => {
+        const s = String(url)
+        if (s.includes("token-plan.")) return new Response(JSON.stringify({ data: [{ id: "qwen-audio-3.1-realtime-plus" }, { id: "qwen-max" }] }), { status: 200 })
+        if (s.includes("openai.com")) return new Response(JSON.stringify({ data: [{ id: "gpt-realtime-2.1" }, { id: "gpt-5" }] }), { status: 200 })
+        return new Response(JSON.stringify({ models: [{ name: "models/gemini-4-live", supportedGenerationMethods: ["bidiGenerateContent"] }] }), { status: 200 })
+      }) as typeof fetch,
+    })
+
+    for (const [protocol, url, model] of [
+      ["qwen", "wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime", "qwen-audio-3.0-realtime-plus"],
+      ["openai", VOICE_PRESETS.openai.url, "gpt-realtime-2"],
+      ["gemini", VOICE_PRESETS.gemini.url, "gemini-live-1"],
+    ] as const) {
+      voice.save({ protocol, label: protocol, url, models: [model], voice: "v" })
+      await secure.submit(secure.view()!.requestId, { apiKey: KEY })
+      const id = voice.list().providers.at(-1)!.id
+      const res = await voice.refreshModels(id)
+      expect(res.discovered.length).toBe(1)
+      expect(res.settings.providers.find((p) => p.id === id)!.models).toContain(res.discovered[0]!)
+    }
   })
 })
 

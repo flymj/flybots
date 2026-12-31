@@ -1102,6 +1102,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.voiceKey]: handler(CHANNELS.voiceKey, async ({ id }) => needVoice().rotateKey(id)),
     [CHANNELS.voiceRemove]: handler(CHANNELS.voiceRemove, async ({ id }) => needVoice().remove(id)),
     [CHANNELS.voiceDefault]: handler(CHANNELS.voiceDefault, async (current) => needVoice().setDefault(current)),
+    [CHANNELS.voiceRefreshModels]: handler(CHANNELS.voiceRefreshModels, ({ id }) => needVoice().refreshModels(id)),
     [CHANNELS.voiceStart]: handler(CHANNELS.voiceStart, (input, { sink }) => needVoice().start(sink, { send: (event) => sink.send(EVENT_VOICE, event as never) }, input)),
     [CHANNELS.voiceAudio]: handler(CHANNELS.voiceAudio, async ({ callId, pcm }, { sink }) => { needVoice().audio(sink, callId, pcm); return null }),
     [CHANNELS.voicePlayed]: handler(CHANNELS.voicePlayed, async ({ callId, itemId, ms }, { sink }) => { needVoice().played(sink, callId, itemId, ms); return null }),

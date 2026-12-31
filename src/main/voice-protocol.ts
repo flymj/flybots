@@ -1,11 +1,12 @@
-// The two realtime dialects, as pure functions: what is sent to open a session, and what a server event means. Both are the OpenAI
-// Realtime shape; Qwen-Omni-Realtime (Model Studio) keeps the earlier event names, nests a tool under `function`, takes 16 kHz
-// input and expects the client to cancel an answer that is talked over.
+// The three realtime dialects, as pure functions: what is sent to open a session, what a server event means, and how live models are discovered.
+// Qwen-Audio-Realtime (Token Plan / 3.x) uses server_vad + pcm format without input_audio_transcription; Qwen-Omni-Realtime uses semantic_vad;
+// OpenAI Realtime uses audio.input/output objects at 24 kHz; Gemini Live uses BidiGenerateContent setup/realtimeInput/serverContent/toolResponse.
 import type { VoiceProtocol } from "../shared/voice.ts"
 
 export const ASK_AGENT = "ask_agent"
-export const inputRateOf = (protocol: VoiceProtocol): number => (protocol === "qwen" ? 16_000 : 24_000)
+export const inputRateOf = (protocol: VoiceProtocol): number => (protocol === "openai" ? 24_000 : 16_000)
 export const VOICE_OUTPUT_RATE = 24_000
+export const isQwenAudioRealtimeModel = (model: string): boolean => /^qwen-audio-/iu.test(model.trim())
 
 const ASK = {
   name: ASK_AGENT,
@@ -30,8 +31,53 @@ export function voiceInstructions(agentName: string, recap: string): string {
 
 export interface SessionInput { protocol: VoiceProtocol; model: string; voice: string; instructions: string; /** Write down what the person says. */ transcribe: boolean }
 
+export function geminiSetup({ model, voice, instructions }: { model: string; voice: string; instructions: string }): Record<string, unknown> {
+  const modelName = model.startsWith("models/") ? model : `models/${model}`
+  return {
+    setup: {
+      model: modelName,
+      systemInstruction: { parts: [{ text: instructions }] },
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+      },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      tools: [{
+        functionDeclarations: [{
+          name: ASK_AGENT,
+          description: ASK.description,
+          parameters: {
+            type: "OBJECT",
+            properties: { message: { type: "STRING", description: ASK.parameters.properties.message.description } },
+            required: ["message"],
+          },
+        }],
+      }],
+    },
+  }
+}
+
+export function geminiAudio(pcm: string): Record<string, unknown> {
+  return { realtimeInput: { mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: pcm }] } }
+}
+
+export function geminiToolResponse(askId: string, text: string): Record<string, unknown> {
+  return { toolResponse: { functionResponses: [{ id: askId, name: ASK_AGENT, response: { output: text } }] } }
+}
+
 export function sessionUpdate({ protocol, model, voice, instructions, transcribe }: SessionInput): Record<string, unknown> {
+  if (protocol === "gemini") return geminiSetup({ model, voice, instructions })
   if (protocol === "qwen") {
+    if (isQwenAudioRealtimeModel(model)) {
+      return { type: "session.update", session: {
+        modalities: ["text", "audio"], voice, instructions,
+        input_audio_format: "pcm",
+        output_audio_format: "pcm",
+        turn_detection: { type: "server_vad", threshold: 0.5, silence_duration_ms: 800 },
+        tools: [{ type: "function", function: ASK }],
+      } }
+    }
     return { type: "session.update", session: {
       modalities: ["text", "audio"], voice, instructions,
       ...(transcribe ? { input_audio_transcription: { model: "qwen3-asr-flash-realtime" } } : {}),
@@ -61,6 +107,10 @@ export type ServerSignal =
   | { kind: "spoken"; responseId: string; itemId: string; delta: string }
   | { kind: "ask"; callId: string; message: string }
   | { kind: "error"; code: string; message: string; param: string }
+  | { kind: "gemini_interrupted" }
+  | { kind: "gemini_heard_delta"; text: string }
+  | { kind: "gemini_turn_complete" }
+  | { kind: "gemini_tool_cancel"; ids: string[] }
 
 type Rec = Record<string, unknown>
 const rec = (value: unknown): Rec => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Rec : {})
@@ -98,4 +148,86 @@ export function readServerEvent(raw: unknown): ServerSignal | null {
     }
     default: return null
   }
+}
+
+export function readServerEvents(raw: unknown, protocol: VoiceProtocol): ServerSignal[] {
+  if (protocol !== "gemini") {
+    const one = readServerEvent(raw)
+    return one === null ? [] : [one]
+  }
+  const event = rec(raw)
+  const signals: ServerSignal[] = []
+  if (event.setupComplete !== undefined) signals.push({ kind: "ready" })
+  if (event.error !== undefined) {
+    const err = rec(event.error)
+    signals.push({ kind: "error", code: str(err.status) || String(err.code ?? ""), message: str(err.message), param: "" })
+  }
+  const serverContent = rec(event.serverContent)
+  if (Object.keys(serverContent).length > 0) {
+    if (serverContent.interrupted === true) signals.push({ kind: "gemini_interrupted" })
+    const inputText = str(rec(serverContent.inputTranscription).text)
+    if (inputText !== "") signals.push({ kind: "gemini_heard_delta", text: inputText })
+    const outputText = str(rec(serverContent.outputTranscription).text)
+    if (outputText !== "") signals.push({ kind: "spoken", responseId: "", itemId: "", delta: outputText })
+    const parts = rec(serverContent.modelTurn).parts
+    if (Array.isArray(parts)) {
+      for (const part of parts) {
+        const inlineData = rec(rec(part).inlineData)
+        const mimeType = str(inlineData.mimeType), data = str(inlineData.data)
+        if (data !== "" && mimeType.toLowerCase().startsWith("audio/")) signals.push({ kind: "audio", responseId: "", itemId: "", pcm: data })
+      }
+    }
+    if (serverContent.turnComplete === true) signals.push({ kind: "gemini_turn_complete" })
+  }
+  const toolCall = rec(event.toolCall)
+  if (Array.isArray(toolCall.functionCalls)) {
+    for (const call of toolCall.functionCalls) {
+      const fc = rec(call)
+      const callId = str(fc.id) || str(fc.name)
+      if (callId !== "") signals.push({ kind: "ask", callId, message: str(rec(fc.args).message).trim() })
+    }
+  }
+  const cancel = rec(event.toolCallCancellation)
+  if (Array.isArray(cancel.ids)) {
+    const ids = cancel.ids.filter((id): id is string => typeof id === "string" && id !== "")
+    if (ids.length > 0) signals.push({ kind: "gemini_tool_cancel", ids })
+  }
+  return signals
+}
+
+export function modelsListRequest(protocol: VoiceProtocol, wsUrl: string, apiKey: string): { url: string; headers: Record<string, string> } {
+  const parsed = new URL(wsUrl)
+  const origin = `${parsed.protocol === "ws:" ? "http:" : "https:"}//${parsed.host}`
+  if (protocol === "qwen") return { url: `${origin}/compatible-mode/v1/models`, headers: { Authorization: `Bearer ${apiKey}` } }
+  if (protocol === "openai") return { url: `${origin}/v1/models`, headers: { Authorization: `Bearer ${apiKey}` } }
+  return { url: `${origin}/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=200`, headers: {} }
+}
+
+export function extractRealtimeModels(protocol: VoiceProtocol, body: unknown): string[] {
+  const obj = rec(body)
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (id: string): void => {
+    const trimmed = id.trim()
+    if (trimmed === "" || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  if (protocol === "gemini") {
+    const models = Array.isArray(obj.models) ? obj.models : []
+    for (const item of models) {
+      const m = rec(item)
+      const rawName = str(m.name)
+      const id = rawName.startsWith("models/") ? rawName.slice("models/".length) : rawName
+      const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods.filter((v): v is string => typeof v === "string") : []
+      if (methods.includes("bidiGenerateContent") || /live|native-audio/iu.test(id)) push(id)
+    }
+    return out
+  }
+  const data = Array.isArray(obj.data) ? obj.data : []
+  for (const item of data) {
+    const id = str(rec(item).id)
+    if (/realtime/iu.test(id)) push(id)
+  }
+  return out
 }

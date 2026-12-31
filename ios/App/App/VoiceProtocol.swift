@@ -1,78 +1,175 @@
 // Foundation-only protocol codec and call state machine for Bailian
-// (Qwen-Omni-Realtime) and OpenAI Realtime voice calls. Kept free of UIKit,
-// Capacitor, and AVFoundation so it can be unit-tested directly with swiftc.
+// (Token Plan / Pay-as-you-go), OpenAI Realtime, and Google Gemini Live
+// (BidiGenerateContent) voice calls. Kept free of UIKit, Capacitor, and
+// AVFoundation so it can be unit-tested directly with swiftc.
 import Foundation
 
-enum VoiceProtocolKind: String, Codable, CaseIterable, Identifiable {
+enum VoiceWireProtocol: String, Codable {
     case qwen
     case openai
+    case gemini
+}
+
+enum VoiceProtocolKind: String, Codable, CaseIterable, Identifiable {
+    case qwenTokenPlan = "qwen-token-plan"
+    case qwen = "qwen"
+    case openai = "openai"
+    case gemini = "gemini"
 
     var id: String { rawValue }
 
+    var wireProtocol: VoiceWireProtocol {
+        switch self {
+        case .qwenTokenPlan, .qwen: return .qwen
+        case .openai: return .openai
+        case .gemini: return .gemini
+        }
+    }
+
     var displayName: String {
         switch self {
-        case .qwen: return "阿里云百炼"
+        case .qwenTokenPlan: return "百炼 Token Plan"
+        case .qwen: return "百炼按量付费"
         case .openai: return "OpenAI"
+        case .gemini: return "Google Gemini"
         }
     }
 
     var defaultURL: String {
         switch self {
-        case .qwen: return "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
-        case .openai: return "wss://api.openai.com/v1/realtime"
+        case .qwenTokenPlan:
+            return "wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
+        case .qwen:
+            return "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+        case .openai:
+            return "wss://api.openai.com/v1/realtime"
+        case .gemini:
+            return "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         }
     }
 
     var defaultModel: String {
         switch self {
+        case .qwenTokenPlan: return "qwen-audio-3.0-realtime-plus"
         case .qwen: return "qwen3.5-omni-flash-realtime"
         case .openai: return "gpt-realtime-2.1"
+        case .gemini: return "gemini-live-1"
         }
     }
 
     var defaultVoice: String {
         switch self {
+        case .qwenTokenPlan: return "longanqian"
         case .qwen: return "Tina"
         case .openai: return "marin"
+        case .gemini: return "Fola"
         }
     }
 
     var presetModels: [String] {
         switch self {
-        case .qwen: return ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime", "qwen3.8-omni-flash-realtime"]
-        case .openai: return ["gpt-realtime-2.1"]
+        case .qwenTokenPlan:
+            return ["qwen-audio-3.0-realtime-plus"]
+        case .qwen:
+            return [
+                "qwen3.5-omni-flash-realtime",
+                "qwen3.5-omni-plus-realtime",
+                "qwen3.8-omni-flash-realtime",
+                "qwen-audio-3.1-realtime-plus",
+                "qwen-audio-3.1-realtime-flash",
+                "qwen-audio-3.0-realtime-plus",
+            ]
+        case .openai:
+            return ["gpt-realtime-2.1", "gpt-realtime-2", "gpt-realtime"]
+        case .gemini:
+            return ["gemini-live-1", "gemini-4-live", "gemini-2.5-flash-native-audio-preview-09-2025"]
         }
     }
 
     var presetVoices: [String] {
         switch self {
-        case .qwen: return ["Tina", "Ethan", "longanlingxin", "Cherry", "Serena", "Chelsie"]
-        case .openai: return ["marin", "cedar", "alloy", "echo", "shimmer"]
+        case .qwenTokenPlan:
+            return ["longanqian", "longanlingxin", "longanlingxi", "longanxiaoxin", "longanlufeng"]
+        case .qwen:
+            return ["Tina", "Ethan", "longanlingxin", "Cherry", "Serena", "Chelsie", "longanqian", "longanqian_v3.1"]
+        case .openai:
+            return ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
+        case .gemini:
+            return ["Fola", "Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"]
         }
     }
 
     var defaultPath: String {
         switch self {
-        case .qwen: return "/api-ws/v1/realtime"
-        case .openai: return "/v1/realtime"
+        case .qwenTokenPlan, .qwen:
+            return "/api-ws/v1/realtime"
+        case .openai:
+            return "/v1/realtime"
+        case .gemini:
+            return "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         }
     }
 
     var inputSampleRate: Double {
         switch self {
-        case .qwen: return 16_000
         case .openai: return 24_000
+        case .qwenTokenPlan, .qwen, .gemini: return 16_000
         }
     }
 
     var urlHint: String {
         switch self {
+        case .qwenTokenPlan:
+            return "使用百炼 Token Plan 专属 API Key（sk-sp-...），默认模型 qwen-audio-3.0-realtime-plus。"
         case .qwen:
             return "使用 qwen3.8-* 时请换成业务空间专属域名：wss://<业务空间 ID>.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
         case .openai:
             return "兼容 OpenAI Realtime 接口的服务也可以填它的 wss:// 地址。"
+        case .gemini:
+            return "使用 Google AI Studio Gemini API Key（AIza...），通过 Gemini Live BidiGenerateContent 协议连接。"
         }
     }
+
+    var keyPlaceholder: String {
+        switch self {
+        case .qwenTokenPlan: return "sk-sp-..."
+        case .gemini: return "AIza..."
+        case .qwen, .openai: return "sk-..."
+        }
+    }
+
+    func modelsListRequest(wsURL: String, apiKey: String) -> URLRequest? {
+        guard let parsed = URLComponents(string: wsURL), let host = parsed.host, !host.isEmpty else {
+            return nil
+        }
+        let scheme = parsed.scheme?.lowercased() == "ws" ? "http" : "https"
+        let portPart = parsed.port.map { ":\($0)" } ?? ""
+        let origin = "\(scheme)://\(host)\(portPart)"
+        switch wireProtocol {
+        case .qwen:
+            guard let url = URL(string: "\(origin)/compatible-mode/v1/models") else { return nil }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            return req
+        case .openai:
+            guard let url = URL(string: "\(origin)/v1/models") else { return nil }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            return req
+        case .gemini:
+            let encoded = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryValueAllowed) ?? apiKey
+            guard let url = URL(string: "\(origin)/v1beta/models?key=\(encoded)&pageSize=200") else { return nil }
+            return URLRequest(url: url, timeoutInterval: 10)
+        }
+    }
+}
+
+private extension CharacterSet {
+    static let urlQueryValueAllowed: CharacterSet = {
+        var set = CharacterSet.urlQueryAllowed
+        set.remove(charactersIn: "&+=/?#")
+        return set
+    }()
 }
 
 struct VoiceValidationError: Error, Equatable {
@@ -87,11 +184,11 @@ struct VoiceConfig: Codable, Equatable {
     var voice: String
 
     static let defaults = VoiceConfig(
-        protocolKind: .qwen,
-        label: VoiceProtocolKind.qwen.displayName,
-        url: VoiceProtocolKind.qwen.defaultURL,
-        model: VoiceProtocolKind.qwen.defaultModel,
-        voice: VoiceProtocolKind.qwen.defaultVoice
+        protocolKind: .qwenTokenPlan,
+        label: VoiceProtocolKind.qwenTokenPlan.displayName,
+        url: VoiceProtocolKind.qwenTokenPlan.defaultURL,
+        model: VoiceProtocolKind.qwenTokenPlan.defaultModel,
+        voice: VoiceProtocolKind.qwenTokenPlan.defaultVoice
     )
 
     static func validateURL(_ raw: String, protocolKind: VoiceProtocolKind) -> Result<String, VoiceValidationError> {
@@ -167,6 +264,10 @@ enum VoiceServerSignal: Equatable {
     case spoken(responseId: String, itemId: String, delta: String)
     case ask(callId: String, message: String)
     case error(code: String, message: String, param: String)
+    case geminiInterrupted
+    case geminiHeardDelta(text: String)
+    case geminiTurnComplete
+    case geminiToolCancel(ids: [String])
 }
 
 enum VoiceProtocolCodec {
@@ -176,6 +277,10 @@ enum VoiceProtocolCodec {
 
     static func inputSampleRate(for kind: VoiceProtocolKind) -> Double {
         kind.inputSampleRate
+    }
+
+    static func isQwenAudioRealtimeModel(_ model: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("qwen-audio-")
     }
 
     static func instructions(agentName: String, recap: String) -> String {
@@ -209,8 +314,98 @@ enum VoiceProtocolCodec {
         ]
     }
 
+    static func geminiSetupJSON(config: VoiceConfig, instructions: String) -> [String: Any] {
+        let modelName = config.model.hasPrefix("models/") ? config.model : "models/\(config.model)"
+        return [
+            "setup": [
+                "model": modelName,
+                "systemInstruction": ["parts": [["text": instructions]]],
+                "generationConfig": [
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": [
+                        "voiceConfig": [
+                            "prebuiltVoiceConfig": ["voiceName": config.voice],
+                        ],
+                    ],
+                ],
+                "inputAudioTranscription": [:] as [String: Any],
+                "outputAudioTranscription": [:] as [String: Any],
+                "tools": [
+                    [
+                        "functionDeclarations": [
+                            [
+                                "name": askAgentToolName,
+                                "description": "把用户的要求交给 Agent 去办，并拿回它的答复。查资料、看文件、用工具、执行任务、需要记忆或之前对话里的内容时，都用它。",
+                                "parameters": [
+                                    "type": "OBJECT",
+                                    "properties": [
+                                        "message": [
+                                            "type": "STRING",
+                                            "description": "以用户的口吻完整转述要求，保留所有细节，不要加上用户没说过的内容。",
+                                        ],
+                                    ],
+                                    "required": ["message"],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+    }
+
+    static func geminiAudioJSON(_ base64PCM: String) -> [String: Any] {
+        [
+            "realtimeInput": [
+                "mediaChunks": [
+                    ["mimeType": "audio/pcm;rate=16000", "data": base64PCM],
+                ],
+            ],
+        ]
+    }
+
+    static func geminiToolResponseJSON(askId: String, text: String) -> [String: Any] {
+        [
+            "toolResponse": [
+                "functionResponses": [
+                    [
+                        "id": askId,
+                        "name": askAgentToolName,
+                        "response": ["output": text],
+                    ],
+                ],
+            ],
+        ]
+    }
+
     static func sessionUpdateJSON(config: VoiceConfig, instructions: String, transcribe: Bool) -> [String: Any] {
-        if config.protocolKind == .qwen {
+        if config.protocolKind.wireProtocol == .gemini {
+            return geminiSetupJSON(config: config, instructions: instructions)
+        }
+        if config.protocolKind.wireProtocol == .qwen {
+            if isQwenAudioRealtimeModel(config.model) {
+                return [
+                    "type": "session.update",
+                    "session": [
+                        "modalities": ["text", "audio"],
+                        "voice": config.voice,
+                        "instructions": instructions,
+                        "input_audio_format": "pcm",
+                        "output_audio_format": "pcm",
+                        "turn_detection": [
+                            "type": "server_vad",
+                            "threshold": 0.5,
+                            "silence_duration_ms": 800,
+                        ],
+                        "tools": [
+                            [
+                                "type": "function",
+                                "function": askToolSpec,
+                            ],
+                        ],
+                    ],
+                ]
+            }
             var session: [String: Any] = [
                 "modalities": ["text", "audio"],
                 "voice": config.voice,
@@ -320,6 +515,114 @@ enum VoiceProtocolCodec {
         }
     }
 
+    static func parseServerEvents(_ data: Data, wireProtocol: VoiceWireProtocol) -> [VoiceServerSignal] {
+        if wireProtocol != .gemini {
+            return parseServerEvent(data).map { [$0] } ?? []
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        var signals: [VoiceServerSignal] = []
+        if object["setupComplete"] != nil {
+            signals.append(.ready)
+        }
+        if let err = object["error"] as? [String: Any] {
+            let status = (err["status"] as? String) ?? String(describing: err["code"] ?? "")
+            let message = (err["message"] as? String) ?? ""
+            signals.append(.error(code: status, message: message, param: ""))
+        }
+        if let content = object["serverContent"] as? [String: Any] {
+            if (content["interrupted"] as? Bool) == true {
+                signals.append(.geminiInterrupted)
+            }
+            if let input = content["inputTranscription"] as? [String: Any],
+               let text = input["text"] as? String, !text.isEmpty {
+                signals.append(.geminiHeardDelta(text: text))
+            }
+            if let output = content["outputTranscription"] as? [String: Any],
+               let text = output["text"] as? String, !text.isEmpty {
+                signals.append(.spoken(responseId: "", itemId: "", delta: text))
+            }
+            if let modelTurn = content["modelTurn"] as? [String: Any],
+               let parts = modelTurn["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inlineData = part["inlineData"] as? [String: Any],
+                       let mime = inlineData["mimeType"] as? String,
+                       let base64 = inlineData["data"] as? String,
+                       !base64.isEmpty,
+                       mime.lowercased().hasPrefix("audio/") {
+                        signals.append(.audio(responseId: "", itemId: "", pcm: base64))
+                    }
+                }
+            }
+            if (content["turnComplete"] as? Bool) == true {
+                signals.append(.geminiTurnComplete)
+            }
+        }
+        if let toolCall = object["toolCall"] as? [String: Any],
+           let calls = toolCall["functionCalls"] as? [[String: Any]] {
+            for call in calls {
+                let callId = ((call["id"] as? String) ?? "").isEmpty ? ((call["name"] as? String) ?? "") : ((call["id"] as? String) ?? "")
+                let args = call["args"] as? [String: Any]
+                let message = ((args?["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !callId.isEmpty {
+                    signals.append(.ask(callId: callId, message: message))
+                }
+            }
+        }
+        if let cancel = object["toolCallCancellation"] as? [String: Any],
+           let ids = cancel["ids"] as? [String], !ids.isEmpty {
+            signals.append(.geminiToolCancel(ids: ids))
+        }
+        return signals
+    }
+
+    static func parseRealtimeModels(wireProtocol: VoiceWireProtocol, data: Data) -> [String] {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        var out: [String] = []
+        var seen = Set<String>()
+        func push(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || seen.contains(trimmed) { return }
+            seen.insert(trimmed)
+            out.append(trimmed)
+        }
+        if wireProtocol == .gemini {
+            let models = object["models"] as? [[String: Any]] ?? []
+            for item in models {
+                let rawName = (item["name"] as? String) ?? ""
+                let id = rawName.hasPrefix("models/") ? String(rawName.dropFirst("models/".count)) : rawName
+                let methods = item["supportedGenerationMethods"] as? [String] ?? []
+                if methods.contains("bidiGenerateContent") || id.range(of: "live|native-audio", options: [.regularExpression, .caseInsensitive]) != nil {
+                    push(id)
+                }
+            }
+            return out
+        }
+        let rows = object["data"] as? [[String: Any]] ?? []
+        for row in rows {
+            let id = (row["id"] as? String) ?? ""
+            if id.range(of: "realtime", options: .caseInsensitive) != nil {
+                push(id)
+            }
+        }
+        return out
+    }
+
+    static func mergeModels(discovered: [String], defaults: [String]) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for id in discovered + defaults {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || seen.contains(trimmed) { continue }
+            seen.insert(trimmed)
+            out.append(trimmed)
+        }
+        return out
+    }
+
     static func encodeJSON(_ object: [String: Any]) -> String? {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -357,12 +660,27 @@ final class VoiceCallMachine {
     private(set) var isSpeaking = false
     private(set) var pendingAsks = Set<String>()
     private(set) var owesResponse = false
+    private var geminiTurnSeq = 0
+    private var geminiUserSeq = 0
+    private var geminiUserText = ""
 
     init(callId: String, config: VoiceConfig, instructions: String, apiKey: String) {
         self.callId = callId
         self.config = config
         self.instructions = instructions
         self.apiKey = apiKey
+    }
+
+    func onSocketOpen() -> [VoiceMachineEffect] {
+        guard config.protocolKind.wireProtocol == .gemini else { return [] }
+        return [.sendJSON(VoiceProtocolCodec.geminiSetupJSON(config: config, instructions: instructions))]
+    }
+
+    private func flushGeminiUser() -> [VoiceMachineEffect] {
+        guard !geminiUserText.isEmpty else { return [] }
+        let text = geminiUserText.trimmingCharacters(in: .whitespacesAndNewlines)
+        geminiUserText = ""
+        return [.emitClientEvent(["callId": callId, "type": "heard", "id": "g-u-\(geminiUserSeq)", "text": text, "final": true])]
     }
 
     func receive(_ signal: VoiceServerSignal) -> [VoiceMachineEffect] {
@@ -380,7 +698,7 @@ final class VoiceCallMachine {
             var effects: [VoiceMachineEffect] = []
             if let active = activeResponseId {
                 droppedResponses.insert(active)
-                if config.protocolKind == .qwen {
+                if config.protocolKind.wireProtocol == .qwen {
                     effects.append(.sendJSON(["type": "response.cancel"]))
                 }
             }
@@ -412,26 +730,53 @@ final class VoiceCallMachine {
             effects.append(contentsOf: offerEffects())
             return effects
 
+        case .geminiInterrupted:
+            let flushed = flushGeminiUser()
+            geminiTurnSeq += 1
+            return flushed + [.interruptAudio]
+
+        case .geminiHeardDelta(let text):
+            if geminiUserText.isEmpty { geminiUserSeq += 1 }
+            geminiUserText += text
+            return [.emitClientEvent(["callId": callId, "type": "heard", "id": "g-u-\(geminiUserSeq)", "text": geminiUserText, "final": false])]
+
+        case .geminiTurnComplete:
+            let flushed = flushGeminiUser()
+            geminiTurnSeq += 1
+            return flushed
+
+        case .geminiToolCancel(let ids):
+            for id in ids { pendingAsks.remove(id) }
+            return []
+
         case .audio(let responseId, let itemId, let pcm):
+            if config.protocolKind.wireProtocol == .gemini {
+                return flushGeminiUser() + [.playAudio(itemId: "g-a-\(geminiTurnSeq)", base64PCM: pcm)]
+            }
             guard !droppedResponses.contains(responseId) else { return [] }
             return [.playAudio(itemId: itemId, base64PCM: pcm)]
 
         case .spoken(let responseId, let itemId, let delta):
+            if config.protocolKind.wireProtocol == .gemini {
+                return flushGeminiUser() + [.emitClientEvent(["callId": callId, "type": "spoken", "id": "g-a-\(geminiTurnSeq)", "delta": delta])]
+            }
             guard !droppedResponses.contains(responseId) else { return [] }
             return [.emitClientEvent(["callId": callId, "type": "spoken", "id": itemId, "delta": delta])]
 
-        case .ask(let callId, let message):
-            guard !callId.isEmpty, !pendingAsks.contains(callId) else { return [] }
-            pendingAsks.insert(callId)
+        case .ask(let askId, let message):
+            guard !askId.isEmpty, !pendingAsks.contains(askId) else { return [] }
+            pendingAsks.insert(askId)
             if message.isEmpty {
-                return answer(askId: callId, text: "没有收到要办的事。请再问用户一次。")
+                return answer(askId: askId, text: "没有收到要办的事。请再问用户一次。")
             }
-            return [.emitClientEvent(["callId": self.callId, "type": "ask", "askId": callId, "text": message])]
+            return [.emitClientEvent(["callId": callId, "type": "ask", "askId": askId, "text": message])]
 
         case .error(let code, let message, let param):
             let combined = "\(param) \(message)"
             if !isLive {
-                if transcribe && combined.range(of: "transcription", options: .caseInsensitive) != nil {
+                if config.protocolKind.wireProtocol != .gemini,
+                   transcribe,
+                   combined.range(of: "transcription", options: .caseInsensitive) != nil {
                     transcribe = false
                     return [.sendJSON(VoiceProtocolCodec.sessionUpdateJSON(config: config, instructions: instructions, transcribe: false))]
                 }
@@ -448,11 +793,14 @@ final class VoiceCallMachine {
 
     func appendAudio(_ base64PCM: String) -> [String: Any]? {
         guard isLive, !base64PCM.isEmpty else { return nil }
+        if config.protocolKind.wireProtocol == .gemini {
+            return VoiceProtocolCodec.geminiAudioJSON(base64PCM)
+        }
         return ["type": "input_audio_buffer.append", "audio": base64PCM]
     }
 
     func handleInterrupted(itemId: String, playedMs: Int) -> [String: Any]? {
-        guard isLive, config.protocolKind == .openai, !itemId.isEmpty else { return nil }
+        guard isLive, config.protocolKind.wireProtocol == .openai, !itemId.isEmpty else { return nil }
         return [
             "type": "conversation.item.truncate",
             "item_id": itemId,
@@ -464,6 +812,9 @@ final class VoiceCallMachine {
     func answer(askId: String, text: String) -> [VoiceMachineEffect] {
         guard pendingAsks.remove(askId) != nil else { return [] }
         let safeText = text.count > VoiceProtocolCodec.answerLimit ? String(text.prefix(VoiceProtocolCodec.answerLimit)) : text
+        if config.protocolKind.wireProtocol == .gemini {
+            return [.sendJSON(VoiceProtocolCodec.geminiToolResponseJSON(askId: askId, text: safeText))]
+        }
         let output: [String: Any] = [
             "type": "conversation.item.create",
             "item": [
@@ -477,7 +828,7 @@ final class VoiceCallMachine {
     }
 
     func offerEffects() -> [VoiceMachineEffect] {
-        guard owesResponse, activeResponseId == nil, !isSpeaking else { return [] }
+        guard config.protocolKind.wireProtocol != .gemini, owesResponse, activeResponseId == nil, !isSpeaking else { return [] }
         owesResponse = false
         return [.sendJSON(["type": "response.create"])]
     }
@@ -486,6 +837,9 @@ final class VoiceCallMachine {
         var result = message
         if !apiKey.isEmpty {
             result = result.replacingOccurrences(of: apiKey, with: "[密钥]")
+            if let encoded = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryValueAllowed), encoded != apiKey {
+                result = result.replacingOccurrences(of: encoded, with: "[密钥]")
+            }
         }
         result = result.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

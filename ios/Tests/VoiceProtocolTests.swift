@@ -35,6 +35,12 @@ private func runTests() {
     } else {
         check(false, "expected valid DashScope URL")
     }
+    if case .success(let geminiURL) = VoiceConfig.validateURL("https://generativelanguage.googleapis.com/", protocolKind: .gemini) {
+        check(geminiURL == "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+              "normalizes Gemini URL default path")
+    } else {
+        check(false, "expected valid Gemini URL")
+    }
 
     if case .failure = VoiceConfig.validateURL("ws://example.com/api-ws/v1/realtime", protocolKind: .qwen) {
         // ok
@@ -59,23 +65,39 @@ private func runTests() {
     check(VoiceConfig.validateModel(url: "wss://ws-123.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime", model: "qwen3.8-omni-flash-realtime") == nil,
           "qwen3.8-* accepts maas.aliyuncs.com workspace domain")
 
-    // 2. Qwen session.update & instructions
+    // 2. Token Plan (qwen-audio-*) vs Omni session.update
     let instructions = VoiceProtocolCodec.instructions(agentName: "小明", recap: "用户：你好")
     check(instructions.contains("ask_agent"), "instructions mention ask_agent")
     check(instructions.contains("用户：你好"), "instructions include recap")
 
-    let qwenUpdate = VoiceProtocolCodec.sessionUpdateJSON(config: .defaults, instructions: instructions, transcribe: true)
+    let tpUpdate = VoiceProtocolCodec.sessionUpdateJSON(config: .defaults, instructions: instructions, transcribe: true)
+    let tpSession = tpUpdate["session"] as? [String: Any]
+    check((tpSession?["voice"] as? String) == "longanqian", "Token Plan default voice is longanqian")
+    check((tpSession?["input_audio_format"] as? String) == "pcm", "Token Plan uses pcm input format")
+    check((tpSession?["output_audio_format"] as? String) == "pcm", "Token Plan uses pcm output format")
+    check(tpSession?["input_audio_transcription"] == nil, "Token Plan omits input_audio_transcription")
+    check(((tpSession?["turn_detection"] as? [String: Any])?["type"] as? String) == "server_vad",
+          "Token Plan uses server_vad")
+
+    let qwenOmniConfig = VoiceConfig(
+        protocolKind: .qwen,
+        label: VoiceProtocolKind.qwen.displayName,
+        url: VoiceProtocolKind.qwen.defaultURL,
+        model: VoiceProtocolKind.qwen.defaultModel,
+        voice: VoiceProtocolKind.qwen.defaultVoice
+    )
+    let qwenUpdate = VoiceProtocolCodec.sessionUpdateJSON(config: qwenOmniConfig, instructions: instructions, transcribe: true)
     let qwenSession = qwenUpdate["session"] as? [String: Any]
-    check((qwenSession?["voice"] as? String) == "Tina", "default voice is Tina")
+    check((qwenSession?["voice"] as? String) == "Tina", "Omni default voice is Tina")
     check(((qwenSession?["input_audio_transcription"] as? [String: Any])?["model"] as? String) == "qwen3-asr-flash-realtime",
-          "qwen uses qwen3-asr-flash-realtime")
+          "qwen omni uses qwen3-asr-flash-realtime")
     check(((qwenSession?["turn_detection"] as? [String: Any])?["type"] as? String) == "semantic_vad",
-          "qwen uses semantic_vad")
+          "qwen omni uses semantic_vad")
     let qwenTools = qwenSession?["tools"] as? [[String: Any]]
     check(((qwenTools?.first?["function"] as? [String: Any])?["name"] as? String) == "ask_agent",
           "qwen nests ask_agent under function")
 
-    // 3. Server event parsing
+    // 3. Server event parsing (Qwen/OpenAI + Gemini)
     let askJSON = Data(#"{"type":"response.function_call_arguments.done","call_id":"call_42","arguments":"{\"message\":\"查一下进度\"}"}"#.utf8)
     check(VoiceProtocolCodec.parseServerEvent(askJSON) == .ask(callId: "call_42", message: "查一下进度"),
           "parses function_call_arguments.done")
@@ -84,12 +106,34 @@ private func runTests() {
     check(VoiceProtocolCodec.parseServerEvent(audioJSON) == .audio(responseId: "r1", itemId: "i1", pcm: "AAAA"),
           "parses response.output_audio.delta")
 
-    // 4. VoiceCallMachine lifecycle (qwen)
-    let machine = VoiceCallMachine(callId: "c1", config: .defaults, instructions: instructions, apiKey: "sk-secret-xyz")
+    let geminiReady = Data(#"{"setupComplete":{}}"#.utf8)
+    check(VoiceProtocolCodec.parseServerEvents(geminiReady, wireProtocol: .gemini) == [.ready], "parses Gemini setupComplete")
+
+    let geminiContent = Data(#"{"serverContent":{"interrupted":true,"inputTranscription":{"text":"你好"},"outputTranscription":{"text":"在呢"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BBBB"}}]},"turnComplete":true},"toolCall":{"functionCalls":[{"id":"g1","name":"ask_agent","args":{"message":"查状态"}}]}}"#.utf8)
+    let parsedGemini = VoiceProtocolCodec.parseServerEvents(geminiContent, wireProtocol: .gemini)
+    check(parsedGemini.contains(.geminiInterrupted), "parses Gemini interrupted")
+    check(parsedGemini.contains(.geminiHeardDelta(text: "你好")), "parses Gemini inputTranscription")
+    check(parsedGemini.contains(.spoken(responseId: "", itemId: "", delta: "在呢")), "parses Gemini outputTranscription")
+    check(parsedGemini.contains(.audio(responseId: "", itemId: "", pcm: "BBBB")), "parses Gemini inlineData audio")
+    check(parsedGemini.contains(.geminiTurnComplete), "parses Gemini turnComplete")
+    check(parsedGemini.contains(.ask(callId: "g1", message: "查状态")), "parses Gemini toolCall")
+
+    // 4. Model discovery parsers
+    let qwenModels = Data(#"{"data":[{"id":"qwen-max"},{"id":"qwen-audio-3.0-realtime-plus"}]}"#.utf8)
+    check(VoiceProtocolCodec.parseRealtimeModels(wireProtocol: .qwen, data: qwenModels) == ["qwen-audio-3.0-realtime-plus"],
+          "filters qwen realtime models")
+    let openaiModels = Data(#"{"data":[{"id":"gpt-5"},{"id":"gpt-realtime-2.1"}]}"#.utf8)
+    check(VoiceProtocolCodec.parseRealtimeModels(wireProtocol: .openai, data: openaiModels) == ["gpt-realtime-2.1"],
+          "filters openai realtime models")
+    let geminiModels = Data(#"{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-live-1","supportedGenerationMethods":["bidiGenerateContent"]}]}"#.utf8)
+    check(VoiceProtocolCodec.parseRealtimeModels(wireProtocol: .gemini, data: geminiModels) == ["gemini-live-1"],
+          "filters gemini bidiGenerateContent models")
+
+    // 5. VoiceCallMachine lifecycle (qwen omni)
+    let machine = VoiceCallMachine(callId: "c1", config: qwenOmniConfig, instructions: instructions, apiKey: "sk-secret-xyz")
     let onCreated = machine.receive(.created)
     check(hasSend(onCreated) { ($0["type"] as? String) == "session.update" }, "sends session.update on created")
 
-    // Transcription error before live retries without transcription
     let onErr = machine.receive(.error(code: "bad_param", message: "input_audio_transcription unsupported", param: "session.input_audio_transcription"))
     check(!machine.transcribe, "disables transcription on pre-live transcription error")
     check(hasSend(onErr) {
@@ -100,7 +144,6 @@ private func runTests() {
     let onReady = machine.receive(.ready)
     check(machine.isLive && hasClientEvent(onReady, type: "live"), "transitions to live")
 
-    // Barge-in cancels active qwen response & drops late audio
     _ = machine.receive(.responseStarted(responseId: "r1"))
     let onBarge = machine.receive(.speechStarted(itemId: "u1"))
     check(hasInterrupt(onBarge), "interrupts playback on speechStarted")
@@ -109,18 +152,34 @@ private func runTests() {
     _ = machine.receive(.speechStopped)
     _ = machine.receive(.responseDone(responseId: "r1", error: nil))
 
-    // Tool call round-trip
     let onAsk = machine.receive(.ask(callId: "call_1", message: "查一下"))
     check(hasClientEvent(onAsk, type: "ask"), "emits ask event")
     let onAnswer = machine.answer(askId: "call_1", text: "已经完成")
     check(hasSend(onAnswer) { ($0["type"] as? String) == "conversation.item.create" }, "sends function_call_output")
     check(hasSend(onAnswer) { ($0["type"] as? String) == "response.create" }, "triggers response.create when idle")
 
-    // API key redaction
     check(!machine.clean("bad key sk-secret-xyz here").contains("sk-secret-xyz"), "redacts API key from error text")
     check(machine.clean("bad key sk-secret-xyz here").contains("[密钥]"), "replaces API key with placeholder")
 
-    // 5. OpenAI truncate on interrupt
+    // 6. Gemini VoiceCallMachine lifecycle
+    let geminiConfig = VoiceConfig(
+        protocolKind: .gemini,
+        label: "Google Gemini",
+        url: VoiceProtocolKind.gemini.defaultURL,
+        model: VoiceProtocolKind.gemini.defaultModel,
+        voice: VoiceProtocolKind.gemini.defaultVoice
+    )
+    let geminiMachine = VoiceCallMachine(callId: "cg", config: geminiConfig, instructions: instructions, apiKey: "AIza+secret/key")
+    check(hasSend(geminiMachine.onSocketOpen()) { $0["setup"] != nil }, "gemini sends setup on socket open")
+    check(hasClientEvent(geminiMachine.receive(.ready), type: "live"), "gemini transitions to live on ready")
+    check(geminiMachine.appendAudio("AAAA")?["realtimeInput"] != nil, "gemini sends realtimeInput audio")
+    _ = geminiMachine.receive(.ask(callId: "gc1", message: "查天气"))
+    let geminiAnswer = geminiMachine.answer(askId: "gc1", text: "晴")
+    check(hasSend(geminiAnswer) { $0["toolResponse"] != nil }, "gemini sends toolResponse")
+    check(!hasSend(geminiAnswer) { ($0["type"] as? String) == "response.create" }, "gemini does not send response.create")
+    check(!geminiMachine.clean("err AIza%2Bsecret%2Fkey").contains("AIza%2Bsecret%2Fkey"), "redacts percent-encoded key")
+
+    // 7. OpenAI truncate on interrupt
     let openaiConfig = VoiceConfig(
         protocolKind: .openai,
         label: "OpenAI",

@@ -22,7 +22,10 @@ export function voiceKeyHolder(registry: BackendRegistry): VoiceKeyHolder {
       known(botId)
       return await registry.call(botId, async (backend: AgentBackend) => {
         if (!supportsProviderKeyReuse(await backend.meta()) || backend.providerRealtime === undefined) throw new AgentApiError("unsupported", "这个 VoxLoom 版本还不能共用密钥，请先更新。", 0)
-        return backend.providerRealtime(providerId, options)
+        if (options.protocol === "gemini") {
+          throw new AgentApiError("unsupported", "Google Gemini Live 暂不支持共用对话模型密钥，请直接填写 Gemini API Key。", 0)
+        }
+        return backend.providerRealtime(providerId, { model: options.model, protocol: options.protocol })
       })
     },
   }

@@ -9,12 +9,15 @@ export interface VoiceDraft { label: string; url: string; models: string[]; voic
 export const voiceDraftOf = (p: VoiceProviderView): VoiceDraft => ({ label: p.label, url: p.url, models: [...p.models], voice: p.voice })
 export const voiceChanged = (p: VoiceProviderView, draft: VoiceDraft | null): boolean => draft !== null && JSON.stringify(draft) !== JSON.stringify(voiceDraftOf(p))
 
+const CUSTOM_OPTION = "__custom__"
+
 interface Props {
   provider: VoiceProviderView
   current: VoiceDefault | null
   edited: VoiceDraft | null
   busy: boolean
   onEdit(draft: VoiceDraft | null): void
+  onRefresh?(): void
   onSave(draft: VoiceDraft): Promise<boolean>
   onRotateKey(): void
   keySources?: ReadonlyArray<{ providerId: string; label: string }>
@@ -23,7 +26,7 @@ interface Props {
 }
 
 /** A realtime voice provider, the same shape as a chat model provider. */
-export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, onSave, onRotateKey, keySources = [], onShareKey, onRemove }: Props) {
+export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, onRefresh, onSave, onRotateKey, keySources = [], onShareKey, onRemove }: Props) {
   const [part, setPart] = useState<"models" | "connection">("models")
   const [manual, setManual] = useState("")
   const [asking, setAsking] = useState(false)
@@ -38,10 +41,13 @@ export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, 
         <Segments<"models" | "connection"> label={`${p.label} 的设置`} value={part} onChange={setPart} options={[{ value: "models", label: "模型" }, { value: "connection", label: "声音和连接" }]} />
       </div>
       {part === "models" && <PagedTable noun="模型" label={`${p.label} 的模型`} ids={[...new Set([...p.models, ...preset.models, ...draft.models])]} columns={[{ name: "模型" }]} empty="还没有模型。" foot={
-        <form className="settings-inline" onSubmit={(event) => { event.preventDefault(); edit({ models: withManualModel(draft.models, manual).models }); setManual("") }}>
-          <input type="text" aria-label="语音模型 ID" value={manual} disabled={busy} placeholder={`填写模型 ID，比如 ${preset.models[0]}`} autoComplete="off" spellCheck={false} onChange={(event) => setManual(event.target.value)} />
-          {manual.trim() !== "" && <button type="submit" disabled={busy}>添加</button>}
-        </form>}>
+        <div className="settings-inline">
+          <form className="settings-inline" onSubmit={(event) => { event.preventDefault(); edit({ models: withManualModel(draft.models, manual).models }); setManual("") }}>
+            <input type="text" aria-label="语音模型 ID" value={manual} disabled={busy} placeholder={`填写模型 ID，比如 ${preset.models[0]}`} autoComplete="off" spellCheck={false} onChange={(event) => setManual(event.target.value)} />
+            {manual.trim() !== "" && <button type="submit" disabled={busy}>添加</button>}
+          </form>
+          {onRefresh !== undefined && <button type="button" disabled={busy || !p.hasKey} onClick={onRefresh}>刷新模型</button>}
+        </div>}>
         {(id) => {
           const kept = draft.models.includes(id)
           return <tr key={id} className={kept ? undefined : "is-off"}><th scope="row"><label>
@@ -66,10 +72,20 @@ export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, 
   )
 }
 
-/** A voice by its id: the known ones are offered, any other can be typed. */
+/** A voice by its id: dropdown of known voices, plus a custom input option. */
 export function VoiceField({ voice, voices, disabled, onChange }: { voice: string; voices: readonly string[]; disabled: boolean; onChange(voice: string): void }) {
+  const [custom, setCustom] = useState(false)
+  const showInput = custom || !voices.includes(voice)
+  const selectValue = showInput ? CUSTOM_OPTION : voice
   return <label className="field"><span>声音</span>
-    <input type="text" list="voice-names" value={voice} disabled={disabled} maxLength={80} spellCheck={false} onChange={(event) => onChange(event.target.value)} />
-    <datalist id="voice-names">{voices.map((name) => <option key={name} value={name} />)}</datalist>
+    <select value={selectValue} disabled={disabled} onChange={(event) => {
+      const next = event.target.value
+      if (next === CUSTOM_OPTION) setCustom(true)
+      else { setCustom(false); onChange(next) }
+    }}>
+      {voices.map((name) => <option key={name} value={name}>{name}</option>)}
+      <option value={CUSTOM_OPTION}>自定义音色…</option>
+    </select>
+    {showInput && <input type="text" value={voice} disabled={disabled} maxLength={80} spellCheck={false} placeholder="音色名称" onChange={(event) => onChange(event.target.value)} />}
   </label>
 }

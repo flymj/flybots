@@ -1,11 +1,24 @@
-// Capacitor plugin bridging native Bailian (Qwen-Omni-Realtime) / OpenAI Realtime
-// voice calls to the shared QcaWorkspace. Only control events and captions cross
-// the WebView bridge; API keys live in Keychain and raw PCM stays in AVAudioEngine.
+// Capacitor plugin bridging native Bailian (Token Plan / Pay-as-you-go),
+// OpenAI Realtime, and Google Gemini Live voice calls to the shared
+// QcaWorkspace. Only control events and captions cross the WebView bridge;
+// API keys live in Keychain and raw PCM stays in AVAudioEngine.
 import AVFoundation
 import Capacitor
 import Foundation
 import SwiftUI
 import UIKit
+
+private final class VoiceSocketOpenDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    var onOpen: (@Sendable () -> Void)?
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        onOpen?()
+    }
+}
 
 @objc(FlybotsVoicePlugin)
 @MainActor
@@ -25,6 +38,7 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var activeCall: VoiceCallMachine?
     private var socket: URLSessionWebSocketTask?
+    private var socketDelegate: VoiceSocketOpenDelegate?
     private var audioEngine = VoiceAudioEngine()
     private var urlSession: URLSession?
     private var connectTimeoutTask: Task<Void, Never>?
@@ -103,11 +117,14 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
             let instructions = VoiceProtocolCodec.instructions(agentName: agentName, recap: recap)
             let machine = VoiceCallMachine(callId: callId, config: config, instructions: instructions, apiKey: apiKey)
 
+            let isGemini = config.protocolKind.wireProtocol == .gemini
             guard var components = URLComponents(string: config.url) else {
                 call.reject("接口地址无效。", "invalid_request")
                 return
             }
-            components.queryItems = [URLQueryItem(name: "model", value: config.model)]
+            components.queryItems = isGemini
+                ? [URLQueryItem(name: "key", value: apiKey)]
+                : [URLQueryItem(name: "model", value: config.model)]
             guard let wsURL = components.url else {
                 call.reject("无法构造实时语音连接地址。", "invalid_request")
                 return
@@ -136,12 +153,22 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
 
-            let session = URLSession(configuration: .default)
+            let delegate = VoiceSocketOpenDelegate()
+            delegate.onOpen = { [weak self] in
+                Task { @MainActor in
+                    guard let self, let current = self.activeCall, current.callId == callId else { return }
+                    self.apply(current.onSocketOpen(), for: callId)
+                }
+            }
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
             var request = URLRequest(url: wsURL)
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if !isGemini {
+                request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
             let task = session.webSocketTask(with: request)
 
             self.activeCall = machine
+            self.socketDelegate = delegate
             self.urlSession = session
             self.socket = task
             task.resume()
@@ -152,7 +179,13 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
                 self.endCall(expectedCallId: callId, reason: "连接 \(config.label) 超时，请检查网络和接口地址。")
             }
 
-            self.listenLoop(callId: callId, task: task, label: config.label, model: config.model)
+            self.listenLoop(
+                callId: callId,
+                task: task,
+                wireProtocol: config.protocolKind.wireProtocol,
+                label: config.label,
+                model: config.model
+            )
             call.resolve([
                 "callId": callId,
                 "label": "\(config.label) · \(config.model)",
@@ -192,8 +225,6 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc private nonisolated func enteredBackground() {
-        // Keep active voice calls alive when background audio mode is enabled;
-        // only clean up stale sockets if no call is live.
         Task { @MainActor in
             if let current = self.activeCall, !current.isLive {
                 self.endCall(expectedCallId: current.callId, reason: nil)
@@ -201,7 +232,13 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func listenLoop(callId: String, task: URLSessionWebSocketTask, label: String, model: String) {
+    private func listenLoop(
+        callId: String,
+        task: URLSessionWebSocketTask,
+        wireProtocol: VoiceWireProtocol,
+        label: String,
+        model: String
+    ) {
         task.receive { [weak self] result in
             Task { @MainActor in
                 guard let self, let current = self.activeCall, current.callId == callId else { return }
@@ -213,11 +250,14 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
                     case .data(let raw): data = raw
                     @unknown default: data = nil
                     }
-                    if let data, let signal = VoiceProtocolCodec.parseServerEvent(data) {
-                        self.apply(current.receive(signal), for: callId)
+                    if let data {
+                        for signal in VoiceProtocolCodec.parseServerEvents(data, wireProtocol: wireProtocol) {
+                            guard self.activeCall?.callId == callId else { break }
+                            self.apply(current.receive(signal), for: callId)
+                        }
                     }
                     if self.activeCall?.callId == callId {
-                        self.listenLoop(callId: callId, task: task, label: label, model: model)
+                        self.listenLoop(callId: callId, task: task, wireProtocol: wireProtocol, label: label, model: model)
                     }
                 case .failure(let error):
                     let httpStatus = (task.response as? HTTPURLResponse)?.statusCode
@@ -282,6 +322,7 @@ final class FlybotsVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         settleTask = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
+        socketDelegate = nil
         urlSession?.invalidateAndCancel()
         urlSession = nil
         audioEngine.stop()

@@ -39,7 +39,7 @@ import { FRIEND_ADDRESS_MAX, FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REQUEST_ID
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { A2A_GRANT_LIMITS, isA2aCaller, type A2aGrantInputView, type A2aGrantSaveOutcome, type A2aGrantsOutcome } from "./a2a-grants.ts"
-import { VOICE_ID, VOICE_ITEM_ID, VOICE_LIMITS, VOICE_PCM, VOICE_PROTOCOLS, type VoiceDefault, type VoiceEvent, type VoiceProviderInput, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "./voice.ts"
+import { VOICE_ID, VOICE_ITEM_ID, VOICE_LIMITS, VOICE_PCM, VOICE_PROTOCOLS, type VoiceDefault, type VoiceEvent, type VoiceProviderInput, type VoiceRefreshResult, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "./voice.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -284,6 +284,7 @@ export const CHANNELS = {
   voiceKey: "flybots:voice.key",
   voiceRemove: "flybots:voice.remove",
   voiceDefault: "flybots:voice.default",
+  voiceRefreshModels: "flybots:voice.refresh_models",
   voiceStart: "flybots:voice.start",
   voiceAudio: "flybots:voice.audio",
   voicePlayed: "flybots:voice.played",
@@ -833,6 +834,7 @@ export interface Payloads {
   [CHANNELS.voiceKey]: { id: string }
   [CHANNELS.voiceRemove]: { id: string }
   [CHANNELS.voiceDefault]: VoiceDefault
+  [CHANNELS.voiceRefreshModels]: { id: string }
   [CHANNELS.voiceStart]: { agentName: string; recap: string }
   [CHANNELS.voiceAudio]: { callId: string; pcm: string }
   [CHANNELS.voicePlayed]: { callId: string; itemId: string; ms: number }
@@ -1198,6 +1200,7 @@ export interface Responses {
   [CHANNELS.voiceKey]: VoiceSaveOutcome
   [CHANNELS.voiceRemove]: VoiceSettingsView
   [CHANNELS.voiceDefault]: VoiceSettingsView
+  [CHANNELS.voiceRefreshModels]: VoiceRefreshResult
   [CHANNELS.voiceStart]: VoiceStarted
   [CHANNELS.voiceAudio]: null
   [CHANNELS.voicePlayed]: null
@@ -1443,7 +1446,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // A credential file is chosen in a native dialog and read by the main process; only this window can ask for it, and the page gets a name and a size back.
   [CHANNELS.secureChooseFile]: SECURE, [CHANNELS.secureClearFile]: SECURE,
   // The microphone and the realtime model belong to a conversation of the chat window.
-  [CHANNELS.voiceList]: MAIN, [CHANNELS.voiceSave]: MAIN, [CHANNELS.voiceKey]: MAIN, [CHANNELS.voiceRemove]: MAIN, [CHANNELS.voiceDefault]: MAIN, [CHANNELS.voiceStart]: MAIN, [CHANNELS.voiceAudio]: MAIN, [CHANNELS.voicePlayed]: MAIN, [CHANNELS.voiceAnswer]: MAIN, [CHANNELS.voiceStop]: MAIN,
+  [CHANNELS.voiceList]: MAIN, [CHANNELS.voiceSave]: MAIN, [CHANNELS.voiceKey]: MAIN, [CHANNELS.voiceRemove]: MAIN, [CHANNELS.voiceDefault]: MAIN, [CHANNELS.voiceRefreshModels]: MAIN, [CHANNELS.voiceStart]: MAIN, [CHANNELS.voiceAudio]: MAIN, [CHANNELS.voicePlayed]: MAIN, [CHANNELS.voiceAnswer]: MAIN, [CHANNELS.voiceStop]: MAIN,
   // The built-in input method is not a management surface: every page that types gets its assets, the secure window does not.
   [CHANNELS.imeAsset]: ["main", "quick", "qca"],
 
@@ -2847,6 +2850,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.voiceKey]: (raw) => ({ id: pattern(record(raw, "voice.key", ["id"]).id, "id", VOICE_ID) }),
   [CHANNELS.voiceRemove]: (raw) => ({ id: pattern(record(raw, "voice.remove", ["id"]).id, "id", VOICE_ID) }),
   [CHANNELS.voiceDefault]: (raw) => { const r = record(raw, "voice.default", ["id", "model"]); return { id: pattern(r.id, "id", VOICE_ID), model: text(r.model, "model", VOICE_LIMITS.model) } },
+  [CHANNELS.voiceRefreshModels]: (raw) => ({ id: pattern(record(raw, "voice.refresh_models", ["id"]).id, "id", VOICE_ID) }),
   [CHANNELS.voiceStart]: (raw) => { const r = record(raw, "voice.start", ["agentName", "recap"]); return { agentName: text(r.agentName, "agentName", 200), recap: text(r.recap, "recap", VOICE_LIMITS.recap, { empty: true }) } },
   [CHANNELS.voiceAudio]: (raw) => {
     const r = record(raw, "voice.audio", ["callId", "pcm"])
@@ -3864,6 +3868,7 @@ export interface FlybotsApi {
   changeVoiceKey(id: string): Promise<Result<VoiceSaveOutcome>>
   removeVoiceProvider(id: string): Promise<Result<VoiceSettingsView>>
   setDefaultVoice(current: VoiceDefault): Promise<Result<VoiceSettingsView>>
+  refreshVoiceModels(id: string): Promise<Result<VoiceRefreshResult>>
   startVoice(input: { agentName: string; recap: string }): Promise<Result<VoiceStarted>>
   voiceAudio(callId: string, pcm: string): Promise<Result<null>>
   voicePlayed(callId: string, itemId: string, ms: number): Promise<Result<null>>

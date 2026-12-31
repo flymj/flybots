@@ -4,11 +4,11 @@ import { randomBytes } from "node:crypto"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { ProviderView } from "../shared/model.ts"
 import { servicesOf } from "../shared/provider-services.ts"
-import { checkVoiceUrl, VOICE_LIMITS, voiceModelProblem, type VoiceDefault, type VoiceEvent, type VoiceProtocol, type VoiceProviderInput, type VoiceProviderView, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "../shared/voice.ts"
+import { checkVoiceUrl, VOICE_LIMITS, voiceModelProblem, type VoiceDefault, type VoiceEvent, type VoiceProtocol, type VoiceProviderInput, type VoiceProviderView, type VoiceRefreshResult, type VoiceSaveOutcome, type VoiceSettingsView, type VoiceStarted } from "../shared/voice.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SettingsStore, VoiceProviderRecord } from "./settings.ts"
-import { inputRateOf, readServerEvent, sessionUpdate, VOICE_OUTPUT_RATE, voiceInstructions } from "./voice-protocol.ts"
+import { extractRealtimeModels, geminiAudio, geminiToolResponse, inputRateOf, modelsListRequest, readServerEvents, sessionUpdate, VOICE_OUTPUT_RATE, voiceInstructions } from "./voice-protocol.ts"
 
 export interface VoiceSocketHandlers { open(): void; message(text: string): void; closed(code: number, reason: string): void }
 export interface VoiceSocket { send(text: string): void; close(): void }
@@ -37,6 +37,7 @@ export interface VoiceDeps {
   keys: BotKeyStore
   secure: SecureInput
   transport?: VoiceTransport
+  fetchImpl?: typeof fetch
   connectMs?: number
   /** How long after the person stops speaking the model may take to answer by itself before a waiting result is offered. */
   settleMs?: number
@@ -44,6 +45,16 @@ export interface VoiceDeps {
 
 const slot = (id: string): string => `voice:${id}`
 const invalid = (message: string): AgentApiError => new AgentApiError("invalid_request", message, 0)
+
+function redactSecret(message: string, secret: string): string {
+  let out = message
+  if (secret !== "") {
+    out = out.split(secret).join("[密钥]")
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret) out = out.split(encoded).join("[密钥]")
+  }
+  return out.replace(/\s+/gu, " ").trim().slice(0, 300)
+}
 
 interface Call {
   id: string
@@ -65,6 +76,9 @@ interface Call {
   asks: Set<string>
   /** A result was handed over and the model has not spoken since. */
   owes: boolean
+  geminiTurnSeq: number
+  geminiUserSeq: number
+  geminiUserText: string
   timers: Set<ReturnType<typeof setTimeout>>
 }
 
@@ -142,6 +156,33 @@ export class VoiceService {
     return this.#askKey(record)
   }
 
+  async refreshModels(id: string): Promise<VoiceRefreshResult> {
+    const record = this.#find(id)
+    const key = this.#deps.keys.get(slot(record.id))
+    if (key === undefined) throw invalid(`${record.label} 还没有密钥。请在 设置 → 模型 里填写。`)
+    const req = modelsListRequest(record.protocol, record.url, key)
+    const fetchImpl = this.#deps.fetchImpl ?? fetch
+    let response: Response
+    try {
+      response = await fetchImpl(req.url, { headers: req.headers, signal: AbortSignal.timeout(10_000) })
+    } catch (error) {
+      const detail = error instanceof Error ? redactSecret(error.message, key) : "网络请求失败"
+      throw new AgentApiError("unavailable", `刷新模型列表失败：${detail}`, 0)
+    }
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) throw invalid(`API Key 无效或无权限获取模型列表（HTTP ${response.status}）。`)
+      const bodyText = await response.text().catch(() => "")
+      const snippet = redactSecret(bodyText, key)
+      throw new AgentApiError("unavailable", `获取模型列表失败（HTTP ${response.status}）${snippet === "" ? "。" : `：${snippet}`}`, 0)
+    }
+    let json: unknown
+    try { json = await response.json() } catch { throw new AgentApiError("unavailable", "模型列表响应不是有效的 JSON。", 0) }
+    const discovered = extractRealtimeModels(record.protocol, json)
+    const merged = [...new Set([...discovered, ...record.models])].slice(0, VOICE_LIMITS.models)
+    const settings = this.#put({ ...record, models: merged })
+    return { settings, discovered }
+  }
+
   remove(id: string): VoiceSettingsView {
     this.#find(id)
     if (this.#call?.record.id === id) this.#end(this.#call, "这个语音服务商已删除。")
@@ -209,14 +250,20 @@ export class VoiceService {
     } finally { this.#starting = false }
     const call: Call = {
       id: randomBytes(12).toString("hex"), owner, sink, record, model: current.model, key, socket: null, opened: false, live: false, transcribe: true,
-      instructions: voiceInstructions(input.agentName, input.recap), response: null, dropped: new Set(), speaking: false, asks: new Set(), owes: false, timers: new Set(),
+      instructions: voiceInstructions(input.agentName, input.recap), response: null, dropped: new Set(), speaking: false, asks: new Set(), owes: false,
+      geminiTurnSeq: 0, geminiUserSeq: 0, geminiUserText: "", timers: new Set(),
     }
     this.#call = call
     this.#later(call, this.#deps.connectMs ?? 20_000, () => { if (!call.live) this.#end(call, `连接 ${record.label} 超时。请检查网络和接口地址。`) })
-    const { url, headers } = target
+    const isGemini = record.protocol === "gemini"
+    const { url, headers } = record.from !== undefined
+      ? target
+      : isGemini
+        ? { url: `${record.url}?key=${encodeURIComponent(key)}`, headers: {} as Record<string, string> }
+        : target
     try {
       call.socket = transport.connect(url, headers, {
-        open: () => { call.opened = true },
+        open: () => { call.opened = true; if (call.record.protocol === "gemini") this.#configure(call) },
         message: (text) => { if (this.#call === call) this.#receive(call, text) },
         closed: (code, reason) => { void this.#closed(call, url, headers, code, reason) },
       })
@@ -230,7 +277,9 @@ export class VoiceService {
 
   audio(owner: unknown, callId: string, pcm: string): void {
     const call = this.#mine(owner, callId)
-    if (call?.live) this.#send(call, { type: "input_audio_buffer.append", audio: pcm })
+    if (!call?.live) return
+    if (call.record.protocol === "gemini") this.#send(call, geminiAudio(pcm))
+    else this.#send(call, { type: "input_audio_buffer.append", audio: pcm })
   }
 
   /** How much of an answer was played before the person talked over it, so that the model knows what was heard. */
@@ -242,6 +291,10 @@ export class VoiceService {
   answer(owner: unknown, callId: string, askId: string, text: string): void {
     const call = this.#mine(owner, callId)
     if (call === null || !call.asks.delete(askId)) return
+    if (call.record.protocol === "gemini") {
+      this.#send(call, geminiToolResponse(askId, text))
+      return
+    }
     this.#send(call, { type: "conversation.item.create", item: { type: "function_call_output", call_id: askId, output: text } })
     call.owes = true
     this.#offer(call)
@@ -271,65 +324,105 @@ export class VoiceService {
 
   /** Has the model say a result, unless it or the person is speaking: then its next answer covers it. */
   #offer(call: Call): void {
+    if (call.record.protocol === "gemini") return
     if (!call.owes || call.response !== null || call.speaking) return
     call.owes = false
     this.#send(call, { type: "response.create" })
   }
 
+  #flushGeminiUser(call: Call, emit: (event: VoiceEvent extends infer E ? E extends VoiceEvent ? Omit<E, "callId"> : never : never) => void): void {
+    if (call.geminiUserText === "") return
+    emit({ type: "heard", id: `g-u-${call.geminiUserSeq}`, text: call.geminiUserText.trim(), final: true })
+    call.geminiUserText = ""
+  }
+
   #receive(call: Call, text: string): void {
     let raw: unknown
     try { raw = JSON.parse(text) } catch { return }
-    const signal = readServerEvent(raw)
-    if (signal === null) return
+    const signals = readServerEvents(raw, call.record.protocol)
     const emit = (event: VoiceEvent extends infer E ? E extends VoiceEvent ? Omit<E, "callId"> : never : never): void => { call.sink.send({ callId: call.id, ...event } as VoiceEvent) }
-    switch (signal.kind) {
-      case "created": this.#configure(call); return
-      case "ready": if (!call.live) { call.live = true; emit({ type: "live" }) } return
-      case "speech_started":
-        call.speaking = true
-        if (call.response !== null) {
-          call.dropped.add(call.response)
-          if (call.record.protocol === "qwen") this.#send(call, { type: "response.cancel" })
+    for (const signal of signals) {
+      if (this.#call !== call) return
+      switch (signal.kind) {
+        case "created": this.#configure(call); break
+        case "ready": if (!call.live) { call.live = true; emit({ type: "live" }) } break
+        case "speech_started":
+          call.speaking = true
+          if (call.response !== null) {
+            call.dropped.add(call.response)
+            if (call.record.protocol === "qwen") this.#send(call, { type: "response.cancel" })
+          }
+          emit({ type: "interrupt" })
+          if (signal.itemId !== "") emit({ type: "heard", id: signal.itemId, text: "", final: false })
+          break
+        case "speech_stopped":
+          call.speaking = false
+          this.#later(call, this.#deps.settleMs ?? 3_000, () => this.#offer(call))
+          break
+        case "heard": emit({ type: "heard", id: signal.itemId, text: signal.text, final: true }); break
+        case "response_started": call.response = signal.responseId; call.owes = false; break
+        case "response_done":
+          if (call.response === signal.responseId) call.response = null
+          call.dropped.delete(signal.responseId)
+          if (signal.error !== null) emit({ type: "notice", message: `这一句没有说完：${this.#clean(call, signal.error)}` })
+          this.#offer(call)
+          break
+        case "gemini_interrupted":
+          this.#flushGeminiUser(call, emit)
+          call.geminiTurnSeq += 1
+          emit({ type: "interrupt" })
+          break
+        case "gemini_heard_delta":
+          if (call.geminiUserText === "") call.geminiUserSeq += 1
+          call.geminiUserText += signal.text
+          emit({ type: "heard", id: `g-u-${call.geminiUserSeq}`, text: call.geminiUserText, final: false })
+          break
+        case "gemini_turn_complete":
+          this.#flushGeminiUser(call, emit)
+          call.geminiTurnSeq += 1
+          break
+        case "gemini_tool_cancel":
+          for (const id of signal.ids) call.asks.delete(id)
+          break
+        case "audio":
+          if (call.record.protocol === "gemini") {
+            this.#flushGeminiUser(call, emit)
+            emit({ type: "audio", id: `g-a-${call.geminiTurnSeq}`, pcm: signal.pcm })
+          } else if (!call.dropped.has(signal.responseId)) {
+            emit({ type: "audio", id: signal.itemId, pcm: signal.pcm })
+          }
+          break
+        case "spoken":
+          if (call.record.protocol === "gemini") {
+            this.#flushGeminiUser(call, emit)
+            emit({ type: "spoken", id: `g-a-${call.geminiTurnSeq}`, delta: signal.delta })
+          } else if (!call.dropped.has(signal.responseId)) {
+            emit({ type: "spoken", id: signal.itemId, delta: signal.delta })
+          }
+          break
+        case "ask":
+          if (signal.callId === "" || call.asks.has(signal.callId)) break
+          call.asks.add(signal.callId)
+          if (signal.message === "") this.answer(call.owner, call.id, signal.callId, "没有收到要办的事。请再问用户一次。")
+          else emit({ type: "ask", askId: signal.callId, text: signal.message })
+          break
+        case "error": {
+          if (!call.live) {
+            // A server that does not know this transcription model still makes the call; only the person's own words are not written down.
+            if (call.record.protocol !== "gemini" && call.transcribe && /transcription/iu.test(`${signal.param} ${signal.message}`)) { call.transcribe = false; this.#configure(call); break }
+            this.#end(call, `${call.record.label} 没有接受这次通话：${this.#clean(call, signal.message || signal.code)}`)
+            return
+          }
+          // Both sides can end an answer at the same moment; nothing is wrong then.
+          if (/cancel|truncat|active_response|active response/iu.test(`${signal.code} ${signal.message}`)) break
+          emit({ type: "notice", message: this.#clean(call, signal.message || signal.code) })
         }
-        emit({ type: "interrupt" })
-        if (signal.itemId !== "") emit({ type: "heard", id: signal.itemId, text: "", final: false })
-        return
-      case "speech_stopped":
-        call.speaking = false
-        this.#later(call, this.#deps.settleMs ?? 3_000, () => this.#offer(call))
-        return
-      case "heard": emit({ type: "heard", id: signal.itemId, text: signal.text, final: true }); return
-      case "response_started": call.response = signal.responseId; call.owes = false; return
-      case "response_done":
-        if (call.response === signal.responseId) call.response = null
-        call.dropped.delete(signal.responseId)
-        if (signal.error !== null) emit({ type: "notice", message: `这一句没有说完：${this.#clean(call, signal.error)}` })
-        this.#offer(call)
-        return
-      case "audio": if (!call.dropped.has(signal.responseId)) emit({ type: "audio", id: signal.itemId, pcm: signal.pcm }); return
-      case "spoken": if (!call.dropped.has(signal.responseId)) emit({ type: "spoken", id: signal.itemId, delta: signal.delta }); return
-      case "ask":
-        if (signal.callId === "" || call.asks.has(signal.callId)) return
-        call.asks.add(signal.callId)
-        if (signal.message === "") this.answer(call.owner, call.id, signal.callId, "没有收到要办的事。请再问用户一次。")
-        else emit({ type: "ask", askId: signal.callId, text: signal.message })
-        return
-      case "error": {
-        if (!call.live) {
-          // A server that does not know this transcription model still makes the call; only the person's own words are not written down.
-          if (call.transcribe && /transcription/iu.test(`${signal.param} ${signal.message}`)) { call.transcribe = false; this.#configure(call); return }
-          this.#end(call, `${call.record.label} 没有接受这次通话：${this.#clean(call, signal.message || signal.code)}`)
-          return
-        }
-        // Both sides can end an answer at the same moment; nothing is wrong then.
-        if (/cancel|truncat|active_response|active response/iu.test(`${signal.code} ${signal.message}`)) return
-        emit({ type: "notice", message: this.#clean(call, signal.message || signal.code) })
       }
     }
   }
 
   /** The provider's own sentence, short and without the key, should it quote it. */
-  #clean(call: Call, message: string): string { return (call.key === "" ? message : message.split(call.key).join("[密钥]")).replace(/\s+/gu, " ").trim().slice(0, 300) }
+  #clean(call: Call, message: string): string { return redactSecret(message, call.key) }
 
   async #closed(call: Call, url: string, headers: Record<string, string>, code: number, reason: string): Promise<void> {
     if (this.#call !== call) return

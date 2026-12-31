@@ -209,6 +209,7 @@ const api: FlybotsApi = {
   changeVoiceKey: (id) => call(CHANNELS.voiceKey, { id }),
   removeVoiceProvider: (id) => call(CHANNELS.voiceRemove, { id }),
   setDefaultVoice: (current) => call(CHANNELS.voiceDefault, current),
+  refreshVoiceModels: (id) => call(CHANNELS.voiceRefreshModels, { id }),
   startVoice: (input) => call(CHANNELS.voiceStart, input),
   voiceAudio: (callId, pcm) => call(CHANNELS.voiceAudio, { callId, pcm }),
   voicePlayed: (callId, itemId, ms) => call(CHANNELS.voicePlayed, { callId, itemId, ms }),
