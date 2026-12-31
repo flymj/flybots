@@ -571,6 +571,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (!desktop.pmHub) throw new AgentApiError("unavailable", "Account PMs need the desktop app.", 0)
       return desktop.pmHub.command(command)
     }),
+    [CHANNELS.pmHubChat]: handler(CHANNELS.pmHubChat, async (input) => {
+      if (!desktop.pmHub) throw new AgentApiError("unavailable", "Account PMs need the desktop app.", 0)
+      return desktop.pmHub.chat(input)
+    }),
     [CHANNELS.unreadReport]: handler(CHANNELS.unreadReport, async ({ count }) => { desktop.setUnreadCount(count); return undefined }),
     [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
     [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),

@@ -131,6 +131,7 @@ export const CHANNELS = {
   appPage: "flybots:app.page",
   pmLink: "flybots:pm-link",
   pmHub: "flybots:pm-hub",
+  pmHubChat: "flybots:pm-hub.chat",
   unreadReport: "flybots:unread.report",
   fullscreenStatus: "flybots:window.fullscreenStatus",
   fullscreenExit: "flybots:window.fullscreenExit",
@@ -518,6 +519,7 @@ export const EVENT_UPDATE_CHANGED = "flybots:updates.changed"
 /** Main to the chat window that has a voice call open: what the realtime model heard, says and asks (`VoiceEvent`). */
 export const EVENT_VOICE = "flybots:voice.event"
 export const EVENT_PM_HUB = "flybots:pm-hub.changed"
+export const EVENT_PM_HUB_CHAT = "flybots:pm-hub.chat.changed"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -533,6 +535,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_UPDATE_CHANGED]: ["main"],
   [EVENT_VOICE]: ["main"],
   [EVENT_PM_HUB]: ["main"],
+  [EVENT_PM_HUB_CHAT]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -666,6 +669,7 @@ export interface Payloads {
   [CHANNELS.appPage]: { page: AppPage; section?: "agent-links" }
   [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Command
   [CHANNELS.pmHub]: import("./pm-hub-types.ts").PmHubCommand
+  [CHANNELS.pmHubChat]: PmChatInput
   /** How many things in the chat window have new activity (the one number the app icon shows). The page is the source; main never counts. */
   [CHANNELS.unreadReport]: { count: number }
   [CHANNELS.botsList]: { botId?: string }
@@ -1057,6 +1061,7 @@ export interface Responses {
   [CHANNELS.appPage]: { page: AppPage }
   [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Snapshot
   [CHANNELS.pmHub]: import("./pm-hub-types.ts").PmHubSnapshot
+  [CHANNELS.pmHubChat]: PmChatSnapshot
   [CHANNELS.unreadReport]: undefined
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
@@ -1404,6 +1409,7 @@ const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.pmLink]: MAIN,
   [CHANNELS.pmHub]: MAIN,
+  [CHANNELS.pmHubChat]: MAIN,
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.cardsDetectClipboard]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN, [CHANNELS.a2aGrantsList]: MAIN, [CHANNELS.a2aGrantsSet]: MAIN,
@@ -2016,6 +2022,39 @@ function robotChat(raw: unknown, what: string): { botId: string; conversation: s
 }
 
 const pmId = (value: unknown) => pattern(value, "identifier", /^[a-zA-Z0-9_-]{1,128}$/u)
+const pmChatContactId = (value: unknown) => {
+  if (typeof value !== "string") throw new IpcValidationError("Invalid identifier.")
+  if (value.startsWith("hub:")) {
+    if (value.includes("..") || value.includes("/") || value.includes("\\")) throw new IpcValidationError("Invalid identifier.")
+    return pattern(value, "identifier", /^hub:[a-zA-Z0-9_.-]{1,128}(?:::[a-zA-Z0-9_.-]{1,128})?$/u)
+  }
+  return pmId(value)
+}
+function parsePmChatInput(raw: unknown): PmChatInput {
+  const op = (raw as { op?: unknown } | null)?.op
+  const read = (...fields: string[]) => record(raw, "pmChat", ["op", ...fields])
+  switch (op) {
+    case "list": read(); return { op }
+    case "open": case "refresh": return { op, contactId: pmChatContactId(read("contactId").contactId) }
+    case "cancel": {
+      const r = read("contactId", "threadId")
+      return { op, contactId: pmChatContactId(r.contactId), threadId: pmChatContactId(r.threadId) }
+    }
+    case "send": {
+      const r = read("contactId", "threadId", "submission", "text")
+      const body = text(r.text, "message", 4096)
+      if (!body.trim() || body.includes("\0")) throw new IpcValidationError("Invalid message.")
+      return {
+        op,
+        contactId: pmChatContactId(r.contactId),
+        submission: pmId(r.submission),
+        text: body,
+        ...(r.threadId !== undefined ? { threadId: pmChatContactId(r.threadId) } : {}),
+      }
+    }
+    default: throw new IpcValidationError("Invalid PM chat operation.")
+  }
+}
 function pmCommand(raw: unknown): Payloads[typeof CHANNELS.pmLink] {
   const invalid = () => new IpcValidationError("Invalid Agent links request.")
   const op = (raw as { op?: unknown } | null)?.op
@@ -2100,6 +2139,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     throw new IpcValidationError("Unknown pmHub operation.")
   },
+  [CHANNELS.pmHubChat]: parsePmChatInput,
   [CHANNELS.appStatus]: nothing,
   [CHANNELS.fullscreenStatus]: nothing,
   [CHANNELS.fullscreenExit]: nothing,
@@ -3569,26 +3609,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const files = r.files.map((item) => { const file = record(item, "files", ["revisionId", "name"]); return { revisionId: opaque(file.revisionId, "revisionId"), name: a2aFileName(file.name) } })
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), files }
   },
-  [CHANNELS.a2aShellPmChat]: raw => {
-    const op = (raw as { op?: unknown } | null)?.op
-    const read = (...fields: string[]) => record(raw, "pmChat", ["op", ...fields])
-    switch (op) {
-      case "list": read(); return {op}
-      case "open": case "refresh": return {op, contactId:pmId(read("contactId").contactId)}
-      case "cancel": {
-        const r = read("contactId","threadId")
-        return {op,contactId:pmId(r.contactId),threadId:pmId(r.threadId)}
-      }
-      case "send": {
-        const r = read("contactId","threadId","submission","text")
-        const body = text(r.text,"message",4096)
-        if (!body.trim() || body.includes("\0")) throw new IpcValidationError("Invalid message.")
-        return {op,contactId:pmId(r.contactId),submission:pmId(r.submission),text:body,
-          ...(r.threadId !== undefined ? {threadId:pmId(r.threadId)} : {})}
-      }
-      default: throw new IpcValidationError("Invalid PM chat operation.")
-    }
-  },
+  [CHANNELS.a2aShellPmChat]: parsePmChatInput,
   [CHANNELS.a2aShellPaste]: nothing,
   [CHANNELS.a2aShellRemove]: (raw) => ({ botId: opaque(record(raw, "a2aShell.remove", ["botId"]).botId, "botId") }),
   [CHANNELS.a2aShellCard]: (raw) => ({ botId: opaque(record(raw, "a2aShell.card", ["botId"]).botId, "botId") }),
@@ -3685,6 +3706,7 @@ function assertNoForbiddenHistoryKeys(value: unknown, depth = 0): void {
 export interface FlybotsApi {
   pmLink?(command: Payloads[typeof CHANNELS.pmLink]): Promise<Result<Responses[typeof CHANNELS.pmLink]>>
   pmHub?(command: Payloads[typeof CHANNELS.pmHub]): Promise<Result<Responses[typeof CHANNELS.pmHub]>>
+  pmHubChat?(input: Payloads[typeof CHANNELS.pmHubChat]): Promise<Result<Responses[typeof CHANNELS.pmHubChat]>>
   status(): Promise<Result<AppStatus>>
   /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
   appPage(page: AppPage, section?: "agent-links"): Promise<Result<{ page: AppPage }>>
@@ -3878,6 +3900,7 @@ export interface FlybotsApi {
   stopVoice(callId: string): Promise<Result<null>>
   onVoice(listener: (event: VoiceEvent) => void): () => void
   onPmHub(listener: (snapshot: import("./pm-hub-types.ts").PmHubSnapshot) => void): () => void
+  onPmHubChat?(listener: (payload: { contactId: string; snapshot: PmChatSnapshot }) => void): () => void
   listImagegenProviders(botId: string): Promise<Result<ImagegenProvidersListOutcome>>
   addImagegenProvider(input: Payloads[typeof CHANNELS.imagegenAdd]): Promise<Result<ImagegenKeyOutcome>>
   updateImagegenProvider(input: Payloads[typeof CHANNELS.imagegenUpdate]): Promise<Result<ImagegenProvidersListOutcome>>

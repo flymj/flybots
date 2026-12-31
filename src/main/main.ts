@@ -15,7 +15,7 @@ import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_PM_HUB_CHAT, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
@@ -1122,7 +1122,7 @@ function registerIpc(): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
       const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }) : null
-      if (surface === null || ((channel === CHANNELS.pmLink || channel === CHANNELS.pmHub || channel === CHANNELS.a2aShellPmChat || channel === CHANNELS.a2aShellPaste) && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
+      if (surface === null || ((channel === CHANNELS.pmLink || channel === CHANNELS.pmHub || channel === CHANNELS.pmHubChat || channel === CHANNELS.a2aShellPmChat || channel === CHANNELS.a2aShellPaste) && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })
   }
@@ -1340,6 +1340,11 @@ if (singleInstance) {
       onChanged: (snap) => {
         if (mainWindow !== null && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send(EVENT_PM_HUB, snap as never)
+        }
+      },
+      onChatChanged: (contactId, snapshot) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(EVENT_PM_HUB_CHAT, { contactId, snapshot } as never)
         }
       },
     })

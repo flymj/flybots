@@ -73,3 +73,36 @@ test("QCA workspace has a narrow conversation bridge, no sharing controls", asyn
   await workspacePmChat(call,parsers[channel]({op:"send",contactId:"agent",threadId:"recent",submission:"reply",text:"yes"}))
   expect(calls.at(-1)).toEqual({op:"send",contactId:"agent",taskId:"recent",messageId:"reply",text:"yes"})
 })
+
+import { PmHubConversation } from "../src/renderer/components/PmHubConversation.tsx"
+test("hub: PM peers render via PmHubConversation without falling back to 未找到这个 Agent", () => {
+  const html = renderToStaticMarkup(
+    <PmHubConversation
+      contactId="hub:pm_phone"
+      pmHubState={{
+        loggedIn: true,
+        serverUrl: "https://voxloom.cloud.run",
+        username: "alice",
+        connected: true,
+        selfPmId: "pm_mac",
+        selfName: "Mac",
+        pms: [{
+          pmId: "pm_phone",
+          username: "alice",
+          name: "iPhone (Flybots)",
+          clientKind: "flybots",
+          hostname: "flyclaw.local",
+          publicKey: "pub",
+          endpoints: [],
+          online: false,
+          updatedAt: 1,
+        }],
+      }}
+      draft={new ComposerDraft()}
+      manage={() => {}}
+    />,
+  )
+  expect(html).not.toContain("未找到这个 Agent")
+  expect(html).toContain("iPhone (Flybots)")
+  expect(html).toContain("离线")
+})

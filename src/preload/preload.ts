@@ -3,7 +3,7 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, EVENT_VOICE, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_PM_HUB_CHAT, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, EVENT_VOICE, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { isTheme, themeAttribute, themeFromArguments, type Theme } from "../shared/theme.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
@@ -46,6 +46,7 @@ const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> 
 const api: FlybotsApi = {
   ...(process.platform === "darwin" && { pmLink: (command) => call(CHANNELS.pmLink, command) }),
   pmHub: (command) => call(CHANNELS.pmHub, command),
+  pmHubChat: (input) => call(CHANNELS.pmHubChat, input),
   status: () => call(CHANNELS.appStatus),
   appPage: (page, section) => call(CHANNELS.appPage, { page, ...(section && { section }) }),
   reportUnread: (count) => call(CHANNELS.unreadReport, { count }),
@@ -224,6 +225,11 @@ const api: FlybotsApi = {
     const wrapped = (_event: IpcRendererEvent, snapshot: import("../shared/pm-hub-types.ts").PmHubSnapshot): void => listener(snapshot)
     ipcRenderer.on(EVENT_PM_HUB, wrapped)
     return () => { ipcRenderer.removeListener(EVENT_PM_HUB, wrapped) }
+  },
+  onPmHubChat(listener) {
+    const wrapped = (_event: IpcRendererEvent, payload: { contactId: string; snapshot: import("../qca-ui/pm-chat-model.ts").PmChatSnapshot }): void => listener(payload)
+    ipcRenderer.on(EVENT_PM_HUB_CHAT, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_PM_HUB_CHAT, wrapped) }
   },
   listImagegenProviders: (botId) => call(CHANNELS.imagegenList, { botId }),
   addImagegenProvider: (input) => call(CHANNELS.imagegenAdd, input),

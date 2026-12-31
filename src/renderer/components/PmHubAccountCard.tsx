@@ -56,13 +56,14 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
       pmId === snapshot.selfPmId ||
       (snapshot.selfPmId !== "" && pmId.startsWith(`${snapshot.selfPmId}::`));
     const peers = snapshot.pms.filter((p) => !isSelf(p.pmId));
+    const onlineCount = peers.filter((p) => p.online).length;
     return (
       <section className="pm-hub-card" aria-label="Account PMs" style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border, #e5e7eb)", marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div>
             <strong>{snapshot.username} @ {snapshot.serverUrl}</strong>
             <div style={{ fontSize: 12, opacity: 0.75 }}>
-              {snapshot.connected ? "Connected" : "Reconnecting…"} · {peers.length} other PM{peers.length === 1 ? "" : "s"} online · 自动同步本机 Agent · P2P 端到端加密
+              {snapshot.connected ? "Connected" : "Reconnecting…"} · {onlineCount} / {peers.length} online · 自动同步本机 Agent · P2P 端到端加密
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
@@ -86,8 +87,11 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
                 onClick={() => onOpenContact(`hub:${pm.pmId}`)}
                 style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border, #e5e7eb)", textAlign: "left" }}
               >
-                <span><strong>{pm.name}</strong> <small style={{ opacity: 0.7 }}>({pm.clientKind} · {pm.hostname})</small></span>
-                <small>P2P</small>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: pm.online ? "#22c55e" : "#f59e0b" }} />
+                  <span><strong>{pm.name}</strong> <small style={{ opacity: 0.7 }}>({pm.clientKind} · {pm.hostname})</small></span>
+                </span>
+                <small style={{ opacity: 0.8 }}>{pm.online ? "在线 · P2P" : "离线 · 可排队"}</small>
               </button>
             ))}
           </div>

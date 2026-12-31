@@ -1,5 +1,6 @@
 import { useLinkedAgents } from "./hooks/use-linked-agents.ts"
 import { LinkedConversation } from "./components/LinkedConversation.tsx"
+import { PmHubConversation } from "./components/PmHubConversation.tsx"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { PmPanel } from "../../vendor/pm-link/Panel.tsx"
 import { PmHubAccountCard } from "./components/PmHubAccountCard.tsx"
@@ -207,14 +208,23 @@ export function App() {
       off?.()
     }
   }, [pmHub, links.call])
-  const pmHubPeerCount = useMemo(() => {
-    if (!pmHubState?.loggedIn) return 0
-    return pmHubState.pms.filter(
-      (p) =>
-        p.pmId !== pmHubState.selfPmId &&
-        !(pmHubState.selfPmId !== "" && p.pmId.startsWith(`${pmHubState.selfPmId}::`)),
-    ).length
+  const hubRailContacts = useMemo(() => {
+    if (!pmHubState?.loggedIn) return []
+    return pmHubState.pms
+      .filter(
+        (p) =>
+          p.pmId !== pmHubState.selfPmId &&
+          !(pmHubState.selfPmId !== "" && p.pmId.startsWith(`${pmHubState.selfPmId}::`)),
+      )
+      .map((p) => ({
+        id: `hub:${p.pmId}`,
+        direction: "out" as const,
+        state: "active" as const,
+        name: p.name,
+        fingerprint: p.pmId,
+      }))
   }, [pmHubState])
+  const pmHubPeerCount = hubRailContacts.length
   const navigation = useRef(0)
   const dispatch = useCallback((action: AppAction) => {
     if (navigates(action)) navigation.current += 1
@@ -1203,7 +1213,7 @@ export function App() {
             </button>
           })}
         </nav>
-        <BotRail linked={{ contacts: links.contacts, selected: selectedLink, open: openLinked, hasDraft: id => drafts.hasText(`pm:${id}`), remove: (id) => { void links.call({ op: "remove", contactId: id }); if (selectedLink === id) { setLinkedId(null); show("chat") } } }} hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
+        <BotRail linked={{ contacts: [...hubRailContacts, ...links.contacts], selected: selectedLink, open: openLinked, hasDraft: id => drafts.hasText(`pm:${id}`), remove: (id) => { if (id.startsWith("hub:")) return; void links.call({ op: "remove", contactId: id }); if (selectedLink === id) { setLinkedId(null); show("chat") } } }} hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={openAgent}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={importAgent}
@@ -1285,7 +1295,9 @@ export function App() {
           onCreateAgent={localHost && (() => createAgent(localHost))}
           sharingNotice={sharing} onShareAgent={publishAgent}
         />}
-        {selectedLink && <LinkedConversation key={selectedLink} id={selectedLink} links={links}
+        {selectedLink && selectedLink.startsWith("hub:") && <PmHubConversation key={selectedLink} contactId={selectedLink} pmHubState={pmHubState}
+          draft={drafts.get(`pm:${selectedLink}`)} manage={openLinks} />}
+        {selectedLink && !selectedLink.startsWith("hub:") && <LinkedConversation key={selectedLink} id={selectedLink} links={links}
           draftFor={task => drafts.get(`pm:${selectedLink}${task ? ":" + task : ""}`)} manage={openLinks} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} chatWith={people.chats.get(state.groups.selected ?? "")} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { createFlybotsPmHub } from "../src/main/pm-hub";
 import { workspacePmChat } from "../src/main/pm-chat";
 import { pmSnapshot } from "../src/mobile/plugin";
+import { CHANNELS, parsers } from "../src/shared/ipc";
 
 const AERIE_PM_HUB_CANDIDATES = [
   resolve(import.meta.dir, "../../../aerie/packages/pm-hub/src/index.ts"),
@@ -203,5 +204,22 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
     expect(clean.conversation?.threads[0]?.partialReply).toBe("Halfway…");
     expect(clean.conversation?.threads[0]?.trace?.[0]?.detail).toBe("ls");
     expect(clean.conversation?.threads[0]?.messages[0]?.delivery).toBe("queued");
+  });
+
+  test("validates hub: contact IDs in pmHubChat and a2aShellPmChat", () => {
+    for (const channel of [CHANNELS.pmHubChat, CHANNELS.a2aShellPmChat] as const) {
+      expect(parsers[channel]({ op: "open", contactId: "hub:pm_abc::agent_1" })).toEqual({
+        op: "open",
+        contactId: "hub:pm_abc::agent_1",
+      });
+      expect(parsers[channel]({ op: "send", contactId: "hub:pm_abc::agent_1", submission: "sub_1", text: "hi" })).toEqual({
+        op: "send",
+        contactId: "hub:pm_abc::agent_1",
+        submission: "sub_1",
+        text: "hi",
+      });
+      expect(() => parsers[channel]({ op: "open", contactId: "../other" })).toThrow();
+      expect(() => parsers[channel]({ op: "open", contactId: "hub:../evil" })).toThrow();
+    }
   });
 });
