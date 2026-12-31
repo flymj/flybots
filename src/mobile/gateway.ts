@@ -15,7 +15,7 @@ import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway
 import { isAccountBot } from "../qca-ui/account-runs.ts"
 import { mobileAccount } from "./account.ts"
 import { createMobileA2aBackend, encodeBase64 } from "./a2a-transport.ts"
-import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
+import { FlybotsQca, pmSnapshot, type MobileQcaPlugin } from "./plugin.ts"
 import { pmBot, type PmChatGateway } from "../qca-ui/pm-chat-model.ts"
 
 export { FlybotsQca, type MobileQcaPlugin }
@@ -123,6 +123,26 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     accountSignIn: async () => { await call(FlybotsQca.accountSignIn()) },
     accountSignOut: async () => { await call(FlybotsQca.accountSignOut()) },
     pmChat: input => call(FlybotsQca.pmChat(input)),
+    onPmChatUpdate: (contactId, listener) => {
+      let active = true
+      let handle: { remove(): Promise<void> } | undefined
+      void FlybotsQca.addListener("pmChatUpdated", payload => {
+        if (!active) return
+        try {
+          const clean = pmSnapshot(payload)
+          if (clean.conversation?.contactId === contactId) listener(clean)
+        } catch {
+          // Ignore malformed push payload.
+        }
+      }).then(h => {
+        if (!active) void h.remove()
+        else handle = h
+      }).catch(() => undefined)
+      return () => {
+        active = false
+        void handle?.remove()
+      }
+    },
     a2aBots: async () => {
       const [ordinary, pm] = await Promise.all([call(FlybotsQca.a2aBots()), call(FlybotsQca.pmChat({ op: "list" })).catch(() => undefined)])
       if (pm) {

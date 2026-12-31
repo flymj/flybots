@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import SwiftUI
 
 struct PMHubPeerEntry: Codable, Identifiable, Equatable {
@@ -35,11 +36,81 @@ private struct PMHubBox: Codable {
     let ciphertext: String
 }
 
-private struct PMHubMessageItem: Codable {
+private struct PMHubTraceItem {
     let id: String
-    let role: String
+    let kind: String
+    let label: String
+    let detail: String?
+    let status: String
+    let at: Int64
+
+    func toObject() -> PMObject {
+        var obj: PMObject = [
+            "id": id,
+            "kind": kind,
+            "label": label,
+            "status": status,
+            "at": at,
+        ]
+        if let detail, !detail.isEmpty { obj["detail"] = detail }
+        return obj
+    }
+
+    static func parseList(_ raw: Any?) -> [PMHubTraceItem] {
+        guard let rows = raw as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard let id = row["id"] as? String,
+                  let label = row["label"] as? String else { return nil }
+            let kind = (row["kind"] as? String) ?? "status"
+            let status = (row["status"] as? String) ?? "running"
+            let detail = row["detail"] as? String
+            let at: Int64
+            if let v = row["at"] as? Int64 { at = v }
+            else if let v = row["at"] as? Int { at = Int64(v) }
+            else if let v = row["at"] as? Double { at = Int64(v) }
+            else { at = Int64(Date().timeIntervalSince1970 * 1000) }
+            return PMHubTraceItem(id: id, kind: kind, label: label, detail: detail, status: status, at: at)
+        }
+    }
+}
+
+private struct PMHubChatMsg {
+    var id: String
+    var role: String
+    var text: String
+    var delivery: String?
+    var error: String?
+    var trace: [PMHubTraceItem]?
+
+    func toObject() -> PMObject {
+        var obj: PMObject = [
+            "id": id,
+            "role": role,
+            "text": text,
+        ]
+        if let delivery, !delivery.isEmpty { obj["delivery"] = delivery }
+        if let error, !error.isEmpty { obj["error"] = error }
+        if let trace, !trace.isEmpty { obj["trace"] = trace.map { $0.toObject() } }
+        return obj
+    }
+}
+
+private struct PMHubQueuedSend: Codable, Equatable {
+    let submission: String
     let text: String
-    let createdAt: Int64?
+    let enqueuedAt: Double
+}
+
+private struct PMHubThreadState {
+    var messages: [PMHubChatMsg] = []
+    var queue: [PMHubQueuedSend] = []
+    var transport: String = ""
+    var notice: String = ""
+    var lastSentAt: Date?
+    var activeMessageId: String?
+    var activeTrace: [PMHubTraceItem] = []
+    var partialReply: String = ""
+    var workerRunning: Bool = false
 }
 
 enum PMHubCrypto {
@@ -143,6 +214,7 @@ enum PMHubError: LocalizedError {
 @MainActor final class PMHubStore: ObservableObject {
     static let defaultServerUrl = "https://voxloom.cloud.run"
     static let didChangeNotification = Notification.Name("FlybotsPMHubDidChange")
+    static let didChatChangeNotification = Notification.Name("FlybotsPMHubChatDidChange")
     private static let keychainAccount = "pm-hub-v1-session"
 
     static let shared = PMHubStore()
@@ -163,9 +235,15 @@ enum PMHubError: LocalizedError {
     private var privateKey: Curve25519.KeyAgreement.PrivateKey?
     private var wsTask: URLSessionWebSocketTask?
     private var reconnectTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
+    private var lastPongAt: Date = Date()
+    private var isInBackground = false
     private var reconnectAttempt = 0
     private var pendingRelays: [String: (cont: CheckedContinuation<PMHubBox, Error>, timeout: Task<Void, Never>)] = [:]
-    private var threads: [String: (messages: [[String: String]], transport: String, lastSentAt: Date?)] = [:]
+    private var threads: [String: PMHubThreadState] = [:]
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "com.flybots.pmhub.path")
     private let directSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 1.5
@@ -176,24 +254,88 @@ enum PMHubError: LocalizedError {
 
     private init() {
         loadSession()
+        loadQueues()
+        startNetworkMonitor()
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.loggedIn else { return }
-                if !self.connected || self.wsTask == nil {
-                    self.reconnectAttempt = 0
-                    self.connectWebSocket()
-                }
-                await self.refreshPms()
+                guard let self else { return }
+                self.isInBackground = false
+                self.ensureAliveAndSync()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isInBackground = false
+                self.ensureAliveAndSync()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isInBackground = true
+                self.stopHeartbeat()
             }
         }
         if loggedIn {
             connectWebSocket()
-            Task { await refreshPms() }
+            Task {
+                await refreshPms()
+                drainAllQueuedPeers()
+            }
+        }
+    }
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                guard let self, self.loggedIn, !self.isInBackground else { return }
+                self.ensureAliveAndSync()
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
+    }
+
+    private func queueStorageKey() -> String {
+        "pm-hub-queue-v1:\(username.lowercased())"
+    }
+
+    private func loadQueues() {
+        guard loggedIn, !username.isEmpty,
+              let data = UserDefaults.standard.data(forKey: queueStorageKey()),
+              let decoded = try? JSONDecoder().decode([String: [PMHubQueuedSend]].self, from: data) else {
+            return
+        }
+        for (pmId, items) in decoded where !items.isEmpty {
+            var state = threads[pmId] ?? PMHubThreadState()
+            state.queue = items
+            for item in items where !state.messages.contains(where: { $0.id == item.submission }) {
+                state.messages.append(PMHubChatMsg(id: item.submission, role: "ROLE_USER", text: item.text, delivery: "queued"))
+            }
+            threads[pmId] = state
+        }
+    }
+
+    private func persistQueues() {
+        guard loggedIn, !username.isEmpty else { return }
+        var map: [String: [PMHubQueuedSend]] = [:]
+        for (pmId, state) in threads where !state.queue.isEmpty {
+            map[pmId] = state.queue
+        }
+        if map.isEmpty {
+            UserDefaults.standard.removeObject(forKey: queueStorageKey())
+        } else if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: queueStorageKey())
         }
     }
 
     private func notifyChanged() {
         NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+    }
+
+    private func notifyChatChanged(pmId: String) {
+        NotificationCenter.default.post(name: Self.didChatChangeNotification, object: nil, userInfo: ["contactId": "hub:\(pmId)"])
     }
 
     func isSelfPmId(_ pmId: String) -> Bool {
@@ -281,8 +423,10 @@ enum PMHubError: LocalizedError {
             self.privateKey = priv
             self.loggedIn = true
             saveSession(PMHubSession(serverUrl: normalized, username: user, token: tok, pmId: pmId, privateKeyRaw: priv.rawRepresentation.pmURL))
+            loadQueues()
             connectWebSocket()
             await refreshPms()
+            drainAllQueuedPeers()
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -298,6 +442,7 @@ enum PMHubError: LocalizedError {
             _ = try? await URLSession.shared.data(for: req)
         }
         disconnectWebSocket()
+        UserDefaults.standard.removeObject(forKey: queueStorageKey())
         saveSession(nil)
         username = ""
         token = ""
@@ -321,13 +466,96 @@ enum PMHubError: LocalizedError {
             if self.pms != decoded.pms {
                 self.pms = decoded.pms
                 notifyChanged()
+                drainAllQueuedPeers()
             }
         } catch {
             // Keep last known PM list on transient failure.
         }
     }
 
+    private func stopHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        probeTask?.cancel()
+        probeTask = nil
+    }
+
+    private func startHeartbeat() {
+        stopHeartbeat()
+        guard loggedIn, connected, !isInBackground else { return }
+        heartbeatTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.loggedIn, self.connected, !self.isInBackground {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, self.loggedIn, self.connected, !self.isInBackground, let task = self.wsTask else { break }
+                if Date().timeIntervalSince(self.lastPongAt) > 35 {
+                    self.forceReconnect()
+                    break
+                }
+                task.sendPing { [weak self] error in
+                    guard error != nil else { return }
+                    Task { @MainActor in
+                        guard let self, self.wsTask === task else { return }
+                        self.forceReconnect()
+                    }
+                }
+                self.sendWs(["type": "ping", "at": Int64(Date().timeIntervalSince1970 * 1000)])
+            }
+        }
+    }
+
+    private func forceReconnect() {
+        guard loggedIn else { return }
+        stopHeartbeat()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        let old = wsTask
+        wsTask = nil
+        connected = false
+        old?.cancel(with: .goingAway, reason: nil)
+        for (_, entry) in pendingRelays {
+            entry.timeout.cancel()
+            entry.cont.resume(throwing: PMHubError.relayOffline)
+        }
+        pendingRelays.removeAll()
+        reconnectAttempt = 0
+        connectWebSocket()
+    }
+
+    func ensureAliveAndSync() {
+        guard loggedIn else { return }
+        if !connected || wsTask == nil {
+            forceReconnect()
+        } else if let task = wsTask {
+            let sentAt = Date()
+            task.sendPing { [weak self] error in
+                Task { @MainActor in
+                    guard let self, self.wsTask === task else { return }
+                    if error != nil {
+                        self.forceReconnect()
+                    } else {
+                        self.lastPongAt = Date()
+                    }
+                }
+            }
+            sendWs(["type": "ping", "at": Int64(sentAt.timeIntervalSince1970 * 1000)])
+            probeTask?.cancel()
+            probeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard let self, !Task.isCancelled, self.loggedIn, self.connected, self.wsTask === task else { return }
+                if self.lastPongAt < sentAt {
+                    self.forceReconnect()
+                }
+            }
+            startHeartbeat()
+        }
+        Task {
+            await refreshPms()
+            drainAllQueuedPeers()
+        }
+    }
+
     private func disconnectWebSocket() {
+        stopHeartbeat()
         reconnectTask?.cancel()
         reconnectTask = nil
         connected = false
@@ -360,6 +588,7 @@ enum PMHubError: LocalizedError {
         guard let url = URL(string: "\(wsScheme)\(stripped)/api/v1/ws") else { return }
         let task = URLSession.shared.webSocketTask(with: url)
         wsTask = task
+        lastPongAt = Date()
         task.resume()
         sendWs(["type": "auth", "token": token])
         let pubSpki = PMHubCrypto.spkiBase64URL(from: priv.publicKey)
@@ -378,6 +607,7 @@ enum PMHubError: LocalizedError {
                 guard let self, self.wsTask === task else { return }
                 switch result {
                 case .failure:
+                    self.stopHeartbeat()
                     self.connected = false
                     self.wsTask = nil
                     for (_, entry) in self.pendingRelays {
@@ -387,6 +617,7 @@ enum PMHubError: LocalizedError {
                     self.pendingRelays.removeAll()
                     self.scheduleReconnect()
                 case .success(let message):
+                    self.lastPongAt = Date()
                     if case .string(let text) = message, let data = text.data(using: .utf8) {
                         self.handleWsFrame(data, pubSpki: pubSpki)
                     }
@@ -399,8 +630,13 @@ enum PMHubError: LocalizedError {
     private func handleWsFrame(_ data: Data, pubSpki: String) {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = obj["type"] as? String else { return }
+        lastPongAt = Date()
+        if type == "pong" {
+            return
+        }
         if type == "authed" {
             connected = true
+            lastPongAt = Date()
             reconnectAttempt = 0
             let previousPms = pms
             if let list = obj["pms"], let listData = try? JSONSerialization.data(withJSONObject: list),
@@ -416,7 +652,9 @@ enum PMHubError: LocalizedError {
                 "publicKey": pubSpki,
                 "endpoints": [],
             ])
+            startHeartbeat()
             if pms != previousPms { notifyChanged() }
+            drainAllQueuedPeers()
         } else if type == "pms", let list = obj["pms"],
                   let listData = try? JSONSerialization.data(withJSONObject: list),
                   let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
@@ -424,6 +662,7 @@ enum PMHubError: LocalizedError {
                 pms = decoded
                 notifyChanged()
             }
+            drainAllQueuedPeers()
         } else if type == "relay_reply", let reqId = obj["reqId"] as? String,
                   let boxObj = obj["box"], let boxData = try? JSONSerialization.data(withJSONObject: boxObj),
                   let box = try? JSONDecoder().decode(PMHubBox.self, from: boxData),
@@ -469,9 +708,9 @@ enum PMHubError: LocalizedError {
                 let existing = threads[fromPmId]?.messages ?? []
                 let rows: [[String: Any]] = existing.map { item in
                     [
-                        "id": item["id"] ?? UUID().uuidString.lowercased(),
-                        "role": (item["role"] == "ROLE_USER" || item["role"] == "user") ? "user" : "assistant",
-                        "text": item["text"] ?? "",
+                        "id": item.id,
+                        "role": (item.role == "ROLE_USER" || item.role == "user") ? "user" : "assistant",
+                        "text": item.text,
                     ]
                 }
                 responsePayload = ["ok": true, "result": ["messages": rows]]
@@ -482,10 +721,10 @@ enum PMHubError: LocalizedError {
                 if text.isEmpty {
                     responsePayload = ["ok": false, "error": "Message text is required."]
                 } else {
-                    var entry = threads[fromPmId] ?? (messages: [], transport: "relay", lastSentAt: nil)
-                    entry.messages.append(["id": resolvedId, "role": "ROLE_USER", "text": text])
+                    var entry = threads[fromPmId] ?? PMHubThreadState()
+                    entry.messages.append(PMHubChatMsg(id: resolvedId, role: "ROLE_USER", text: text, delivery: "sent"))
                     let reply = "已收到消息（iPhone 端当前作为客户端，暂不运行本地 Agent）。"
-                    entry.messages.append(["id": "\(resolvedId):a", "role": "ROLE_AGENT", "text": reply])
+                    entry.messages.append(PMHubChatMsg(id: "\(resolvedId):a", role: "ROLE_AGENT", text: reply))
                     if entry.messages.count > 80 { entry.messages.removeFirst(entry.messages.count - 80) }
                     entry.lastSentAt = Date()
                     threads[fromPmId] = entry
@@ -522,6 +761,7 @@ enum PMHubError: LocalizedError {
             target = pms.first(where: { $0.pmId == targetPmId })
         }
         guard let target else { throw PMHubError.peerOffline }
+        guard target.online else { throw PMHubError.peerOffline }
 
         let reqBytes = try JSONSerialization.data(withJSONObject: ["method": method, "params": params])
         let box = try PMHubCrypto.seal(privateKey: priv, fromPmId: selfPmId, toPublicKeySpki: target.publicKey, payload: reqBytes)
@@ -602,9 +842,231 @@ enum PMHubError: LocalizedError {
                 "id": "hub:\(pm.pmId)",
                 "name": pm.name,
                 "fingerprint": pm.pmId,
-                "state": pm.online ? "active" : "revoked",
-                "status": "\(pm.clientKind) · \(pm.hostname) · P2P",
+                "state": "active",
+                "online": pm.online,
+                "status": pm.online ? "\(pm.clientKind) · \(pm.hostname) · P2P" : "Offline · messages will queue",
             ]
+        }
+    }
+
+    func snapshotPayload(for contactId: String, existingContacts: [PMObject] = []) -> PMObject {
+        let pmId = contactId.hasPrefix("hub:") ? String(contactId.dropFirst(4)) : contactId
+        let allContacts = pmContacts() + existingContacts
+        let entry = threads[pmId] ?? PMHubThreadState()
+        let working = entry.activeMessageId != nil
+        var threadView: PMObject = [
+            "id": "hub:\(pmId)",
+            "state": working ? "WORKING" : "COMPLETED",
+            "messages": entry.messages.map { $0.toObject() },
+            "cancelling": false,
+        ]
+        if working && !entry.activeTrace.isEmpty {
+            threadView["trace"] = entry.activeTrace.map { $0.toObject() }
+        }
+        if working && !entry.partialReply.isEmpty {
+            threadView["partialReply"] = entry.partialReply
+        }
+        if !entry.queue.isEmpty {
+            threadView["queuedCount"] = entry.queue.count
+        }
+        var view: PMObject = [
+            "contacts": allContacts,
+            "conversation": ["contactId": "hub:\(pmId)", "threads": [threadView]] as PMObject,
+        ]
+        let finalNotice: String
+        if !entry.notice.isEmpty {
+            finalNotice = entry.notice
+        } else if !entry.queue.isEmpty && !working {
+            finalNotice = "Offline · \(entry.queue.count) queued (will send when online)"
+        } else if !entry.transport.isEmpty {
+            finalNotice = "P2P \(entry.transport)"
+        } else {
+            finalNotice = ""
+        }
+        if !finalNotice.isEmpty { view["notice"] = finalNotice }
+        return view
+    }
+
+    private func updateDelivery(pmId: String, messageId: String, delivery: String, error: String? = nil) {
+        guard var state = threads[pmId] else { return }
+        if let idx = state.messages.firstIndex(where: { $0.id == messageId }) {
+            state.messages[idx].delivery = delivery
+            state.messages[idx].error = error
+            threads[pmId] = state
+        }
+    }
+
+    private func isTransientError(_ error: Error) -> Bool {
+        if let hubErr = error as? PMHubError {
+            switch hubErr {
+            case .peerOffline, .relayOffline: return true
+            case .serverError(let msg):
+                return msg == "peer_offline" || msg == "Request timed out." || msg.lowercased().contains("offline")
+            default: return false
+            }
+        }
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("offline") || lower.contains("timed out") || lower.contains("network")
+    }
+
+    private func drainAllQueuedPeers() {
+        for (pmId, state) in threads where !state.queue.isEmpty && !state.workerRunning {
+            if let peer = pms.first(where: { $0.pmId == pmId }), peer.online {
+                ensureWorkerRunning(for: pmId)
+            }
+        }
+    }
+
+    private func ensureWorkerRunning(for pmId: String) {
+        var state = threads[pmId] ?? PMHubThreadState()
+        guard !state.workerRunning else { return }
+        state.workerRunning = true
+        threads[pmId] = state
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                var endState = self.threads[pmId] ?? PMHubThreadState()
+                endState.workerRunning = false
+                self.threads[pmId] = endState
+            }
+            while true {
+                var cur = self.threads[pmId] ?? PMHubThreadState()
+                guard !cur.queue.isEmpty else { break }
+
+                let peerEntry = self.pms.first(where: { $0.pmId == pmId })
+                if peerEntry?.online == false || (!self.connected && (peerEntry?.endpoints.isEmpty ?? true)) {
+                    for q in cur.queue {
+                        if let idx = cur.messages.firstIndex(where: { $0.id == q.submission }) {
+                            cur.messages[idx].delivery = "queued"
+                        }
+                    }
+                    cur.notice = "Offline · \(cur.queue.count) queued (will send when online)"
+                    self.threads[pmId] = cur
+                    self.notifyChatChanged(pmId: pmId)
+                    break
+                }
+
+                let item = cur.queue.removeFirst()
+                cur.activeMessageId = item.submission
+                cur.activeTrace = []
+                cur.partialReply = ""
+                cur.notice = ""
+                if let idx = cur.messages.firstIndex(where: { $0.id == item.submission }) {
+                    cur.messages[idx].delivery = "sending"
+                    cur.messages[idx].error = nil
+                }
+                self.threads[pmId] = cur
+                self.persistQueues()
+                self.notifyChatChanged(pmId: pmId)
+
+                do {
+                    var res = try await self.callPeer(targetPmId: pmId, method: "pm.send", params: ["messageId": item.submission, "text": item.text])
+                    var st = self.threads[pmId] ?? PMHubThreadState()
+                    st.transport = res.transport
+                    st.lastSentAt = Date()
+                    let initialTrace = PMHubTraceItem.parseList(res.result["trace"])
+                    if !initialTrace.isEmpty { st.activeTrace = initialTrace }
+                    if let partial = res.result["partialReply"] as? String { st.partialReply = partial }
+                    if (res.result["status"] as? String) == "working" {
+                        if let idx = st.messages.firstIndex(where: { $0.id == item.submission }) {
+                            st.messages[idx].delivery = "working"
+                        }
+                    }
+                    self.threads[pmId] = st
+                    self.notifyChatChanged(pmId: pmId)
+
+                    let pollDeadline = Date().addingTimeInterval(600)
+                    var transientErrorSince: Date?
+                    while (res.result["status"] as? String) == "working", Date() < pollDeadline {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        let msgId = (res.result["messageId"] as? String) ?? item.submission
+                        do {
+                            res = try await self.callPeer(targetPmId: pmId, method: "pm.poll", params: ["messageId": msgId])
+                            transientErrorSince = nil
+                            var pollState = self.threads[pmId] ?? PMHubThreadState()
+                            pollState.transport = res.transport
+                            pollState.notice = ""
+                            let parsedTrace = PMHubTraceItem.parseList(res.result["trace"])
+                            if !parsedTrace.isEmpty { pollState.activeTrace = parsedTrace }
+                            if let partial = res.result["partialReply"] as? String { pollState.partialReply = partial }
+                            self.threads[pmId] = pollState
+                            self.notifyChatChanged(pmId: pmId)
+                        } catch {
+                            let now = Date()
+                            if transientErrorSince == nil { transientErrorSince = now }
+                            if now.timeIntervalSince(transientErrorSince!) > 45 {
+                                throw error
+                            }
+                            var retryState = self.threads[pmId] ?? PMHubThreadState()
+                            retryState.notice = "Reconnecting…"
+                            self.threads[pmId] = retryState
+                            self.notifyChatChanged(pmId: pmId)
+                        }
+                    }
+
+                    var done = self.threads[pmId] ?? PMHubThreadState()
+                    let statusStr = (res.result["status"] as? String) ?? ""
+                    if statusStr == "failed" {
+                        let errMsg = (res.result["error"] as? String) ?? "Remote PM failed to answer."
+                        if let idx = done.messages.firstIndex(where: { $0.id == item.submission }) {
+                            done.messages[idx].delivery = "failed"
+                            done.messages[idx].error = errMsg
+                        }
+                        done.notice = errMsg
+                    } else if let reply = res.result["reply"] as? String {
+                        let rawFinalTrace = PMHubTraceItem.parseList(res.result["trace"])
+                        let finalTraceSource = rawFinalTrace.isEmpty ? done.activeTrace : rawFinalTrace
+                        let finalTrace = finalTraceSource.map { t in
+                            PMHubTraceItem(id: t.id, kind: t.kind, label: t.label, detail: t.detail, status: t.status == "running" ? "done" : t.status, at: t.at)
+                        }
+                        if let idx = done.messages.firstIndex(where: { $0.id == item.submission }) {
+                            done.messages[idx].delivery = "sent"
+                            done.messages[idx].error = nil
+                        }
+                        if !done.messages.contains(where: { $0.id == "\(item.submission):a" }) {
+                            done.messages.append(PMHubChatMsg(id: "\(item.submission):a", role: "ROLE_AGENT", text: reply, delivery: nil, error: nil, trace: finalTrace.isEmpty ? nil : finalTrace))
+                        }
+                        done.lastSentAt = Date()
+                    } else if let err = res.result["error"] as? String {
+                        if let idx = done.messages.firstIndex(where: { $0.id == item.submission }) {
+                            done.messages[idx].delivery = "failed"
+                            done.messages[idx].error = err
+                        }
+                        done.notice = err
+                    }
+                    done.activeMessageId = nil
+                    done.activeTrace = []
+                    done.partialReply = ""
+                    self.threads[pmId] = done
+                    self.notifyChatChanged(pmId: pmId)
+                } catch {
+                    var errState = self.threads[pmId] ?? PMHubThreadState()
+                    errState.activeMessageId = nil
+                    errState.activeTrace = []
+                    errState.partialReply = ""
+                    if self.isTransientError(error) {
+                        errState.queue.insert(item, at: 0)
+                        if let idx = errState.messages.firstIndex(where: { $0.id == item.submission }) {
+                            errState.messages[idx].delivery = "queued"
+                            errState.messages[idx].error = nil
+                        }
+                        errState.notice = "Waiting for peer to reconnect · queued"
+                        self.threads[pmId] = errState
+                        self.persistQueues()
+                        self.notifyChatChanged(pmId: pmId)
+                        break
+                    } else {
+                        if let idx = errState.messages.firstIndex(where: { $0.id == item.submission }) {
+                            errState.messages[idx].delivery = "failed"
+                            errState.messages[idx].error = error.localizedDescription
+                        }
+                        errState.notice = error.localizedDescription
+                        self.threads[pmId] = errState
+                        self.notifyChatChanged(pmId: pmId)
+                    }
+                }
+            }
         }
     }
 
@@ -612,8 +1074,7 @@ enum PMHubError: LocalizedError {
         let allContacts = pmContacts() + existingContacts
         guard let rawId = command.contactId else { return ["contacts": allContacts] }
         let pmId = rawId.hasPrefix("hub:") ? String(rawId.dropFirst(4)) : rawId
-        var entry = threads[pmId] ?? (messages: [], transport: "", lastSentAt: nil)
-        var notice = ""
+        var entry = threads[pmId] ?? PMHubThreadState()
 
         switch command.action {
         case .list:
@@ -621,61 +1082,68 @@ enum PMHubError: LocalizedError {
         case .open, .refresh:
             do {
                 let res = try await callPeer(targetPmId: pmId, method: "pm.history", params: ["limit": 40])
-                entry.transport = res.transport
+                var latest = threads[pmId] ?? entry
+                latest.transport = res.transport
+                latest.notice = ""
                 if let list = res.result["messages"] as? [[String: Any]] {
-                    let mapped: [[String: String]] = list.compactMap { item in
+                    let mapped: [PMHubChatMsg] = list.compactMap { item in
                         guard let id = item["id"] as? String, let text = item["text"] as? String else { return nil }
                         let role = (item["role"] as? String) == "user" ? "ROLE_USER" : "ROLE_AGENT"
-                        return ["id": id, "role": role, "text": text]
+                        return PMHubChatMsg(id: id, role: role, text: text)
                     }
-                    let recentSend = entry.lastSentAt.map { Date().timeIntervalSince($0) < 15 } ?? false
-                    if !mapped.isEmpty || entry.messages.isEmpty || !recentSend {
-                        entry.messages = mapped
+                    let recentSend = latest.lastSentAt.map { Date().timeIntervalSince($0) < 15 } ?? false
+                    if !mapped.isEmpty || latest.messages.isEmpty || !recentSend {
+                        var keepIds = Set(latest.queue.map { $0.submission })
+                        if let activeId = latest.activeMessageId {
+                            keepIds.insert(activeId)
+                        }
+                        let existingById = Dictionary(latest.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, second in second })
+                        var merged: [PMHubChatMsg] = mapped.map { m in
+                            if let old = existingById[m.id], let oldTrace = old.trace, !oldTrace.isEmpty {
+                                return PMHubChatMsg(id: m.id, role: m.role, text: m.text, delivery: m.delivery, error: m.error, trace: oldTrace)
+                            }
+                            return m
+                        }
+                        let seen = Set(merged.map { $0.id })
+                        for msg in latest.messages where keepIds.contains(msg.id) && !seen.contains(msg.id) {
+                            merged.append(msg)
+                        }
+                        latest.messages = merged
                     }
                 }
+                threads[pmId] = latest
             } catch {
-                notice = error.localizedDescription
+                var latest = threads[pmId] ?? entry
+                if isTransientError(error) {
+                    latest.notice = !latest.queue.isEmpty
+                        ? "Offline · \(latest.queue.count) queued (will send when online)"
+                        : "Offline · messages will queue"
+                } else {
+                    latest.notice = error.localizedDescription
+                }
+                threads[pmId] = latest
             }
         case let .send(text, submission, _):
-            entry.messages.append(["id": submission, "role": "ROLE_USER", "text": text])
-            entry.lastSentAt = Date()
-            threads[pmId] = entry
-            do {
-                var res = try await callPeer(targetPmId: pmId, method: "pm.send", params: ["messageId": submission, "text": text])
-                entry.transport = res.transport
-                let pollDeadline = Date().addingTimeInterval(60)
-                while (res.result["status"] as? String) == "working", Date() < pollDeadline {
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    let msgId = (res.result["messageId"] as? String) ?? submission
-                    res = try await callPeer(targetPmId: pmId, method: "pm.poll", params: ["messageId": msgId])
-                    entry.transport = res.transport
-                }
-                if let reply = res.result["reply"] as? String {
-                    entry.messages.append(["id": "\(submission):a", "role": "ROLE_AGENT", "text": reply])
-                    entry.lastSentAt = Date()
-                } else if let err = res.result["error"] as? String {
-                    notice = err
-                }
-            } catch {
-                notice = error.localizedDescription
+            if !entry.messages.contains(where: { $0.id == submission }) {
+                let peerOnline = pms.first(where: { $0.pmId == pmId })?.online == true
+                let immediate = peerOnline && entry.activeMessageId == nil && entry.queue.isEmpty
+                entry.messages.append(PMHubChatMsg(
+                    id: submission,
+                    role: "ROLE_USER",
+                    text: text,
+                    delivery: immediate ? "sending" : "queued"
+                ))
+                entry.queue.append(PMHubQueuedSend(submission: submission, text: text, enqueuedAt: Date().timeIntervalSince1970))
+                entry.lastSentAt = Date()
+                threads[pmId] = entry
+                persistQueues()
+                ensureWorkerRunning(for: pmId)
             }
+            return snapshotPayload(for: "hub:\(pmId)", existingContacts: existingContacts)
         case .cancel:
             break
         }
-        threads[pmId] = entry
-        let threadView: PMObject = [
-            "id": "hub:\(pmId)",
-            "state": "COMPLETED",
-            "messages": entry.messages,
-            "cancelling": false,
-        ]
-        var view: PMObject = [
-            "contacts": allContacts,
-            "conversation": ["contactId": "hub:\(pmId)", "threads": [threadView]] as PMObject,
-        ]
-        let finalNotice = !notice.isEmpty ? notice : (!entry.transport.isEmpty ? "P2P \(entry.transport)" : "")
-        if !finalNotice.isEmpty { view["notice"] = finalNotice }
-        return view
+        return snapshotPayload(for: "hub:\(pmId)", existingContacts: existingContacts)
     }
 }
 
@@ -703,9 +1171,16 @@ enum PMHubError: LocalizedError {
                 }
                 ForEach(hub.pms.filter { !hub.isSelfPmId($0.pmId) }) { pm in
                     Button { onOpen(pm.pmId) } label: {
-                        VStack(alignment: .leading) {
-                            Text(pm.name)
-                            Text("\(pm.clientKind) · \(pm.hostname) · P2P").font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Circle()
+                                .fill(pm.online ? Color.green : Color.orange)
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading) {
+                                Text(pm.name)
+                                Text(pm.online ? "\(pm.clientKind) · \(pm.hostname) · P2P" : "Offline · messages will queue")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

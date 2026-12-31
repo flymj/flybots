@@ -18,7 +18,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { hostname as osHostname, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
-import type { PmChatInput, PmChatSnapshot, PmContact, PmThread } from "../qca-ui/pm-chat-model.ts";
+import type { PmChatInput, PmChatSnapshot, PmContact, PmThread, PmTraceItem } from "../qca-ui/pm-chat-model.ts";
 import {
   DEFAULT_PM_HUB_URL,
   type PmHubCommand,
@@ -27,12 +27,14 @@ import {
   type PmHubTransport,
 } from "../shared/pm-hub-types.ts";
 
-export { DEFAULT_PM_HUB_URL, type PmHubCommand, type PmHubPeerEntry, type PmHubSnapshot, type PmHubTransport };
+export { DEFAULT_PM_HUB_URL, type PmHubCommand, type PmHubPeerEntry, type PmHubSnapshot, type PmHubTransport, type PmTraceItem };
 const HKDF_INFO = Buffer.from("aerie.pm-hub.v1", "utf8");
 const HKDF_SALT = Buffer.alloc(32, 0);
 const MAX_BODY_BYTES = 512 * 1024;
 const DIRECT_TIMEOUT_MS = 2_500;
 const RELAY_TIMEOUT_MS = 30_000;
+const PING_INTERVAL_MS = 20_000;
+const PONG_TIMEOUT_MS = 45_000;
 
 interface EncryptedBox {
   fromPmId: string;
@@ -183,6 +185,14 @@ export interface LocalHubAgent {
   name: string;
 }
 
+export interface LocalAgentPollResult {
+  status: "working" | "completed" | "failed";
+  reply?: string;
+  partialReply?: string;
+  trace?: PmTraceItem[];
+  error?: string;
+}
+
 export interface FlybotsPmHubOptions {
   home: string;
   name?: string;
@@ -190,15 +200,35 @@ export interface FlybotsPmHubOptions {
   autoConnect?: boolean;
   listLocalAgents?: () => Promise<LocalHubAgent[]>;
   runLocalAgent?: (input: { agentId?: string; message: string }) => Promise<string>;
+  startLocalAgentRun?: (input: { agentId?: string; message: string; messageId: string }) => Promise<{ taskId: string }>;
+  pollLocalAgentRun?: (input: { agentId?: string; taskId: string }) => Promise<LocalAgentPollResult>;
   readLocalAgentHistory?: (input: { agentId?: string; limit: number }) => Promise<Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }>>;
   onChanged?: (snapshot: PmHubSnapshot) => void;
+  onChatChanged?: (contactId: string, snapshot: PmChatSnapshot) => void;
 }
 
 interface RemoteJobRecord {
   messageId: string;
+  taskId?: string;
+  agentId?: string;
+  targetPmId?: string;
   status: "working" | "completed" | "failed";
   reply?: string;
+  partialReply?: string;
+  trace?: PmTraceItem[];
   error?: string;
+  historyCommitted?: boolean;
+}
+
+interface OutboundPeerState {
+  messages: PmThread["messages"];
+  transport?: PmHubTransport;
+  queue: Array<{ messageId: string; text: string }>;
+  activeMessageId?: string | undefined;
+  activeTrace?: PmTraceItem[] | undefined;
+  partialReply?: string | undefined;
+  workerRunning: boolean;
+  notice?: string | undefined;
 }
 
 export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
@@ -221,6 +251,9 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let syncTimer: ReturnType<typeof setInterval> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPongAt = 0;
   let pms: PmHubPeerEntry[] = [];
   let primaryPmId = identity.pmId;
   let selfPmIds = new Set<string>([identity.pmId]);
@@ -228,7 +261,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
   const incomingJobs = new Map<string, RemoteJobRecord>();
   const localHistory = new Map<string, Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }>>();
   const pendingRelays = new Map<string, { resolve: (b: EncryptedBox) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  const threadsByPeer = new Map<string, { messages: PmThread["messages"]; transport?: PmHubTransport }>();
+  const threadsByPeer = new Map<string, OutboundPeerState>();
 
   const isSelfPmId = (pmId: string): boolean =>
     selfPmIds.has(pmId) || pmId === identity.pmId || pmId.startsWith(`${identity.pmId}::`);
@@ -245,6 +278,30 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
   });
 
   const emit = () => options.onChanged?.(status());
+
+  const applyPollResult = (job: RemoteJobRecord, polled: LocalAgentPollResult) => {
+    job.status = polled.status;
+    if (polled.trace) job.trace = polled.trace;
+    if (polled.partialReply !== undefined) job.partialReply = polled.partialReply;
+    if (polled.reply !== undefined) job.reply = polled.reply;
+    if (polled.error !== undefined) job.error = polled.error;
+    if (job.status === "completed" && !job.historyCommitted && job.targetPmId) {
+      job.historyCommitted = true;
+      const history = localHistory.get(job.targetPmId) ?? [];
+      history.push({ id: `${job.messageId}:a`, role: "assistant", text: job.reply || "已完成。", createdAt: Date.now() });
+      if (history.length > 80) history.splice(0, history.length - 80);
+      localHistory.set(job.targetPmId, history);
+    }
+  };
+
+  const toPublicJob = (job: RemoteJobRecord): Record<string, unknown> => ({
+    messageId: job.messageId,
+    status: job.status,
+    ...(job.reply !== undefined ? { reply: job.reply } : {}),
+    ...(job.status === "working" && job.partialReply ? { partialReply: job.partialReply } : {}),
+    ...(job.trace && job.trace.length > 0 ? { trace: job.trace } : {}),
+    ...(job.error !== undefined ? { error: job.error } : {}),
+  });
 
   const handleIncomingBox = async (box: EncryptedBox, targetPmId?: string): Promise<EncryptedBox> => {
     const resolvedTarget = targetPmId && isSelfPmId(targetPmId) ? targetPmId : identity.pmId;
@@ -282,9 +339,22 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
       } else if (method === "pm.poll") {
         const messageId = typeof params.messageId === "string" ? params.messageId : "";
         const job = incomingJobs.get(`${resolvedTarget}::${messageId}`);
-        responsePayload = job
-          ? { ok: true, result: job }
-          : { ok: false, error: "Message not found." };
+        if (!job) {
+          responsePayload = { ok: false, error: "Message not found." };
+        } else {
+          if (job.status === "working" && job.taskId && options.pollLocalAgentRun) {
+            try {
+              const polled = await options.pollLocalAgentRun({
+                ...(job.agentId ? { agentId: job.agentId } : {}),
+                taskId: job.taskId,
+              });
+              applyPollResult(job, polled);
+            } catch {
+              // Return last known working snapshot on transient poll failure.
+            }
+          }
+          responsePayload = { ok: true, result: toPublicJob(job) };
+        }
       } else if (method === "pm.send") {
         const messageId = typeof params.messageId === "string" && params.messageId.trim()
           ? params.messageId.trim()
@@ -296,13 +366,54 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         } else {
           const existing = incomingJobs.get(jobKey);
           if (existing) {
-            responsePayload = { ok: true, result: existing };
+            if (existing.status === "working" && existing.taskId && options.pollLocalAgentRun) {
+              try {
+                applyPollResult(existing, await options.pollLocalAgentRun({
+                  ...(existing.agentId ? { agentId: existing.agentId } : {}),
+                  taskId: existing.taskId,
+                }));
+              } catch { /* ignore */ }
+            }
+            responsePayload = { ok: true, result: toPublicJob(existing) };
+          } else if (options.startLocalAgentRun) {
+            const job: RemoteJobRecord = {
+              messageId,
+              targetPmId: resolvedTarget,
+              ...(agentId ? { agentId } : {}),
+              status: "working",
+              trace: [{ id: "start", kind: "status", label: "Working on Mac…", status: "running", at: Date.now() }],
+            };
+            incomingJobs.set(jobKey, job);
+            const history = localHistory.get(resolvedTarget) ?? [];
+            history.push({ id: messageId, role: "user", text, createdAt: Date.now() });
+            if (history.length > 80) history.splice(0, history.length - 80);
+            localHistory.set(resolvedTarget, history);
+            try {
+              const started = await options.startLocalAgentRun({
+                ...(agentId ? { agentId } : {}),
+                message: text,
+                messageId,
+              });
+              job.taskId = started.taskId;
+              if (options.pollLocalAgentRun) {
+                try {
+                  applyPollResult(job, await options.pollLocalAgentRun({
+                    ...(agentId ? { agentId } : {}),
+                    taskId: started.taskId,
+                  }));
+                } catch { /* keep working snapshot */ }
+              }
+            } catch (err) {
+              job.status = "failed";
+              job.error = err instanceof Error ? err.message : String(err);
+            }
+            responsePayload = { ok: true, result: toPublicJob(job) };
           } else if (!options.runLocalAgent) {
             const failedJob: RemoteJobRecord = { messageId, status: "failed", error: "Local agent execution is not configured on this Mac." };
             incomingJobs.set(jobKey, failedJob);
-            responsePayload = { ok: true, result: failedJob };
+            responsePayload = { ok: true, result: toPublicJob(failedJob) };
           } else {
-            const job: RemoteJobRecord = { messageId, status: "working" };
+            const job: RemoteJobRecord = { messageId, targetPmId: resolvedTarget, status: "working" };
             incomingJobs.set(jobKey, job);
             const history = localHistory.get(resolvedTarget) ?? [];
             history.push({ id: messageId, role: "user", text, createdAt: Date.now() });
@@ -310,6 +421,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
               const reply = await options.runLocalAgent({ ...(agentId ? { agentId } : {}), message: text });
               job.status = "completed";
               job.reply = reply;
+              job.historyCommitted = true;
               history.push({ id: `${messageId}:a`, role: "assistant", text: reply, createdAt: Date.now() });
               if (history.length > 80) history.splice(0, history.length - 80);
               localHistory.set(resolvedTarget, history);
@@ -318,7 +430,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
               job.error = err instanceof Error ? err.message : String(err);
               localHistory.set(resolvedTarget, history);
             }
-            responsePayload = { ok: true, result: job };
+            responsePayload = { ok: true, result: toPublicJob(job) };
           }
         }
       } else {
@@ -381,6 +493,8 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     primaryPmId = identity.pmId;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; }
     for (const [id, p] of pendingRelays) {
       clearTimeout(p.timer);
       p.reject(new Error("PM hub disconnected."));
@@ -394,6 +508,50 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
       directPort = undefined;
       directEndpoints = [];
     }
+  };
+
+  const forceReconnect = () => {
+    if (closed || !state.session) return;
+    if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    const old = ws;
+    ws = null;
+    connected = false;
+    for (const [id, p] of pendingRelays) {
+      clearTimeout(p.timer);
+      p.reject(new Error("PM hub reconnecting."));
+      pendingRelays.delete(id);
+    }
+    if (old) {
+      try { old.close(4008, "keepalive_timeout"); } catch { /* ignore */ }
+    }
+    reconnectAttempt = 0;
+    emit();
+    connectWs();
+  };
+
+  const ensureConnected = () => {
+    if (closed || !state.session) return;
+    if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      reconnectAttempt = 0;
+      connectWs();
+      return;
+    }
+    const sentAt = Date.now();
+    try {
+      ws.send(JSON.stringify({ type: "ping", at: sentAt }));
+    } catch {
+      forceReconnect();
+      return;
+    }
+    if (probeTimer) clearTimeout(probeTimer);
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      if (closed || !connected) return;
+      if (lastPongAt < sentAt) forceReconnect();
+    }, 4_000);
+    probeTimer.unref?.();
   };
 
   const startDirectListener = () => {
@@ -455,10 +613,12 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
 
     socket.addEventListener("open", () => {
       if (closed || ws !== socket) return;
+      lastPongAt = Date.now();
       socket.send(JSON.stringify({ type: "auth", token: session.token }));
     });
     socket.addEventListener("message", (event) => {
       if (closed || ws !== socket) return;
+      lastPongAt = Date.now();
       let msg: Record<string, unknown>;
       try {
         const parsed = JSON.parse(String(event.data));
@@ -466,8 +626,13 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         msg = parsed as Record<string, unknown>;
       } catch { return; }
 
+      if (msg.type === "pong") {
+        return;
+      }
+
       if (msg.type === "authed") {
         connected = true;
+        lastPongAt = Date.now();
         reconnectAttempt = 0;
         lastError = undefined;
         if (Array.isArray(msg.pms)) pms = msg.pms as PmHubPeerEntry[];
@@ -486,15 +651,37 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
           // Ignore closing socket.
         }
         void syncLocalAgents();
+        for (const [peerId, peerState] of threadsByPeer) {
+          if (peerState.queue.length > 0 && pms.find((p) => p.pmId === peerId)?.online !== false) {
+            void drainPeerQueue(peerId);
+          }
+        }
         if (!syncTimer) {
           syncTimer = setInterval(() => { void syncLocalAgents(); }, 30_000);
           syncTimer.unref?.();
+        }
+        if (!pingTimer) {
+          pingTimer = setInterval(() => {
+            if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+            if (lastPongAt > 0 && Date.now() - lastPongAt > PONG_TIMEOUT_MS) {
+              forceReconnect();
+              return;
+            }
+            try { ws.send(JSON.stringify({ type: "ping", at: Date.now() })); }
+            catch { forceReconnect(); }
+          }, PING_INTERVAL_MS);
+          pingTimer.unref?.();
         }
         emit();
         return;
       }
       if (msg.type === "pms" && Array.isArray(msg.pms)) {
         pms = msg.pms as PmHubPeerEntry[];
+        for (const peer of pms) {
+          if (peer.online && threadsByPeer.get(peer.pmId)?.queue.length) {
+            void drainPeerQueue(peer.pmId);
+          }
+        }
         emit();
         return;
       }
@@ -633,71 +820,289 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         id: `hub:${p.pmId}`,
         name: p.name,
         fingerprint: p.pmId,
-        state: p.online ? "active" : "revoked",
-        status: `${p.clientKind} · ${p.hostname} · P2P`,
+        state: "active",
+        online: p.online,
+        status: p.online ? `${p.clientKind} · ${p.hostname} · P2P` : "Offline · messages will queue",
       }));
+  };
+
+  const ensurePeerState = (pmId: string): OutboundPeerState => {
+    let entry = threadsByPeer.get(pmId);
+    if (!entry) {
+      entry = { messages: [], queue: [], workerRunning: false };
+      threadsByPeer.set(pmId, entry);
+    }
+    return entry;
+  };
+
+  const buildSnapshotFor = (pmId: string): PmChatSnapshot => {
+    const entry = ensurePeerState(pmId);
+    const working = !!entry.activeMessageId;
+    const thread: PmThread = {
+      id: `hub:${pmId}`,
+      state: working ? "WORKING" : "COMPLETED",
+      messages: entry.messages,
+      cancelling: false,
+      ...(working && entry.activeTrace?.length ? { trace: entry.activeTrace } : {}),
+      ...(working && entry.partialReply ? { partialReply: entry.partialReply } : {}),
+      ...(entry.queue.length > 0 ? { queuedCount: entry.queue.length } : {}),
+    };
+    const transportNotice = entry.transport ? `P2P ${entry.transport}` : "";
+    const finalNotice = entry.notice || transportNotice;
+    return {
+      contacts: listAsPmContacts(),
+      conversation: { contactId: `hub:${pmId}`, threads: [thread] },
+      ...(finalNotice ? { notice: finalNotice } : {}),
+    };
+  };
+
+  const emitChat = (pmId: string) => {
+    options.onChatChanged?.(`hub:${pmId}`, buildSnapshotFor(pmId));
+  };
+
+  const drainPeerQueue = async (pmId: string): Promise<void> => {
+    const entry = ensurePeerState(pmId);
+    if (entry.workerRunning) return;
+    entry.workerRunning = true;
+    try {
+      while (entry.queue.length > 0 && !closed) {
+        const item = entry.queue.shift()!;
+        entry.activeMessageId = item.messageId;
+        entry.activeTrace = [];
+        entry.partialReply = "";
+        entry.notice = "";
+        entry.messages = entry.messages.map((m) =>
+          m.id === item.messageId ? { ...m, delivery: "sending" as const } : m,
+        );
+        emitChat(pmId);
+        try {
+          let res = await callPeer<{
+            messageId: string;
+            status: string;
+            reply?: string;
+            partialReply?: string;
+            trace?: PmTraceItem[];
+            error?: string;
+          }>(pmId, "pm.send", { messageId: item.messageId, text: item.text });
+          entry.transport = res.transport;
+          if (res.result.trace) entry.activeTrace = res.result.trace;
+          if (res.result.partialReply !== undefined) entry.partialReply = res.result.partialReply;
+          if (res.result.status === "working") {
+            entry.messages = entry.messages.map((m) =>
+              m.id === item.messageId ? { ...m, delivery: "working" as const } : m,
+            );
+            emitChat(pmId);
+          }
+          const deadline = Date.now() + 600_000;
+          while (res.result.status === "working" && Date.now() < deadline && !closed) {
+            await new Promise((r) => setTimeout(r, 1_000));
+            try {
+              res = await callPeer(pmId, "pm.poll", { messageId: item.messageId });
+              entry.transport = res.transport;
+              entry.notice = "";
+              if (res.result.trace) entry.activeTrace = res.result.trace;
+              if (res.result.partialReply !== undefined) entry.partialReply = res.result.partialReply;
+              emitChat(pmId);
+            } catch {
+              entry.notice = "Reconnecting…";
+              emitChat(pmId);
+            }
+          }
+          if (res.result.status === "completed") {
+            const finalTrace = res.result.trace ?? entry.activeTrace;
+            entry.messages = [
+              ...entry.messages.map((m) =>
+                m.id === item.messageId ? { ...m, delivery: "sent" as const } : m,
+              ),
+              {
+                id: `${item.messageId}:a`,
+                role: "ROLE_AGENT" as const,
+                text: res.result.reply || "已完成。",
+                ...(finalTrace && finalTrace.length > 0 ? { trace: finalTrace } : {}),
+              },
+            ];
+          } else if (res.result.status === "failed") {
+            const errMsg = res.result.error || "Remote PM failed to answer.";
+            entry.notice = errMsg;
+            entry.messages = entry.messages.map((m) =>
+              m.id === item.messageId ? { ...m, delivery: "failed" as const, error: errMsg } : m,
+            );
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const transient = /offline|peer_offline|timeout|disconnected|reconnecting/i.test(msg);
+          if (transient) {
+            entry.queue.unshift(item);
+            entry.notice = "Offline · queued (will send on reconnect)";
+            entry.messages = entry.messages.map((m) =>
+              m.id === item.messageId ? { ...m, delivery: "queued" as const } : m,
+            );
+            break;
+          }
+          entry.notice = msg;
+          entry.messages = entry.messages.map((m) =>
+            m.id === item.messageId ? { ...m, delivery: "failed" as const, error: msg } : m,
+          );
+        } finally {
+          entry.activeMessageId = undefined;
+          entry.activeTrace = undefined;
+          entry.partialReply = "";
+          emitChat(pmId);
+        }
+      }
+    } finally {
+      entry.workerRunning = false;
+    }
   };
 
   const chat = async (input: PmChatInput): Promise<PmChatSnapshot> => {
     const rawId = input.contactId ?? "";
     const pmId = rawId.startsWith("hub:") ? rawId.slice(4) : rawId;
-    const contacts = listAsPmContacts();
-    if (!pmId) return { contacts };
+    if (!pmId) return { contacts: listAsPmContacts() };
 
-    const entry = threadsByPeer.get(pmId) ?? { messages: [] };
-    threadsByPeer.set(pmId, entry);
+    const entry = ensurePeerState(pmId);
 
-    let notice = "";
     if (input.op === "open" || input.op === "refresh") {
       try {
         const res = await callPeer<{ messages: Array<{ id: string; role: string; text: string }> }>(pmId, "pm.history", { limit: 40 });
         entry.transport = res.transport;
-        entry.messages = (res.result.messages ?? []).map((m) => ({
+        entry.notice = "";
+        const mapped = (res.result.messages ?? []).map((m) => ({
           id: m.id,
           text: m.text,
-          role: m.role === "user" ? "ROLE_USER" : "ROLE_AGENT",
+          role: (m.role === "user" ? "ROLE_USER" : "ROLE_AGENT") as "ROLE_USER" | "ROLE_AGENT",
         }));
+        const pendingIds = new Set(entry.queue.map((q) => q.messageId));
+        if (entry.activeMessageId) pendingIds.add(entry.activeMessageId);
+        const keep = entry.messages.filter((m) => pendingIds.has(m.id));
+        const seen = new Set(mapped.map((m) => m.id));
+        entry.messages = [...mapped, ...keep.filter((m) => !seen.has(m.id))];
       } catch (err) {
-        notice = err instanceof Error ? err.message : String(err);
+        entry.notice = err instanceof Error ? err.message : String(err);
       }
     } else if (input.op === "send" && input.text) {
       const messageId = input.submission || randomUUID();
-      entry.messages = [...entry.messages, { id: messageId, role: "ROLE_USER", text: input.text }];
-      try {
-        let res = await callPeer<{ messageId: string; status: string; reply?: string; error?: string }>(
-          pmId,
-          "pm.send",
-          { messageId, text: input.text },
-        );
-        entry.transport = res.transport;
-        const deadline = Date.now() + 60_000;
-        while (res.result.status === "working" && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 800));
-          res = await callPeer(pmId, "pm.poll", { messageId });
-          entry.transport = res.transport;
+      if (!entry.messages.some((m) => m.id === messageId)) {
+        const peerOnline = pms.find((p) => p.pmId === pmId)?.online !== false;
+        const canSendNow = peerOnline && !entry.activeMessageId && entry.queue.length === 0;
+        entry.messages = [
+          ...entry.messages,
+          { id: messageId, role: "ROLE_USER", text: input.text, delivery: canSendNow ? "sending" : "queued" },
+        ];
+        entry.notice = "";
+        // Preserve synchronous completion behavior when the peer answers immediately (e.g. unit tests)
+        // while keeping long-running turns non-blocking with live trace polling.
+        if (canSendNow) {
+          entry.activeMessageId = messageId;
+          entry.activeTrace = [];
+          entry.partialReply = "";
+          try {
+            const res = await callPeer<{
+              messageId: string;
+              status: string;
+              reply?: string;
+              partialReply?: string;
+              trace?: PmTraceItem[];
+              error?: string;
+            }>(pmId, "pm.send", { messageId, text: input.text });
+            entry.transport = res.transport;
+            if (res.result.status === "completed") {
+              entry.messages = [
+                ...entry.messages.map((m) => (m.id === messageId ? { ...m, delivery: "sent" as const } : m)),
+                {
+                  id: `${messageId}:a`,
+                  role: "ROLE_AGENT",
+                  text: res.result.reply || "已完成。",
+                  ...(res.result.trace?.length ? { trace: res.result.trace } : {}),
+                },
+              ];
+              entry.activeMessageId = undefined;
+              entry.activeTrace = undefined;
+              entry.partialReply = "";
+            } else if (res.result.status === "failed") {
+              const errMsg = res.result.error || "Remote PM failed to answer.";
+              entry.notice = errMsg;
+              entry.messages = entry.messages.map((m) =>
+                m.id === messageId ? { ...m, delivery: "failed" as const, error: errMsg } : m,
+              );
+              entry.activeMessageId = undefined;
+              entry.activeTrace = undefined;
+              entry.partialReply = "";
+            } else {
+              if (res.result.trace) entry.activeTrace = res.result.trace;
+              if (res.result.partialReply !== undefined) entry.partialReply = res.result.partialReply;
+              entry.messages = entry.messages.map((m) =>
+                m.id === messageId ? { ...m, delivery: "working" as const } : m,
+              );
+              void (async () => {
+                let current = res;
+                const deadline = Date.now() + 600_000;
+                while (current.result.status === "working" && Date.now() < deadline && !closed) {
+                  await new Promise((r) => setTimeout(r, 1_000));
+                  try {
+                    current = await callPeer(pmId, "pm.poll", { messageId });
+                    entry.transport = current.transport;
+                    entry.notice = "";
+                    if (current.result.trace) entry.activeTrace = current.result.trace;
+                    if (current.result.partialReply !== undefined) entry.partialReply = current.result.partialReply;
+                    emitChat(pmId);
+                  } catch {
+                    entry.notice = "Reconnecting…";
+                    emitChat(pmId);
+                  }
+                }
+                if (current.result.status === "completed") {
+                  const finalTrace = current.result.trace ?? entry.activeTrace;
+                  entry.messages = [
+                    ...entry.messages.map((m) => (m.id === messageId ? { ...m, delivery: "sent" as const } : m)),
+                    {
+                      id: `${messageId}:a`,
+                      role: "ROLE_AGENT",
+                      text: current.result.reply || "已完成。",
+                      ...(finalTrace?.length ? { trace: finalTrace } : {}),
+                    },
+                  ];
+                } else if (current.result.status === "failed") {
+                  const errMsg = current.result.error || "Remote PM failed to answer.";
+                  entry.notice = errMsg;
+                  entry.messages = entry.messages.map((m) =>
+                    m.id === messageId ? { ...m, delivery: "failed" as const, error: errMsg } : m,
+                  );
+                }
+                entry.activeMessageId = undefined;
+                entry.activeTrace = undefined;
+                entry.partialReply = "";
+                emitChat(pmId);
+                void drainPeerQueue(pmId);
+              })();
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const transient = /offline|peer_offline|timeout|disconnected|reconnecting/i.test(msg);
+            if (transient) {
+              entry.queue.unshift({ messageId, text: input.text });
+              entry.notice = "Offline · queued (will send on reconnect)";
+              entry.messages = entry.messages.map((m) =>
+                m.id === messageId ? { ...m, delivery: "queued" as const } : m,
+              );
+            } else {
+              entry.notice = msg;
+              entry.messages = entry.messages.map((m) =>
+                m.id === messageId ? { ...m, delivery: "failed" as const, error: msg } : m,
+              );
+            }
+            entry.activeMessageId = undefined;
+            entry.activeTrace = undefined;
+            entry.partialReply = "";
+          }
+        } else {
+          entry.queue.push({ messageId, text: input.text });
+          if (peerOnline) void drainPeerQueue(pmId);
         }
-        if (res.result.reply) {
-          entry.messages = [...entry.messages, { id: `${messageId}:a`, role: "ROLE_AGENT", text: res.result.reply }];
-        } else if (res.result.error) {
-          notice = res.result.error;
-        }
-      } catch (err) {
-        notice = err instanceof Error ? err.message : String(err);
       }
     }
 
-    const thread: PmThread = {
-      id: `hub:${pmId}`,
-      state: "COMPLETED",
-      messages: entry.messages,
-      cancelling: false,
-    };
-    const transportNotice = entry.transport ? `P2P ${entry.transport}` : "";
-    return {
-      contacts,
-      conversation: { contactId: `hub:${pmId}`, threads: [thread] },
-      ...(notice || transportNotice ? { notice: notice || transportNotice } : {}),
-    };
+    return buildSnapshotFor(pmId);
   };
 
   const authenticate = async (op: "register" | "login", serverUrl: string | undefined, username: string, password: string): Promise<PmHubSnapshot> => {
@@ -753,6 +1158,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     command,
     refreshPms,
     syncLocalAgents,
+    ensureConnected,
     listAsPmContacts,
     chat,
     close() {

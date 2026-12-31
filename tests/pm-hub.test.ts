@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createFlybotsPmHub } from "../src/main/pm-hub";
 import { workspacePmChat } from "../src/main/pm-chat";
+import { pmSnapshot } from "../src/mobile/plugin";
 
 const AERIE_PM_HUB_CANDIDATES = [
   resolve(import.meta.dir, "../../../aerie/packages/pm-hub/src/index.ts"),
@@ -111,5 +112,96 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
     const loggedOut = await fb.command({ op: "logout" });
     expect(loggedOut.loggedIn).toBe(false);
     expect(fb.listAsPmContacts()).toEqual([]);
+  });
+
+  test.skipIf(!aeriePmHubPath)("supports non-blocking startLocalAgentRun/pollLocalAgentRun trace, offline queue state, and pmSnapshot whitelisting", async () => {
+    const {
+      generateKeyPair,
+      hubLogin,
+      PmHubClient,
+      startPmHubServer,
+    } = await import(aeriePmHubPath!);
+
+    const hub = startPmHubServer({ host: "127.0.0.1", port: 0, dbPath: ":memory:", disconnectGraceMs: 5_000 });
+    cleanups.push(() => hub.close());
+
+    const dir = mkdtempSync(join(tmpdir(), "flybots-pm-hub-trace-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    let done = false;
+    const fb = createFlybotsPmHub({
+      home: dir,
+      name: "Trace-Mac",
+      autoConnect: false,
+      startLocalAgentRun: async () => ({ taskId: "task_1" }),
+      pollLocalAgentRun: async () => done
+        ? {
+          status: "completed",
+          reply: "All done",
+          trace: [{ id: "t1", kind: "tool", label: "read_file", detail: "index.ts", status: "done", at: 10 }],
+        }
+        : {
+          status: "working",
+          partialReply: "Reading…",
+          trace: [{ id: "t1", kind: "tool", label: "read_file", detail: "index.ts", status: "running", at: 10 }],
+        },
+    });
+    cleanups.push(() => fb.close());
+
+    await fb.command({ op: "register", serverUrl: hub.origin, username: "dana", password: "password123" });
+    const peerAuth = await hubLogin(hub.origin, "dana", "password123");
+    const peer = new PmHubClient({
+      serverUrl: hub.origin,
+      username: peerAuth.username,
+      token: peerAuth.token,
+      identity: { pmId: "pm_dana_phone", ...generateKeyPair() },
+      name: "Dana-Phone",
+      clientKind: "flybots",
+      disableDirectListener: true,
+    });
+    cleanups.push(() => peer.close());
+    await peer.waitConnected();
+
+    const deadline = Date.now() + 2_000;
+    while (!peer.status().pms.some((p: { pmId: string }) => p.pmId === fb.status().selfPmId) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const sent = await peer.sendToPeer(fb.status().selfPmId, "check index", "msg_trace_1");
+    expect(sent.result.status).toBe("working");
+    expect(sent.result.partialReply).toBe("Reading…");
+    expect(sent.result.trace?.[0]?.label).toBe("read_file");
+
+    done = true;
+    const polled = await peer.pollPeer(fb.status().selfPmId, "msg_trace_1");
+    expect(polled.result.status).toBe("completed");
+    expect(polled.result.reply).toBe("All done");
+    expect(polled.result.trace?.[0]?.status).toBe("done");
+
+    // Verify ensureConnected() keeps healthy connection alive.
+    fb.ensureConnected();
+    expect(fb.status().connected).toBe(true);
+
+    // Verify pmSnapshot() preserves trace, delivery, online, partialReply, and queuedCount.
+    const clean = pmSnapshot({
+      contacts: [{ id: "hub:p1", name: "Mac", fingerprint: "p1", state: "active", status: "Offline · messages will queue", online: false }],
+      conversation: {
+        contactId: "hub:p1",
+        threads: [{
+          id: "hub:p1",
+          state: "WORKING",
+          cancelling: false,
+          queuedCount: 2,
+          partialReply: "Halfway…",
+          trace: [{ id: "t1", kind: "tool", label: "bash", detail: "ls", status: "running", at: 1 }],
+          messages: [{ id: "u1", role: "ROLE_USER", text: "hi", delivery: "queued", trace: [{ id: "t0", kind: "status", label: "Queued", status: "running" }] }],
+        }],
+      },
+    });
+    expect(clean.contacts[0]?.online).toBe(false);
+    expect(clean.conversation?.threads[0]?.queuedCount).toBe(2);
+    expect(clean.conversation?.threads[0]?.partialReply).toBe("Halfway…");
+    expect(clean.conversation?.threads[0]?.trace?.[0]?.detail).toBe("ls");
+    expect(clean.conversation?.threads[0]?.messages[0]?.delivery).toBe("queued");
   });
 });

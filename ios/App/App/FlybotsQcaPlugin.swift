@@ -94,6 +94,17 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             }
         }
+        NotificationCenter.default.addObserver(forName: PMHubStore.didChatChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let contactId = note.userInfo?["contactId"] as? String else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                let linkContacts: [PMObject] = PMStore.hasBook
+                    ? ((try? self.pmStore().book.contacts.map { $0.chatView(at: PMIdentity.now) }) ?? [])
+                    : []
+                let payload = PMHubStore.shared.snapshotPayload(for: contactId, existingContacts: linkContacts)
+                self.notifyListeners("pmChatUpdated", data: payload)
+            }
+        }
         Task { @MainActor in
             _ = PMHubStore.shared
             self.service.onEvent = { [weak self] sessionId, event in

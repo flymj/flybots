@@ -1142,6 +1142,33 @@ if (singleInstance) {
       showInvitationQr,
       ...(app.isPackaged ? { beforeSpawn: () => verifyPmHelper(process.resourcesPath) }
         : { helperPath: join(app.getAppPath(), "vendor", "pm-link", "helper.mjs") }) })
+    const activeRunTraces = new Map<string, {
+      status: "working" | "completed" | "failed"
+      reply?: string
+      partialReply: string
+      trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }>
+      error?: string
+      completedAt?: number
+    }>()
+    const upsertRunTrace = (
+      record: { trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }> },
+      item: { id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number },
+    ) => {
+      const idx = record.trace.findIndex((t) => t.id === item.id)
+      if (idx >= 0) record.trace[idx] = { ...record.trace[idx], ...item }
+      else {
+        record.trace.push(item)
+        if (record.trace.length > 40) record.trace.splice(0, record.trace.length - 40)
+      }
+    }
+    const settleRunTrace = (
+      record: { trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }> },
+      status: "done" | "failed",
+    ) => {
+      for (let i = 0; i < record.trace.length; i++) {
+        if (record.trace[i]!.status === "running") record.trace[i] = { ...record.trace[i]!, status }
+      }
+    }
     pmHub = createFlybotsPmHub({
       home: userData,
       listLocalAgents: async () => {
@@ -1154,6 +1181,118 @@ if (singleInstance) {
         } catch {
           return []
         }
+      },
+      startLocalAgentRun: async ({ agentId, message, messageId }) => {
+        return await core.registry.call("voxloom", async (b) => {
+          const rows = await b.agents()
+          const owned = rows.filter((a) => a.owned !== false && a.kind !== "a2a")
+          const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
+          if (!target) throw new Error("No local VoxLoom Agent available on this Mac.")
+          const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
+          const conversation = agentThreadId(agentRef, "voxloom")
+          const started = await b.startRun({ agent: agentRef, input: message, conversation, idempotencyKey: messageId })
+          const record = {
+            status: "working" as "working" | "completed" | "failed",
+            partialReply: "",
+            trace: [{ id: "start", kind: "status" as const, label: "Working on Mac…", status: "running" as const, at: Date.now() }],
+          } as {
+            status: "working" | "completed" | "failed"
+            reply?: string
+            partialReply: string
+            trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }>
+            error?: string
+            completedAt?: number
+          }
+          activeRunTraces.set(started.taskId, record)
+          void (async () => {
+            try {
+              for await (const logged of b.events(started.taskId)) {
+                const ev = logged.event as Record<string, unknown>
+                const kind = typeof ev.kind === "string" ? ev.kind : ""
+                const at = logged.at || Date.now()
+                if (kind === "stage" || kind === "status") {
+                  const code = typeof ev.code === "string" ? ev.code : kind
+                  upsertRunTrace(record, { id: `${kind}:${code}`, kind: kind === "stage" ? "progress" : "status", label: code, status: "running", at })
+                } else if (kind === "body.delta") {
+                  const delta = typeof ev.delta === "string" ? ev.delta : ""
+                  if (delta) record.partialReply = (record.partialReply + delta).slice(-32_000)
+                } else if (kind === "body.commit") {
+                  const txt = typeof ev.text === "string" ? ev.text : ""
+                  if (ev.purpose === "progress" && txt.trim()) {
+                    upsertRunTrace(record, { id: `progress:${logged.readSeq}`, kind: "progress", label: txt.trim().slice(0, 120), status: "done", at })
+                  } else if (txt) {
+                    record.partialReply = txt.slice(-32_000)
+                  }
+                } else if (kind === "body.reset") {
+                  record.partialReply = ""
+                } else if (kind === "peer.reply") {
+                  const agentObj = ev.agent as { name?: string } | undefined
+                  const txt = typeof ev.text === "string" ? ev.text.slice(0, 200) : ""
+                  upsertRunTrace(record, { id: `peer:${logged.readSeq}`, kind: "progress", label: agentObj?.name || "Peer reply", detail: txt, status: "done", at })
+                } else if (kind === "question") {
+                  const txt = typeof ev.text === "string" ? ev.text.slice(0, 200) : ""
+                  upsertRunTrace(record, { id: `question:${logged.readSeq}`, kind: "status", label: "Waiting for input on Mac", detail: txt, status: "running", at })
+                } else if (kind === "terminal") {
+                  const code = typeof ev.code === "string" ? ev.code : ""
+                  if (code === "failed" || code === "cancelled") {
+                    record.status = "failed"
+                    record.error = typeof ev.modelFailureLine === "string" ? ev.modelFailureLine : (typeof ev.reasonCode === "string" ? ev.reasonCode : code)
+                    settleRunTrace(record, "failed")
+                  } else {
+                    record.status = "completed"
+                    if (record.partialReply.trim()) record.reply = record.partialReply.trim()
+                    settleRunTrace(record, "done")
+                  }
+                  record.completedAt = Date.now()
+                }
+              }
+            } catch {
+              // Fall back to getRun polling in pollLocalAgentRun.
+            } finally {
+              const t = setTimeout(() => { activeRunTraces.delete(started.taskId) }, 5 * 60_000)
+              t.unref?.()
+            }
+          })()
+          return { taskId: started.taskId }
+        })
+      },
+      pollLocalAgentRun: async ({ taskId }) => {
+        const record = activeRunTraces.get(taskId)
+        try {
+          const run = await core.registry.call("voxloom", (b) => b.getRun(taskId))
+          if (run.status === "completed") {
+            const reply = run.result?.text?.trim() || record?.reply || record?.partialReply.trim() || "已完成。"
+            if (record) {
+              record.status = "completed"
+              record.reply = reply
+              record.completedAt = record.completedAt ?? Date.now()
+              settleRunTrace(record, "done")
+            }
+            return { status: "completed", reply, ...(record?.trace.length ? { trace: record.trace.map((t) => ({ ...t })) } : {}) }
+          }
+          if (run.status === "failed" || run.status === "cancelled") {
+            const error = run.failure?.modelFailureLine || run.result?.text || run.failure?.reasonCode || `Agent run ${run.status}.`
+            if (record) {
+              record.status = "failed"
+              record.error = error
+              record.completedAt = record.completedAt ?? Date.now()
+              settleRunTrace(record, "failed")
+            }
+            return { status: "failed", error, ...(record?.trace.length ? { trace: record.trace.map((t) => ({ ...t })) } : {}) }
+          }
+        } catch {
+          // Return cached event trace if getRun transiently failed.
+        }
+        if (record) {
+          return {
+            status: record.status,
+            ...(record.reply !== undefined ? { reply: record.reply } : {}),
+            ...(record.partialReply ? { partialReply: record.partialReply } : {}),
+            ...(record.trace.length ? { trace: record.trace.map((t) => ({ ...t })) } : {}),
+            ...(record.error !== undefined ? { error: record.error } : {}),
+          }
+        }
+        return { status: "working" }
       },
       runLocalAgent: async ({ agentId, message }) => {
         return await core.registry.call("voxloom", async (b) => {
@@ -1207,6 +1346,12 @@ if (singleInstance) {
     // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
     powerMonitor.on("resume", () => {
       lanPublisher.refresh(true)
+      pmHub?.ensureConnected()
+      void pmHub?.refreshPms().catch(() => undefined)
+      void pmHub?.syncLocalAgents().catch(() => undefined)
+    })
+    powerMonitor.on("unlock-screen", () => {
+      pmHub?.ensureConnected()
       void pmHub?.refreshPms().catch(() => undefined)
       void pmHub?.syncLocalAgents().catch(() => undefined)
     })

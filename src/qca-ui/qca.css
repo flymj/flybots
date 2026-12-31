@@ -714,3 +714,42 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 .chat-head-actions button[aria-pressed="true"] {
   color: var(--qbad);
 }
+
+/* PM Hub native queueing and live trace */
+.pm-msg-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pm-msg-wrap.user { align-items: flex-end; }
+.pm-msg-wrap.agent { align-items: stretch; }
+.pm-msg-meta {
+  font-size: 11px;
+  color: var(--qmuted);
+  padding: 0 4px;
+}
+.pm-msg-meta.failed { color: var(--qbad); }
+.pm-queued-pill {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--qwarn-dot);
+  background: var(--qbg);
+  border: 1px solid var(--qline);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.pm-trace { margin-bottom: 2px; }
+.pm-trace > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.pm-trace > summary::-webkit-details-marker { display: none; }
+.pm-trace[open] > summary .process-caret { transform: rotate(90deg); }
+.pm-trace-live > summary { color: var(--qink); font-weight: 560; }
+.pm-trace-spinner { width: 11px; height: 11px; border-width: 1.8px; display: inline-block; vertical-align: -1px; margin-right: 4px; }
+.pm-trace-steps { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.pm-trace-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
+.pm-trace-detail {
+  border-top: 1px solid var(--qline);
+  padding: 5px 10px;
+  font: 11px/1.45 var(--qmono);
+  color: var(--qmuted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow-y: auto;
+}

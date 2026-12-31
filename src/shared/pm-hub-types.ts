@@ -2,6 +2,8 @@ export const DEFAULT_PM_HUB_URL = "https://voxloom.cloud.run";
 
 export type PmHubTransport = "direct" | "relay";
 
+export type { PmTraceItem } from "../qca-ui/pm-chat-model.ts";
+
 export interface PmHubPeerEntry {
   pmId: string;
   username: string;

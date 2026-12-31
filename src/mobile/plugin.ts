@@ -13,7 +13,7 @@ import type { A2aBot, AgentImportOutcome, AccountState } from "../qca-ui/a2a-mod
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { verifyA2aImport } from "./a2a-transport.ts"
 import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
-import type { PmChatInput, PmChatSnapshot } from "../qca-ui/pm-chat-model.ts"
+import type { PmChatInput, PmChatSnapshot, PmTraceItem } from "../qca-ui/pm-chat-model.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
@@ -71,6 +71,7 @@ export interface MobileQcaPlugin {
   a2aHistoryWrite(options: { botId: string; snapshot: A2aBotHistorySnapshot }): Promise<void>
   addListener(eventName: "a2aFrame", listenerFunc: (frame: A2aFrame) => void): Promise<PluginListenerHandle>
   addListener(eventName: "pmHubChanged", listenerFunc: (payload?: Record<string, unknown>) => void): Promise<PluginListenerHandle>
+  addListener(eventName: "pmChatUpdated", listenerFunc: (payload: PmChatSnapshot) => void): Promise<PluginListenerHandle>
 }
 
 /** The only keys each method may ever send. Anything else never reaches native. */
@@ -128,18 +129,65 @@ function pick(method: GuardedMethod, input: object): Record<string, unknown> {
 
 const native = (): MobileQcaPlugin => registerPlugin<MobileQcaPlugin>("FlybotsQca")
 
+function sanitizeTrace(raw: unknown): PmTraceItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: PmTraceItem[] = []
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue
+    const item = row as Record<string, unknown>
+    if (typeof item.id !== "string" || typeof item.label !== "string") continue
+    const kind = item.kind === "status" || item.kind === "thinking" || item.kind === "tool" || item.kind === "plan" || item.kind === "progress"
+      ? item.kind
+      : "status"
+    const status = item.status === "running" || item.status === "done" || item.status === "failed"
+      ? item.status
+      : "running"
+    out.push({
+      id: item.id,
+      kind,
+      label: item.label,
+      status,
+      ...(typeof item.detail === "string" && item.detail ? { detail: item.detail } : {}),
+      ...(typeof item.at === "number" ? { at: item.at } : {}),
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function sanitizePmMessage(msg: PmChatSnapshot["contacts"] extends never ? never : NonNullable<PmChatSnapshot["conversation"]>["threads"][number]["messages"][number]) {
+  const trace = sanitizeTrace(msg.trace)
+  return {
+    id: msg.id,
+    role: msg.role,
+    text: msg.text,
+    ...(msg.delivery ? { delivery: msg.delivery } : {}),
+    ...(msg.error ? { error: msg.error } : {}),
+    ...(msg.streaming !== undefined ? { streaming: Boolean(msg.streaming) } : {}),
+    ...(trace ? { trace } : {}),
+  }
+}
+
 /** Copy only the public PM view; native owns invitations, proofs and routing. */
-function pmSnapshot(value: PmChatSnapshot): PmChatSnapshot {
+export function pmSnapshot(value: PmChatSnapshot): PmChatSnapshot {
   if (!value || !Array.isArray(value.contacts)) throw new Error("The PM contact list could not be read.")
-  const contacts = value.contacts.map(({ id, name, fingerprint, state, status }) => ({ id, name, fingerprint, state, status }))
+  const contacts = value.contacts.map(({ id, name, fingerprint, state, status, online }) => ({
+    id, name, fingerprint, state, status,
+    ...(typeof online === "boolean" ? { online } : {}),
+  }))
   const conversation = value.conversation && {
     contactId: value.conversation.contactId,
-    threads: value.conversation.threads.map(thread => ({
-      id: thread.id, state: thread.state, cancelling: thread.cancelling,
-      messages: thread.messages.map(({ id, role, text }) => ({ id, role, text })),
-      ...(thread.pending ? { pending: { id: thread.pending.id, role: thread.pending.role, text: thread.pending.text } } : {}),
-      ...(thread.ownerApproval ? { ownerApproval: thread.ownerApproval } : {}),
-    })),
+    threads: value.conversation.threads.map(thread => {
+      const trace = sanitizeTrace(thread.trace)
+      return {
+        id: thread.id, state: thread.state, cancelling: thread.cancelling,
+        messages: thread.messages.map(sanitizePmMessage),
+        ...(thread.pending ? { pending: sanitizePmMessage(thread.pending) } : {}),
+        ...(thread.ownerApproval ? { ownerApproval: thread.ownerApproval } : {}),
+        ...(trace ? { trace } : {}),
+        ...(typeof thread.partialReply === "string" && thread.partialReply ? { partialReply: thread.partialReply } : {}),
+        ...(typeof thread.queuedCount === "number" && thread.queuedCount > 0 ? { queuedCount: thread.queuedCount } : {}),
+      }
+    }),
   }
   return { contacts, ...(conversation ? { conversation } : {}), ...(value.notice ? { notice: value.notice } : {}) }
 }
@@ -189,6 +237,6 @@ export const FlybotsQca: MobileQcaPlugin = {
   notificationState: () => native().notificationState(),
   registerNotifications: () => native().registerNotifications(),
   unregisterNotifications: () => native().unregisterNotifications(),
-  addListener: (eventName: "qcaEvent" | "a2aFrame" | "pmHubChanged", listenerFunc: (frame: never) => void) =>
+  addListener: (eventName: "qcaEvent" | "a2aFrame" | "pmHubChanged" | "pmChatUpdated", listenerFunc: (frame: never) => void) =>
     (native().addListener as unknown as (event: string, fn: (frame: never) => void) => Promise<PluginListenerHandle>)(eventName, listenerFunc),
 }
