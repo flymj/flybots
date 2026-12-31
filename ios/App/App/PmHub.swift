@@ -164,8 +164,15 @@ enum PMHubError: LocalizedError {
     private var wsTask: URLSessionWebSocketTask?
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt = 0
-    private var pendingRelays: [String: CheckedContinuation<PMHubBox, Error>] = [:]
+    private var pendingRelays: [String: (cont: CheckedContinuation<PMHubBox, Error>, timeout: Task<Void, Never>)] = [:]
     private var threads: [String: (messages: [[String: String]], transport: String)] = [:]
+    private let directSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1.5
+        config.timeoutIntervalForResource = 2.0
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
 
     private init() {
         loadSession()
@@ -189,7 +196,7 @@ enum PMHubError: LocalizedError {
         NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
-    private func isSelfPmId(_ pmId: String) -> Bool {
+    func isSelfPmId(_ pmId: String) -> Bool {
         pmId == selfPmId || pmId.hasPrefix("\(selfPmId)::")
     }
 
@@ -311,8 +318,10 @@ enum PMHubError: LocalizedError {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
             struct ListResponse: Codable { let pms: [PMHubPeerEntry] }
             let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
-            self.pms = decoded.pms
-            notifyChanged()
+            if self.pms != decoded.pms {
+                self.pms = decoded.pms
+                notifyChanged()
+            }
         } catch {
             // Keep last known PM list on transient failure.
         }
@@ -324,8 +333,9 @@ enum PMHubError: LocalizedError {
         connected = false
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
-        for (_, cont) in pendingRelays {
-            cont.resume(throwing: PMHubError.relayOffline)
+        for (_, entry) in pendingRelays {
+            entry.timeout.cancel()
+            entry.cont.resume(throwing: PMHubError.relayOffline)
         }
         pendingRelays.removeAll()
     }
@@ -370,7 +380,11 @@ enum PMHubError: LocalizedError {
                 case .failure:
                     self.connected = false
                     self.wsTask = nil
-                    self.notifyChanged()
+                    for (_, entry) in self.pendingRelays {
+                        entry.timeout.cancel()
+                        entry.cont.resume(throwing: PMHubError.relayOffline)
+                    }
+                    self.pendingRelays.removeAll()
                     self.scheduleReconnect()
                 case .success(let message):
                     if case .string(let text) = message, let data = text.data(using: .utf8) {
@@ -388,6 +402,7 @@ enum PMHubError: LocalizedError {
         if type == "authed" {
             connected = true
             reconnectAttempt = 0
+            let previousPms = pms
             if let list = obj["pms"], let listData = try? JSONSerialization.data(withJSONObject: list),
                let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
                 pms = decoded
@@ -401,20 +416,100 @@ enum PMHubError: LocalizedError {
                 "publicKey": pubSpki,
                 "endpoints": [],
             ])
-            notifyChanged()
+            if pms != previousPms { notifyChanged() }
         } else if type == "pms", let list = obj["pms"],
                   let listData = try? JSONSerialization.data(withJSONObject: list),
                   let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
-            pms = decoded
-            notifyChanged()
+            if pms != decoded {
+                pms = decoded
+                notifyChanged()
+            }
         } else if type == "relay_reply", let reqId = obj["reqId"] as? String,
                   let boxObj = obj["box"], let boxData = try? JSONSerialization.data(withJSONObject: boxObj),
                   let box = try? JSONDecoder().decode(PMHubBox.self, from: boxData),
-                  let cont = pendingRelays.removeValue(forKey: reqId) {
-            cont.resume(returning: box)
+                  let entry = pendingRelays.removeValue(forKey: reqId) {
+            entry.timeout.cancel()
+            entry.cont.resume(returning: box)
         } else if type == "relay_error", let reqId = obj["reqId"] as? String,
-                  let cont = pendingRelays.removeValue(forKey: reqId) {
-            cont.resume(throwing: PMHubError.serverError((obj["code"] as? String) ?? "relay_error"))
+                  let entry = pendingRelays.removeValue(forKey: reqId) {
+            entry.timeout.cancel()
+            entry.cont.resume(throwing: PMHubError.serverError((obj["code"] as? String) ?? "relay_error"))
+        } else if type == "relay", let reqId = obj["reqId"] as? String,
+                  let fromPmId = obj["fromPmId"] as? String,
+                  let boxObj = obj["box"],
+                  let boxData = try? JSONSerialization.data(withJSONObject: boxObj),
+                  let box = try? JSONDecoder().decode(PMHubBox.self, from: boxData) {
+            handleIncomingRelay(reqId: reqId, fromPmId: fromPmId, box: box)
+        }
+    }
+
+    private func handleIncomingRelay(reqId: String, fromPmId: String, box: PMHubBox) {
+        guard let priv = privateKey, !selfPmId.isEmpty else {
+            sendWs(["type": "relay_error", "reqId": reqId, "toPmId": fromPmId, "code": "invalid_relay"])
+            return
+        }
+        var responsePayload: [String: Any]
+        do {
+            let plain = try PMHubCrypto.open(privateKey: priv, box: box)
+            let reqObj = (try? JSONSerialization.jsonObject(with: plain)) as? [String: Any] ?? [:]
+            let method = (reqObj["method"] as? String) ?? ""
+            let params = (reqObj["params"] as? [String: Any]) ?? [:]
+            switch method {
+            case "pm.info":
+                responsePayload = [
+                    "ok": true,
+                    "result": [
+                        "pmId": selfPmId,
+                        "name": "iPhone (Flybots)",
+                        "clientKind": "flybots",
+                        "hostname": ProcessInfo.processInfo.hostName,
+                    ],
+                ]
+            case "pm.history":
+                let existing = threads[fromPmId]?.messages ?? []
+                let rows: [[String: Any]] = existing.map { item in
+                    [
+                        "id": item["id"] ?? UUID().uuidString.lowercased(),
+                        "role": (item["role"] == "ROLE_USER" || item["role"] == "user") ? "user" : "assistant",
+                        "text": item["text"] ?? "",
+                    ]
+                }
+                responsePayload = ["ok": true, "result": ["messages": rows]]
+            case "pm.send":
+                let messageId = (params["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedId = (messageId?.isEmpty == false) ? messageId! : UUID().uuidString.lowercased()
+                let text = ((params["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty {
+                    responsePayload = ["ok": false, "error": "Message text is required."]
+                } else {
+                    var entry = threads[fromPmId] ?? (messages: [], transport: "relay")
+                    entry.messages.append(["id": resolvedId, "role": "ROLE_USER", "text": text])
+                    let reply = "已收到消息（iPhone 端当前作为客户端，暂不运行本地 Agent）。"
+                    entry.messages.append(["id": "\(resolvedId):a", "role": "ROLE_AGENT", "text": reply])
+                    if entry.messages.count > 80 { entry.messages.removeFirst(entry.messages.count - 80) }
+                    threads[fromPmId] = entry
+                    responsePayload = [
+                        "ok": true,
+                        "result": ["messageId": resolvedId, "status": "completed", "reply": reply],
+                    ]
+                }
+            case "pm.poll":
+                responsePayload = ["ok": false, "error": "Message not found."]
+            default:
+                responsePayload = ["ok": false, "error": "Unsupported RPC method: \(method)"]
+            }
+        } catch {
+            responsePayload = ["ok": false, "error": error.localizedDescription]
+        }
+
+        do {
+            let respData = try JSONSerialization.data(withJSONObject: responsePayload)
+            let replyBox = try PMHubCrypto.seal(privateKey: priv, fromPmId: selfPmId, toPublicKeySpki: box.fromPublicKey, payload: respData)
+            let replyBoxData = try JSONEncoder().encode(replyBox)
+            let replyBoxJson = (try JSONSerialization.jsonObject(with: replyBoxData)) as? [String: Any] ?? [:]
+            sendWs(["type": "relay_reply", "reqId": reqId, "toPmId": fromPmId, "box": replyBoxJson])
+        } catch {
+            sendWs(["type": "relay_error", "reqId": reqId, "toPmId": fromPmId, "code": "invalid_relay"])
         }
     }
 
@@ -431,20 +526,28 @@ enum PMHubError: LocalizedError {
         let box = try PMHubCrypto.seal(privateKey: priv, fromPmId: selfPmId, toPublicKeySpki: target.publicKey, payload: reqBytes)
         let boxData = try JSONEncoder().encode(box)
 
-        // Direct-first P2P
-        var candidates = target.endpoints
+        // Direct-first P2P (skip loopback addresses; cap probe count & wall time)
+        var candidates = target.endpoints.filter { ep in
+            guard let host = URL(string: ep)?.host?.lowercased() else { return false }
+            return host != "127.0.0.1" && host != "localhost" && host != "::1"
+        }
         if let ip = target.observedIp, let port = target.directPort {
             let candidate = "http://\(ip):\(port)"
-            if !candidates.contains(candidate) { candidates.append(candidate) }
+            let lowerIp = ip.lowercased()
+            if lowerIp != "127.0.0.1" && lowerIp != "localhost" && lowerIp != "::1" && !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
         }
-        for ep in candidates {
+        let directDeadline = Date().addingTimeInterval(2.5)
+        for ep in candidates.prefix(3) {
+            if Date() >= directDeadline { break }
             guard let url = URL(string: "\(ep)/p2p/v1/rpc") else { continue }
-            var req = URLRequest(url: url, timeoutInterval: 2.5)
+            var req = URLRequest(url: url, timeoutInterval: 1.5)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "content-type")
             req.setValue(target.pmId, forHTTPHeaderField: "x-pm-target")
             req.httpBody = boxData
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
+            if let (data, resp) = try? await directSession.data(for: req),
                let http = resp as? HTTPURLResponse, http.statusCode == 200,
                let replyBox = try? JSONDecoder().decode(PMHubBox.self, from: data),
                replyBox.fromPmId == target.pmId,
@@ -457,13 +560,31 @@ enum PMHubError: LocalizedError {
             }
         }
 
-        // Fallback: Hub ciphertext relay
-        guard connected, wsTask != nil else { throw PMHubError.relayOffline }
+        // Fallback: Hub ciphertext relay (with explicit send-error and timeout handling)
+        guard connected, let socket = wsTask else { throw PMHubError.relayOffline }
         let reqId = UUID().uuidString.lowercased()
         let boxJson = (try JSONSerialization.jsonObject(with: boxData)) as? [String: Any] ?? [:]
+        let payload: [String: Any] = ["type": "relay", "reqId": reqId, "toPmId": target.pmId, "box": boxJson]
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
+              let payloadText = String(data: payloadData, encoding: .utf8) else {
+            throw PMHubError.invalidEnvelope
+        }
+        let timeoutSeconds: UInt64 = method == "pm.send" ? 35 : 10
         let replyBox: PMHubBox = try await withCheckedThrowingContinuation { cont in
-            pendingRelays[reqId] = cont
-            sendWs(["type": "relay", "reqId": reqId, "toPmId": target.pmId, "box": boxJson])
+            let timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+                guard let self, let entry = self.pendingRelays.removeValue(forKey: reqId) else { return }
+                entry.cont.resume(throwing: PMHubError.serverError("Request timed out."))
+            }
+            pendingRelays[reqId] = (cont: cont, timeout: timeoutTask)
+            socket.send(.string(payloadText)) { [weak self] error in
+                guard error != nil else { return }
+                Task { @MainActor in
+                    guard let self, let entry = self.pendingRelays.removeValue(forKey: reqId) else { return }
+                    entry.timeout.cancel()
+                    entry.cont.resume(throwing: PMHubError.relayOffline)
+                }
+            }
         }
         let opened = try PMHubCrypto.open(privateKey: priv, box: replyBox)
         let json = (try? JSONSerialization.jsonObject(with: opened)) as? [String: Any] ?? [:]
@@ -565,7 +686,7 @@ enum PMHubError: LocalizedError {
                     Spacer()
                     Button("Refresh") { Task { await hub.refreshPms() } }
                 }
-                ForEach(hub.pms.filter { $0.pmId != hub.selfPmId }) { pm in
+                ForEach(hub.pms.filter { !hub.isSelfPmId($0.pmId) }) { pm in
                     Button { onOpen(pm.pmId) } label: {
                         VStack(alignment: .leading) {
                             Text(pm.name)

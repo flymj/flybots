@@ -349,7 +349,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
             </div>
           </li>
         )}
-        {!peersOnly && !showSetup && refreshing && !view && (
+        {!peersOnly && !disconnected && !showSetup && refreshing && !view && (
           <li className="botlist-note" role="status"><span className="spinner" aria-hidden="true" /> Loading your bots…</li>
         )}
         {state.a2a?.error !== undefined && (

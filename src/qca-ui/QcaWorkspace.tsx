@@ -114,8 +114,10 @@ export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamF
     return onSecureEnded(() => { api.reloadCredentials(); setSecureRevision(value => value + 1) })
   }, [onSecureEnded, api.reloadCredentials])
 
+  const lastA2aRefreshKeyRef = useRef(0)
   useEffect(() => {
-    if (a2aRefreshKey === undefined || a2aRefreshKey === 0) return
+    if (a2aRefreshKey === undefined || a2aRefreshKey <= lastA2aRefreshKeyRef.current) return
+    lastA2aRefreshKeyRef.current = a2aRefreshKey
     api.a2aRetry?.()
   }, [a2aRefreshKey, api.a2aRetry])
 

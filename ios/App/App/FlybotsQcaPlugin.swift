@@ -95,6 +95,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         Task { @MainActor in
+            _ = PMHubStore.shared
             self.service.onEvent = { [weak self] sessionId, event in
                 self?.notifyListeners("qcaEvent", data: ["sessionId": sessionId, "event": event])
             }
@@ -612,8 +613,13 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             guard UIApplication.shared.applicationState != .background else {
                 throw QcaFailure(code: "unavailable", message: "Return to Flybots to refresh this conversation.", status: 0)
             }
-            if case .list = command.action, !PMStore.hasBook {
-                return ["contacts": PMHubStore.shared.pmContacts()]
+            if !PMStore.hasBook {
+                if case .list = command.action {
+                    return ["contacts": PMHubStore.shared.pmContacts()]
+                }
+                if let id = command.contactId, id.hasPrefix("hub:") {
+                    return await PMHubStore.shared.handleChat(command, existingContacts: [])
+                }
             }
             let store = try self.pmStore()
             do {
