@@ -84,6 +84,16 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { PMStore.suspend() }
         }
+        NotificationCenter.default.addObserver(forName: PMHubStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                let hub = PMHubStore.shared
+                self?.notifyListeners("pmHubChanged", data: [
+                    "loggedIn": hub.loggedIn,
+                    "username": hub.username,
+                    "count": hub.pms.count,
+                ])
+            }
+        }
         Task { @MainActor in
             self.service.onEvent = { [weak self] sessionId, event in
                 self?.notifyListeners("qcaEvent", data: ["sessionId": sessionId, "event": event])
@@ -602,7 +612,9 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             guard UIApplication.shared.applicationState != .background else {
                 throw QcaFailure(code: "unavailable", message: "Return to Flybots to refresh this conversation.", status: 0)
             }
-            if case .list = command.action, !PMStore.hasBook { return ["contacts": []] }
+            if case .list = command.action, !PMStore.hasBook {
+                return ["contacts": PMHubStore.shared.pmContacts()]
+            }
             let store = try self.pmStore()
             do {
                 // A native sheet may be changing relay bindings. Do not race its refresh.

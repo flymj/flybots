@@ -24,12 +24,13 @@ import type { VoiceClient } from "./voice-client.ts"
 // On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
 const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
 
-export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamFailure, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded }: {
+export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamFailure, a2aRefreshKey, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded }: {
   windowControl?: ReactNode
   dictation?: ComposerDictation | undefined
   voice?: VoiceClient | undefined
   gateway: WorkspaceGateway
   streamFailure?: { sessionId: string; message: string }
+  a2aRefreshKey?: number
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
   onOpenLocal?: () => void
   onOpenPmLinks?: () => Promise<{ contactId?: string } | void>
@@ -112,6 +113,11 @@ export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamF
     if (!onSecureEnded) return
     return onSecureEnded(() => { api.reloadCredentials(); setSecureRevision(value => value + 1) })
   }, [onSecureEnded, api.reloadCredentials])
+
+  useEffect(() => {
+    if (a2aRefreshKey === undefined || a2aRefreshKey === 0) return
+    api.a2aRetry?.()
+  }, [a2aRefreshKey, api.a2aRetry])
 
   // Automatically recover a broken QCA live stream on focus/online or after a short backoff.
   const streamRetryRef = useRef({ sessionId: "", count: 0 })

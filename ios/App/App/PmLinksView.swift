@@ -284,27 +284,29 @@ import CryptoKit
             List {
                 if !store.notice.isEmpty { Text(store.notice).foregroundStyle(.secondary) }
                 PMHubAccountSection(hub: PMHubStore.shared, onOpen: { finish("hub:\($0)") })
-                Section("Add a PM") {
-                    Button("Scan invitation", systemImage: "qrcode.viewfinder") { Task { add(await scan()) } }
-                    Button("Add from clipboard", systemImage: "doc.on.clipboard") { add(UIPasteboard.general.string) }
-                }
-                Section("Open chat") {
-                    ForEach(store.book.contacts) { contact in
-                        Button { finish(contact.id) } label: {
-                            VStack(alignment: .leading) {
-                                Text(contact.card.name)
-                                Text(contact.pairingLabel(at: PMIdentity.now)).font(.subheadline)
-                                if case .auto = store.book.relay, let bound = contact.boundRelay {
-                                    Text(bound == .work104 ? "104 work network" : "Google Cloud").font(.caption)
+                if !store.book.contacts.isEmpty {
+                    Section("Legacy paired PMs") {
+                        ForEach(store.book.contacts) { contact in
+                            Button { finish(contact.id) } label: {
+                                VStack(alignment: .leading) {
+                                    Text(contact.card.name)
+                                    Text(contact.pairingLabel(at: PMIdentity.now)).font(.subheadline)
+                                    if case .auto = store.book.relay, let bound = contact.boundRelay {
+                                        Text(bound == .work104 ? "104 work network" : "Google Cloud").font(.caption)
+                                    }
+                                    Text(contact.card.fingerprint).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }
-                                Text(contact.card.fingerprint).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                         }
                     }
                 }
-                networkSection
+                DisclosureGroup("高级：手动配对与旧中继") {
+                    Button("Scan invitation", systemImage: "qrcode.viewfinder") { Task { add(await scan()) } }
+                    Button("Add from clipboard", systemImage: "doc.on.clipboard") { add(UIPasteboard.general.string) }
+                    networkSection
+                }
             }
-            .navigationTitle("Agent links")
+            .navigationTitle("账号与设备")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { finish(nil) } }

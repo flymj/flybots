@@ -70,6 +70,7 @@ export interface MobileQcaPlugin {
   a2aHistoryRead(): Promise<{ history: A2aHistoryMap }>
   a2aHistoryWrite(options: { botId: string; snapshot: A2aBotHistorySnapshot }): Promise<void>
   addListener(eventName: "a2aFrame", listenerFunc: (frame: A2aFrame) => void): Promise<PluginListenerHandle>
+  addListener(eventName: "pmHubChanged", listenerFunc: (payload?: Record<string, unknown>) => void): Promise<PluginListenerHandle>
 }
 
 /** The only keys each method may ever send. Anything else never reaches native. */
@@ -188,6 +189,6 @@ export const FlybotsQca: MobileQcaPlugin = {
   notificationState: () => native().notificationState(),
   registerNotifications: () => native().registerNotifications(),
   unregisterNotifications: () => native().unregisterNotifications(),
-  addListener: (eventName: "qcaEvent" | "a2aFrame", listenerFunc: (frame: never) => void) =>
+  addListener: (eventName: "qcaEvent" | "a2aFrame" | "pmHubChanged", listenerFunc: (frame: never) => void) =>
     (native().addListener as unknown as (event: string, fn: (frame: never) => void) => Promise<PluginListenerHandle>)(eventName, listenerFunc),
 }

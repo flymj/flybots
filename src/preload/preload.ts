@@ -3,7 +3,7 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, EVENT_VOICE, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, EVENT_VOICE, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { isTheme, themeAttribute, themeFromArguments, type Theme } from "../shared/theme.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
@@ -219,6 +219,11 @@ const api: FlybotsApi = {
     const wrapped = (_event: IpcRendererEvent, event: VoiceEvent): void => listener(event)
     ipcRenderer.on(EVENT_VOICE, wrapped)
     return () => { ipcRenderer.removeListener(EVENT_VOICE, wrapped) }
+  },
+  onPmHub(listener) {
+    const wrapped = (_event: IpcRendererEvent, snapshot: import("../shared/pm-hub-types.ts").PmHubSnapshot): void => listener(snapshot)
+    ipcRenderer.on(EVENT_PM_HUB, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_PM_HUB, wrapped) }
   },
   listImagegenProviders: (botId) => call(CHANNELS.imagegenList, { botId }),
   addImagegenProvider: (input) => call(CHANNELS.imagegenAdd, input),

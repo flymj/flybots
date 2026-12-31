@@ -14,7 +14,7 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
@@ -1141,9 +1141,49 @@ if (singleInstance) {
       showInvitationQr,
       ...(app.isPackaged ? { beforeSpawn: () => verifyPmHelper(process.resourcesPath) }
         : { helperPath: join(app.getAppPath(), "vendor", "pm-link", "helper.mjs") }) })
-    pmHub = createFlybotsPmHub({ home: userData })
+    pmHub = createFlybotsPmHub({
+      home: userData,
+      listLocalAgents: async () => {
+        try {
+          const rows = await core.registry.call("voxloom", (b) => b.agents())
+          return rows
+            .filter((a) => a.owned !== false && a.kind !== "a2a")
+            .map((a) => ({ agentId: String(a.agentId ?? ""), name: String(a.name ?? "").trim() }))
+            .filter((a) => a.agentId && a.name)
+        } catch {
+          return []
+        }
+      },
+      runLocalAgent: async ({ agentId, message }) => {
+        return await core.registry.call("voxloom", async (b) => {
+          const rows = await b.agents()
+          const owned = rows.filter((a) => a.owned !== false && a.kind !== "a2a")
+          const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
+          if (!target) throw new Error("No local VoxLoom Agent available on this Mac.")
+          const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
+          const started = await b.startRun({ agent: agentRef, input: message, idempotencyKey: crypto.randomUUID() })
+          const deadline = Date.now() + 90_000
+          let run = started
+          while ((run.status === "queued" || run.status === "running") && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 600))
+            run = await b.getRun(started.taskId)
+          }
+          if (run.status === "failed") throw new Error(run.result?.text || "Agent run failed.")
+          return run.result?.text || (run.status === "completed" ? "已完成。" : "仍在后台执行中。")
+        })
+      },
+      onChanged: (snap) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(EVENT_PM_HUB, snap as never)
+        }
+      },
+    })
     // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
-    powerMonitor.on("resume", () => lanPublisher.refresh(true))
+    powerMonitor.on("resume", () => {
+      lanPublisher.refresh(true)
+      void pmHub?.refreshPms().catch(() => undefined)
+      void pmHub?.syncLocalAgents().catch(() => undefined)
+    })
     // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. The one exception is the microphone, for the chat window, while its voice call is open.
     const mayListen = (contents: WebContents | null): boolean => core.voice.active && contents !== null && contents === mainWindow?.webContents && contents.getURL().split("#")[0] === paths.rendererUrl
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {

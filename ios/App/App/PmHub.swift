@@ -142,6 +142,7 @@ enum PMHubError: LocalizedError {
 
 @MainActor final class PMHubStore: ObservableObject {
     static let defaultServerUrl = "https://voxloom.cloud.run"
+    static let didChangeNotification = Notification.Name("FlybotsPMHubDidChange")
     private static let keychainAccount = "pm-hub-v1-session"
 
     static let shared = PMHubStore()
@@ -161,12 +162,35 @@ enum PMHubError: LocalizedError {
     private var token: String = ""
     private var privateKey: Curve25519.KeyAgreement.PrivateKey?
     private var wsTask: URLSessionWebSocketTask?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
     private var pendingRelays: [String: CheckedContinuation<PMHubBox, Error>] = [:]
     private var threads: [String: (messages: [[String: String]], transport: String)] = [:]
 
     private init() {
         loadSession()
-        if loggedIn { connectWebSocket() }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.loggedIn else { return }
+                if !self.connected || self.wsTask == nil {
+                    self.reconnectAttempt = 0
+                    self.connectWebSocket()
+                }
+                await self.refreshPms()
+            }
+        }
+        if loggedIn {
+            connectWebSocket()
+            Task { await refreshPms() }
+        }
+    }
+
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+    }
+
+    private func isSelfPmId(_ pmId: String) -> Bool {
+        pmId == selfPmId || pmId.hasPrefix("\(selfPmId)::")
     }
 
     static func normalizeUrl(_ raw: String) throws -> String {
@@ -275,6 +299,7 @@ enum PMHubError: LocalizedError {
         pms = []
         threads = [:]
         errorMessage = ""
+        notifyChanged()
     }
 
     func refreshPms() async {
@@ -287,12 +312,15 @@ enum PMHubError: LocalizedError {
             struct ListResponse: Codable { let pms: [PMHubPeerEntry] }
             let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
             self.pms = decoded.pms
+            notifyChanged()
         } catch {
             // Keep last known PM list on transient failure.
         }
     }
 
     private func disconnectWebSocket() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
         connected = false
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
@@ -300,6 +328,19 @@ enum PMHubError: LocalizedError {
             cont.resume(throwing: PMHubError.relayOffline)
         }
         pendingRelays.removeAll()
+    }
+
+    private func scheduleReconnect() {
+        guard loggedIn, reconnectTask == nil else { return }
+        let delays: [UInt64] = [2, 4, 8, 15]
+        let seconds = delays[min(reconnectAttempt, delays.count - 1)]
+        reconnectAttempt += 1
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            guard let self, !Task.isCancelled, self.loggedIn, self.wsTask == nil else { return }
+            self.reconnectTask = nil
+            self.connectWebSocket()
+        }
     }
 
     private func connectWebSocket() {
@@ -329,6 +370,8 @@ enum PMHubError: LocalizedError {
                 case .failure:
                     self.connected = false
                     self.wsTask = nil
+                    self.notifyChanged()
+                    self.scheduleReconnect()
                 case .success(let message):
                     if case .string(let text) = message, let data = text.data(using: .utf8) {
                         self.handleWsFrame(data, pubSpki: pubSpki)
@@ -344,6 +387,7 @@ enum PMHubError: LocalizedError {
               let type = obj["type"] as? String else { return }
         if type == "authed" {
             connected = true
+            reconnectAttempt = 0
             if let list = obj["pms"], let listData = try? JSONSerialization.data(withJSONObject: list),
                let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
                 pms = decoded
@@ -357,10 +401,12 @@ enum PMHubError: LocalizedError {
                 "publicKey": pubSpki,
                 "endpoints": [],
             ])
+            notifyChanged()
         } else if type == "pms", let list = obj["pms"],
                   let listData = try? JSONSerialization.data(withJSONObject: list),
                   let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
             pms = decoded
+            notifyChanged()
         } else if type == "relay_reply", let reqId = obj["reqId"] as? String,
                   let boxObj = obj["box"], let boxData = try? JSONSerialization.data(withJSONObject: boxObj),
                   let box = try? JSONDecoder().decode(PMHubBox.self, from: boxData),
@@ -396,6 +442,7 @@ enum PMHubError: LocalizedError {
             var req = URLRequest(url: url, timeoutInterval: 2.5)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "content-type")
+            req.setValue(target.pmId, forHTTPHeaderField: "x-pm-target")
             req.httpBody = boxData
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let http = resp as? HTTPURLResponse, http.statusCode == 200,
@@ -428,7 +475,7 @@ enum PMHubError: LocalizedError {
 
     func pmContacts() -> [PMObject] {
         guard loggedIn else { return [] }
-        return pms.filter { $0.pmId != selfPmId }.map { pm in
+        return pms.filter { !isSelfPmId($0.pmId) }.map { pm in
             [
                 "id": "hub:\(pm.pmId)",
                 "name": pm.name,

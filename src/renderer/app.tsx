@@ -109,6 +109,7 @@ import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import { LIMITS, type AccountHint } from "../shared/ipc.ts"
+import type { PmHubSnapshot } from "../shared/pm-hub-types.ts"
 import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ReleaseUpdateView, ScheduleView, SecureEndedView } from "../shared/model.ts"
 
 /** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
@@ -127,6 +128,7 @@ export function App() {
   const [teamThreads] = useState(() => new ContactThreads())
   const pmLink = window.flybots.pmLink
   const pmHub = window.flybots.pmHub
+  const [pmHubState, setPmHubState] = useState<PmHubSnapshot | null>(null)
   const [startInLinks] = useState(() => !!(pmLink || pmHub) && window.location.hash === "#agent-links")
   const [peopleTab, setPeopleTab] = useState<"contacts" | "teams" | "links">(startInLinks ? "links" : "contacts")
   const [networkSettings, setNetworkSettings] = useState(false)
@@ -187,6 +189,32 @@ export function App() {
   const [state, rawDispatch] = useReducer(appReducer, startInLinks ? { ...initialState, view: "contacts" as const } : initialState)
   const selectedLink = state.view === "linked" ? linkedId : null
   const links = useLinkedAgents(selectedLink, state.view === "contacts" && peopleTab === "links")
+  useEffect(() => {
+    if (!pmHub) return
+    let alive = true
+    const loadPmHub = () => {
+      void pmHub({ op: "status" }).then((r) => {
+        if (alive && r.ok) setPmHubState(r.value)
+      })
+    }
+    loadPmHub()
+    const off = window.flybots.onPmHub?.(() => {
+      loadPmHub()
+      void links.call({ op: "status" }).catch(() => {})
+    })
+    return () => {
+      alive = false
+      off?.()
+    }
+  }, [pmHub, links.call])
+  const pmHubPeerCount = useMemo(() => {
+    if (!pmHubState?.loggedIn) return 0
+    return pmHubState.pms.filter(
+      (p) =>
+        p.pmId !== pmHubState.selfPmId &&
+        !(pmHubState.selfPmId !== "" && p.pmId.startsWith(`${pmHubState.selfPmId}::`)),
+    ).length
+  }, [pmHubState])
   const navigation = useRef(0)
   const dispatch = useCallback((action: AppAction) => {
     if (navigates(action)) navigation.current += 1
@@ -1190,6 +1218,13 @@ export function App() {
         {!selectedLink && state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
         {!selectedLink && state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <div className="sidebar-menu sidebar-foot">
+          {pmHub && (
+            <button type="button" className="row" onClick={() => openLinks()} title="账号登录与跨设备 Agent 同步">
+              <Icon name="users" size={17} />
+              {pmHubState?.loggedIn ? (pmHubState.username || "账号") : "账号登录"}
+              {pmHubPeerCount > 0 && <span className="badge" aria-label={`${pmHubPeerCount} 个在线设备 Agent`}>{pmHubPeerCount}</span>}
+            </button>
+          )}
           <button type="button" className="row qca-back" onClick={() => { void openQca() }} title="离开本机 Agent，去看 Qoder 云端的 Agent">
             <Icon name="cloud" size={17} />Qoder 云端
           </button>
@@ -1227,7 +1262,9 @@ export function App() {
           <header className="ct-toolbar">{peopleTabs}</header>
           <div className="ct-agent-links">
             {pmHub && <PmHubAccountCard onOpenContact={openLinked} />}
-            {pmLink && <PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} />}
+            {pmLink && (pmHub
+              ? <details className="pm-legacy-details"><summary>高级：手动配对与旧中继</summary><PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} /></details>
+              : <PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} />)}
           </div>
         </section>}
         {state.view === "contacts" && peopleTab === "teams" && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),

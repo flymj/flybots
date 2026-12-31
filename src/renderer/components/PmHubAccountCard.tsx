@@ -23,6 +23,15 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const off = window.flybots.onPmHub?.(() => {
+      void load();
+    });
+    return () => {
+      off?.();
+    };
+  }, [load]);
+
   if (!api) return null;
 
   const submit = async (op: "login" | "register") => {
@@ -43,14 +52,17 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
   };
 
   if (snapshot?.loggedIn) {
-    const peers = snapshot.pms.filter((p) => p.pmId !== snapshot.selfPmId);
+    const isSelf = (pmId: string) =>
+      pmId === snapshot.selfPmId ||
+      (snapshot.selfPmId !== "" && pmId.startsWith(`${snapshot.selfPmId}::`));
+    const peers = snapshot.pms.filter((p) => !isSelf(p.pmId));
     return (
       <section className="pm-hub-card" aria-label="Account PMs" style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border, #e5e7eb)", marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div>
             <strong>{snapshot.username} @ {snapshot.serverUrl}</strong>
             <div style={{ fontSize: 12, opacity: 0.75 }}>
-              {snapshot.connected ? "Connected" : "Reconnecting…"} · {peers.length} other PM{peers.length === 1 ? "" : "s"} online
+              {snapshot.connected ? "Connected" : "Reconnecting…"} · {peers.length} other PM{peers.length === 1 ? "" : "s"} online · 自动同步本机 Agent · P2P 端到端加密
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
@@ -92,7 +104,7 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
     <section className="pm-hub-card" aria-label="Account PMs" style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border, #e5e7eb)", marginBottom: 16 }}>
       <h4 style={{ margin: "0 0 6px" }}>Account PM login</h4>
       <p style={{ fontSize: 12, opacity: 0.75, margin: "0 0 10px" }}>
-        Sign in to see every PM on the same account. Messages stay P2P E2E encrypted.
+        登录后自动同步本机 Agent · P2P 端到端加密
       </p>
       {error && <p role="alert" style={{ fontSize: 12, color: "#b91c1c", margin: "0 0 8px" }}>{error}</p>}
       <div style={{ display: "grid", gap: 8 }}>

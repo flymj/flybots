@@ -425,7 +425,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
             setLinksState({ error: error instanceof PmSelectionError ? error.message
               : "Could not open connection settings. Close any open sheet, unlock your device and try again." }))
         }}>
-          <Icon name="inbox" /><span className="account-label">Connection settings</span><Icon name="chevron-right" size={15} />
+          <Icon name="inbox" /><span className="account-label">账号与设备</span><Icon name="chevron-right" size={15} />
         </button>}
         {typeof linksState === "object" && <small role="alert">{linksState.error}</small>}
         {onOpenLocal && (

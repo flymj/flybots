@@ -1,7 +1,7 @@
 // The Capacitor entry: the very same shared workspace, on the native gateway
 // (QCA plus the A2A surface: the vendored client over the native transport).
 import "katex/contrib/copy-tex" // copying a formula copies its LaTeX
-import { useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
@@ -14,8 +14,23 @@ import { MobileAgentMarkdown } from "../qca-ui/MobileAgentMarkdown.tsx"
 
 function MobileRoot() {
   const [streamFailure, setStreamFailure] = useState<StreamFailure | undefined>(undefined)
+  const [pmHubRefreshKey, setPmHubRefreshKey] = useState(0)
   const gatewayRef = useRef<WorkspaceGateway | undefined>(undefined)
   if (gatewayRef.current === undefined) gatewayRef.current = mobileGateway(setStreamFailure)
+  useEffect(() => {
+    let active = true
+    let handle: { remove(): Promise<void> } | undefined
+    void FlybotsQca.addListener("pmHubChanged", () => {
+      if (active) setPmHubRefreshKey(k => k + 1)
+    }).then(h => {
+      if (!active) void h.remove()
+      else handle = h
+    }).catch(() => undefined)
+    return () => {
+      active = false
+      void handle?.remove()
+    }
+  }, [])
   useLayoutEffect(() => {
     const viewport = window.visualViewport
     const root = document.getElementById("root")
@@ -33,7 +48,7 @@ function MobileRoot() {
       viewport.removeEventListener("scroll", fit)
     }
   }, [])
-  return <QcaWorkspace dictation={mobileDictation} voice={mobileVoice} gateway={gatewayRef.current} onOpenPmLinks={() => FlybotsQca.pmLinks()}
+  return <QcaWorkspace dictation={mobileDictation} voice={mobileVoice} gateway={gatewayRef.current} a2aRefreshKey={pmHubRefreshKey} onOpenPmLinks={() => FlybotsQca.pmLinks()}
     {...(streamFailure !== undefined ? { streamFailure } : {})} />
 }
 

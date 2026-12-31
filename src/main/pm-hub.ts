@@ -178,12 +178,26 @@ async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   }
 }
 
+export interface LocalHubAgent {
+  agentId: string;
+  name: string;
+}
+
 export interface FlybotsPmHubOptions {
   home: string;
   name?: string;
   disableDirectListener?: boolean;
   autoConnect?: boolean;
+  listLocalAgents?: () => Promise<LocalHubAgent[]>;
+  runLocalAgent?: (input: { agentId?: string; message: string }) => Promise<string>;
   onChanged?: (snapshot: PmHubSnapshot) => void;
+}
+
+interface RemoteJobRecord {
+  messageId: string;
+  status: "working" | "completed" | "failed";
+  reply?: string;
+  error?: string;
 }
 
 export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
@@ -205,9 +219,18 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
   let lastError: string | undefined;
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let syncTimer: ReturnType<typeof setInterval> | null = null;
   let pms: PmHubPeerEntry[] = [];
+  let primaryPmId = identity.pmId;
+  let selfPmIds = new Set<string>([identity.pmId]);
+  const selfNamesByPmId = new Map<string, string>([[identity.pmId, selfName]]);
+  const incomingJobs = new Map<string, RemoteJobRecord>();
+  const localHistory = new Map<string, Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }>>();
   const pendingRelays = new Map<string, { resolve: (b: EncryptedBox) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   const threadsByPeer = new Map<string, { messages: PmThread["messages"]; transport?: PmHubTransport }>();
+
+  const isSelfPmId = (pmId: string): boolean =>
+    selfPmIds.has(pmId) || pmId === identity.pmId || pmId.startsWith(`${identity.pmId}::`);
 
   const status = (): PmHubSnapshot => ({
     loggedIn: state.session !== null,
@@ -222,9 +245,134 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
 
   const emit = () => options.onChanged?.(status());
 
+  const handleIncomingBox = async (box: EncryptedBox, targetPmId?: string): Promise<EncryptedBox> => {
+    const resolvedTarget = targetPmId && isSelfPmId(targetPmId) ? targetPmId : identity.pmId;
+    const agentId = resolvedTarget.startsWith(`${identity.pmId}::`)
+      ? resolvedTarget.slice(identity.pmId.length + 2)
+      : undefined;
+    const agentName = selfNamesByPmId.get(resolvedTarget) ?? selfName;
+
+    let responsePayload: { ok: boolean; result?: unknown; error?: string };
+    try {
+      const req = openBox<{ method?: string; params?: Record<string, unknown> }>(
+        identity.privateKey,
+        identity.publicKey,
+        box,
+      );
+      const method = req.method ?? "";
+      const params = req.params ?? {};
+
+      if (method === "pm.info") {
+        responsePayload = {
+          ok: true,
+          result: { pmId: resolvedTarget, name: agentName, clientKind: "flybots", hostname: osHostname() },
+        };
+      } else if (method === "pm.history") {
+        const limit = typeof params.limit === "number" ? Math.max(1, Math.min(params.limit, 100)) : 40;
+        const rows = localHistory.get(resolvedTarget) ?? [];
+        responsePayload = { ok: true, result: { messages: rows.slice(-limit) } };
+      } else if (method === "pm.poll") {
+        const messageId = typeof params.messageId === "string" ? params.messageId : "";
+        const job = incomingJobs.get(`${resolvedTarget}::${messageId}`);
+        responsePayload = job
+          ? { ok: true, result: job }
+          : { ok: false, error: "Message not found." };
+      } else if (method === "pm.send") {
+        const messageId = typeof params.messageId === "string" && params.messageId.trim()
+          ? params.messageId.trim()
+          : randomUUID();
+        const jobKey = `${resolvedTarget}::${messageId}`;
+        const text = typeof params.text === "string" ? params.text.trim() : "";
+        if (!text) {
+          responsePayload = { ok: false, error: "Message text is required." };
+        } else {
+          const existing = incomingJobs.get(jobKey);
+          if (existing) {
+            responsePayload = { ok: true, result: existing };
+          } else if (!options.runLocalAgent) {
+            const failedJob: RemoteJobRecord = { messageId, status: "failed", error: "Local agent execution is not configured on this Mac." };
+            incomingJobs.set(jobKey, failedJob);
+            responsePayload = { ok: true, result: failedJob };
+          } else {
+            const job: RemoteJobRecord = { messageId, status: "working" };
+            incomingJobs.set(jobKey, job);
+            const history = localHistory.get(resolvedTarget) ?? [];
+            history.push({ id: messageId, role: "user", text, createdAt: Date.now() });
+            try {
+              const reply = await options.runLocalAgent({ ...(agentId ? { agentId } : {}), message: text });
+              job.status = "completed";
+              job.reply = reply;
+              history.push({ id: `${messageId}:a`, role: "assistant", text: reply, createdAt: Date.now() });
+              if (history.length > 80) history.splice(0, history.length - 80);
+              localHistory.set(resolvedTarget, history);
+            } catch (err) {
+              job.status = "failed";
+              job.error = err instanceof Error ? err.message : String(err);
+              localHistory.set(resolvedTarget, history);
+            }
+            responsePayload = { ok: true, result: job };
+          }
+        }
+      } else {
+        responsePayload = { ok: false, error: `Unsupported RPC method: ${method}` };
+      }
+    } catch (err) {
+      responsePayload = { ok: false, error: err instanceof Error ? err.message : "Failed to decrypt or handle request." };
+    }
+
+    return sealBox(identity.privateKey, resolvedTarget, identity.publicKey, box.fromPublicKey, responsePayload);
+  };
+
+  const syncLocalAgents = async (): Promise<void> => {
+    if (closed || !connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    let agents: LocalHubAgent[] = [];
+    if (options.listLocalAgents) {
+      try {
+        agents = (await options.listLocalAgents()).filter((a) => a.agentId && a.name);
+      } catch {
+        agents = [];
+      }
+    }
+    const entries = agents.length > 0
+      ? agents.slice(0, 24).map((a) => ({
+        pmId: `${identity.pmId}::${a.agentId}`,
+        name: a.name,
+        clientKind: "flybots",
+        hostname: osHostname(),
+        publicKey: identity.publicKey,
+        endpoints: directEndpoints,
+        ...(directPort ? { directPort } : {}),
+      }))
+      : [{
+        pmId: identity.pmId,
+        name: selfName,
+        clientKind: "flybots",
+        hostname: osHostname(),
+        publicKey: identity.publicKey,
+        endpoints: directEndpoints,
+        ...(directPort ? { directPort } : {}),
+      }];
+    const nextIds = new Set<string>([identity.pmId]);
+    selfNamesByPmId.clear();
+    selfNamesByPmId.set(identity.pmId, selfName);
+    for (const entry of entries) {
+      nextIds.add(entry.pmId);
+      selfNamesByPmId.set(entry.pmId, entry.name);
+    }
+    selfPmIds = nextIds;
+    primaryPmId = entries[0]?.pmId ?? identity.pmId;
+    try {
+      ws.send(JSON.stringify({ type: "sync_pms", pms: entries }));
+    } catch {
+      // Ignore closing socket.
+    }
+  };
+
   const stopTransport = () => {
     connected = false;
+    primaryPmId = identity.pmId;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
     for (const [id, p] of pendingRelays) {
       clearTimeout(p.timer);
       p.reject(new Error("PM hub disconnected."));
@@ -256,7 +404,21 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
           chunks.push(c);
         });
         req.on("end", () => {
-          res.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ ok: false }));
+          void (async () => {
+            try {
+              const raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              if (!isBox(raw)) {
+                res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false }));
+                return;
+              }
+              const targetHeader = req.headers["x-pm-target"];
+              const targetPmId = typeof targetHeader === "string" ? targetHeader.trim() : undefined;
+              const replyBox = await handleIncomingBox(raw, targetPmId);
+              res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(replyBox));
+            } catch {
+              res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false }));
+            }
+          })();
         });
       });
       srv.listen(0, "0.0.0.0", () => {
@@ -301,22 +463,44 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         reconnectAttempt = 0;
         lastError = undefined;
         if (Array.isArray(msg.pms)) pms = msg.pms as PmHubPeerEntry[];
-        socket.send(JSON.stringify({
-          type: "register_pm",
-          pmId: identity.pmId,
-          name: selfName,
-          clientKind: "flybots",
-          hostname: osHostname(),
-          publicKey: identity.publicKey,
-          endpoints: directEndpoints,
-          ...(directPort ? { directPort } : {}),
-        }));
+        try {
+          socket.send(JSON.stringify({
+            type: "register_pm",
+            pmId: identity.pmId,
+            name: selfName,
+            clientKind: "flybots",
+            hostname: osHostname(),
+            publicKey: identity.publicKey,
+            endpoints: directEndpoints,
+            ...(directPort ? { directPort } : {}),
+          }));
+        } catch {
+          // Ignore closing socket.
+        }
+        void syncLocalAgents();
+        if (!syncTimer) {
+          syncTimer = setInterval(() => { void syncLocalAgents(); }, 30_000);
+          syncTimer.unref?.();
+        }
         emit();
         return;
       }
       if (msg.type === "pms" && Array.isArray(msg.pms)) {
         pms = msg.pms as PmHubPeerEntry[];
         emit();
+        return;
+      }
+      if (msg.type === "relay") {
+        const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
+        const fromPmId = typeof msg.fromPmId === "string" ? msg.fromPmId : "";
+        const toPmId = typeof msg.toPmId === "string" ? msg.toPmId : undefined;
+        const box = msg.box;
+        if (!reqId || !fromPmId || !isBox(box)) return;
+        void handleIncomingBox(box, toPmId).then((replyBox) => {
+          if (ws === socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: "relay_reply", reqId, toPmId: fromPmId, box: replyBox }));
+          }
+        });
         return;
       }
       if (msg.type === "relay_reply") {
@@ -387,7 +571,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
       target = pms.find((p) => p.pmId === targetPmId);
     }
     if (!target) throw new Error("Target PM is offline or not in your account.");
-    const box = sealBox(identity.privateKey, identity.pmId, identity.publicKey, target.publicKey, { method, params });
+    const box = sealBox(identity.privateKey, primaryPmId, identity.publicKey, target.publicKey, { method, params });
 
     const candidates = [...new Set([
       ...target.endpoints,
@@ -399,7 +583,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
       try {
         const resp = await fetch(`${ep}/p2p/v1/rpc`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-pm-target": target.pmId },
           body: JSON.stringify(box),
           signal: controller.signal,
         });
@@ -436,7 +620,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
   const listAsPmContacts = (): PmContact[] => {
     if (!state.session) return [];
     return pms
-      .filter((p) => p.pmId !== identity.pmId)
+      .filter((p) => !isSelfPmId(p.pmId))
       .map((p): PmContact => ({
         id: `hub:${p.pmId}`,
         name: p.name,
@@ -560,6 +744,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     status,
     command,
     refreshPms,
+    syncLocalAgents,
     listAsPmContacts,
     chat,
     close() {

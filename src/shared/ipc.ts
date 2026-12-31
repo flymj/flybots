@@ -517,6 +517,7 @@ export const EVENT_THEME_CHANGED = "flybots:app.themeChanged"
 export const EVENT_UPDATE_CHANGED = "flybots:updates.changed"
 /** Main to the chat window that has a voice call open: what the realtime model heard, says and asks (`VoiceEvent`). */
 export const EVENT_VOICE = "flybots:voice.event"
+export const EVENT_PM_HUB = "flybots:pm-hub.changed"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -531,6 +532,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_THEME_CHANGED]: ["main", "quick", "secure", "qca"],
   [EVENT_UPDATE_CHANGED]: ["main"],
   [EVENT_VOICE]: ["main"],
+  [EVENT_PM_HUB]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -3875,6 +3877,7 @@ export interface FlybotsApi {
   voiceAnswer(callId: string, askId: string, text: string): Promise<Result<null>>
   stopVoice(callId: string): Promise<Result<null>>
   onVoice(listener: (event: VoiceEvent) => void): () => void
+  onPmHub(listener: (snapshot: import("./pm-hub-types.ts").PmHubSnapshot) => void): () => void
   listImagegenProviders(botId: string): Promise<Result<ImagegenProvidersListOutcome>>
   addImagegenProvider(input: Payloads[typeof CHANNELS.imagegenAdd]): Promise<Result<ImagegenKeyOutcome>>
   updateImagegenProvider(input: Payloads[typeof CHANNELS.imagegenUpdate]): Promise<Result<ImagegenProvidersListOutcome>>
