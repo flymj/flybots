@@ -78,7 +78,7 @@ export interface NoteInput { key: string; at: number; text: string }
 
 const NOTICE_TEXT: Record<string, string> = {
   model_failover: "The main model could not continue; a backup model took over.",
-  model_retry: "The model did not answer; the request was sent again.",
+  model_retry: "模型响应超时或连接中断，正在自动换线重试…",
 }
 
 /** Verbs for tools this app knows by name: [while it runs, once it is done]. Anything else is named as the Agent names it. */

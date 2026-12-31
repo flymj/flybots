@@ -14,6 +14,7 @@ export interface FailureDescription {
   title: string
   fix?: string
   resumable?: true
+  continueLabel?: string
 }
 
 const STORAGE_ERROR_RE = /\b(SQLITE_[A-Z0-9_]+|EACCES|EPERM|EROFS|ENOSPC|EINVAL|EOPNOTSUPP|workspace_binding_invalid|workspace_binding_conflict)\b/
@@ -51,7 +52,9 @@ function describeModelFailure(failure: Failure): FailureDescription | null {
   if (/\bHTTP 429\b|\b(rate_limit_error|rate_limited|insufficient_quota)\b/i.test(combined)) {
     return {
       title: `访问模型失败：触发请求限流或余额/额度不足${detail}。`,
-      fix: "请稍候重试、检查模型服务商余额与配额，或在 设置 → 模型 中切换其他模型。",
+      fix: "已保留本轮已完成进度，可稍候点击下方“稍后重试”接着处理；如反复出现，请检查模型服务商余额与配额，或在 设置 → 模型 中切换其他模型。",
+      resumable: true,
+      continueLabel: "稍后重试",
     }
   }
   if (/\bHTTP (400|422)\b|\binvalid_request_error\b/i.test(combined)) {
@@ -63,19 +66,27 @@ function describeModelFailure(failure: Failure): FailureDescription | null {
   if (/\bHTTP (500|502|503|504|529)\b|\b(overloaded_error|internal_server_error|server_error)\b/i.test(combined)) {
     return {
       title: `访问模型失败：上游模型服务暂时异常或过载${detail}。`,
-      fix: "上游模型服务暂时不可用，请稍候重试，或在 设置 → 模型 中切换其他模型。",
+      fix: "已保留本轮已完成进度，上游模型服务暂时不可用，可点击下方“继续重试”接着处理，或在 设置 → 模型 中切换其他模型。",
+      resumable: true,
+      continueLabel: "继续重试",
     }
   }
-  if (/空闲超时|\b(ETIMEDOUT|provider_timeout|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|TimeoutError)\b/i.test(combined)) {
+  if (/空闲超时|等待模型响应超时|\b(ETIMEDOUT|provider_timeout|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|TimeoutError)\b/i.test(combined)) {
     return {
       title: `访问模型超时：模型服务长时间未响应${detail}。`,
-      fix: "请检查网络连通性、代理设置（设置 → 分享与网络）或稍候重试。",
+      fix: "已保留本轮已完成进度，可点击下方“继续重试”接着处理；如反复超时，请检查网络连通性或代理设置（设置 → 分享与网络）。",
+      resumable: true,
+      continueLabel: "继续重试",
     }
   }
   if (/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|CERT_[A-Z0-9_]+|ERR_TLS_[A-Z0-9_]+|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i.test(combined)) {
+    const transient = /\b(ECONNRESET|EPIPE|UND_ERR_SOCKET|EAI_AGAIN)\b/i.test(combined)
     return {
       title: `无法连接到模型服务${detail}。`,
-      fix: "请检查 设置 → 模型 中的 Base URL 是否可达，以及网络、TLS 证书或代理设置（设置 → 分享与网络）。",
+      fix: transient
+        ? "已保留本轮已完成进度，可点击下方“继续重试”接着处理；如反复出现，请检查 设置 → 模型 中的 Base URL 以及网络/代理设置（设置 → 分享与网络）。"
+        : "请检查 设置 → 模型 中的 Base URL 是否可达，以及网络、TLS 证书或代理设置（设置 → 分享与网络）。",
+      ...(transient ? { resumable: true as const, continueLabel: "继续重试" } : {}),
     }
   }
   if (line !== undefined) {
@@ -207,6 +218,25 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
         fix: "可点击“继续补完”或回复“继续”接着处理。",
         resumable: true,
       }
+    case "provider_timeout":
+    case "provider_transport_error":
+    case "provider_stream_failed": {
+      const modelFailure = describeModelFailure(failure)
+      if (modelFailure !== null && modelFailure.resumable === true) return modelFailure
+      const label = failure.reasonCode === "provider_timeout"
+        ? "等待模型响应超时"
+        : failure.reasonCode === "provider_transport_error"
+          ? "模型网络连接中断"
+          : "模型输出流中断"
+      const rawLine = failure.modelFailureLine?.trim()
+      const detail = rawLine ? `（${rawLine.slice(0, 200)}）` : ""
+      return {
+        title: `${label}${detail}。`,
+        fix: "已保留本轮已完成进度，可点击下方“继续重试”接着处理；如反复出现，请检查网络连通性或代理设置（设置 → 分享与网络）。",
+        resumable: true,
+        continueLabel: "继续重试",
+      }
+    }
     default: break
   }
   const modelFailure = describeModelFailure(failure)
@@ -228,11 +258,17 @@ export function savedDraftPathOfTurn(turn: Turn): string | null {
   return null
 }
 
+const RETRYABLE_MODEL_FAILURE_RE = /空闲超时|等待模型响应超时|\b(ETIMEDOUT|provider_timeout|provider_transport_error|provider_stream_failed|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|TimeoutError|HTTP (?:429|500|502|503|504|529)|overloaded_error|internal_server_error|server_error|rate_limit_error|rate_limited|ECONNRESET|EPIPE|UND_ERR_SOCKET|EAI_AGAIN)\b/i
+
 /** Builds a clear continuation prompt referencing the saved partial draft when present. */
 export function continuePromptForTurn(turn: Turn): string {
   const saved = savedDraftPathOfTurn(turn)
   if (saved !== null) {
     return `请读取工作区已保存的草稿 \`${saved}\`，基于其中内容继续核实并补完剩余未确认项，完成后给出完整结论。`
+  }
+  const combined = `${turn.failure?.reasonCode ?? ""} ${turn.failure?.modelFailureLine ?? ""}`
+  if (RETRYABLE_MODEL_FAILURE_RE.test(combined)) {
+    return "上一轮等待模型响应超时或连接中断。请直接基于前面已经读取和执行的结果继续完成剩余任务，不要重复已完成的读取步骤。"
   }
   return "请基于上一轮已完成的草稿和未确认项，继续核实并补完剩余部分。"
 }

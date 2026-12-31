@@ -362,7 +362,7 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
           {failure.fix !== undefined && <pre className="command">{failure.fix}</pre>}
           {canContinue && (
             <div className="choices">
-              <button type="button" className="primary" disabled={busy} onClick={() => onContinue(continuePromptForTurn(turn))}>继续补完</button>
+              <button type="button" className="primary" disabled={busy} onClick={() => onContinue(continuePromptForTurn(turn))}>{failure.continueLabel ?? "继续补完"}</button>
             </div>
           )}
         </div>

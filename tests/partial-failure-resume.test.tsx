@@ -110,4 +110,56 @@ describe("partial failure summary & resume UX", () => {
     expect(html).toContain("部分结论未完成核实")
     expect(html).toContain("继续补完")
   })
+
+  test("timeout, 5xx, 429 and transient disconnect failures are resumable with retry labels and prompts", () => {
+    const cases: Array<{ failure: { code: "failed"; reasonCode?: string; modelFailureLine?: string }; label: string }> = [
+      { failure: { code: "failed", reasonCode: "provider_timeout" }, label: "继续重试" },
+      { failure: { code: "failed", reasonCode: "provider_transport_error" }, label: "继续重试" },
+      { failure: { code: "failed", reasonCode: "provider_stream_failed" }, label: "继续重试" },
+      { failure: { code: "failed", modelFailureLine: "等待模型响应超时：运行时 TimeoutError @30.0s，0 token（已重试 2 次）" }, label: "继续重试" },
+      { failure: { code: "failed", modelFailureLine: "模型服务返回 HTTP 502（已重试 1 次）" }, label: "继续重试" },
+      { failure: { code: "failed", modelFailureLine: "模型服务返回 HTTP 429（rate_limit_error；已重试 1 次）" }, label: "稍后重试" },
+      { failure: { code: "failed", modelFailureLine: "模型流中断：本地代理 ECONNRESET @12.0s，0 token（已重试 2 次）" }, label: "继续重试" },
+    ]
+    for (const item of cases) {
+      const d = describeFailure(item.failure, null)
+      expect(d.resumable).toBe(true)
+      expect(d.continueLabel).toBe(item.label)
+      const state = chatReducer(emptyChat, { type: "sending", key: "k", input: "读取并总结" })
+      const withRun = chatReducer(state, { type: "started", key: "k", run: makeRun({ status: "running" }) })
+      const failed = chatReducer(withRun, {
+        type: "event",
+        runId: "run-1",
+        event: {
+          readSeq: 1,
+          at: 1_500,
+          event: {
+            kind: "terminal",
+            code: "failed",
+            ...(item.failure.reasonCode ? { reasonCode: item.failure.reasonCode } : {}),
+            ...(item.failure.modelFailureLine ? { modelFailureLine: item.failure.modelFailureLine } : {}),
+          },
+        },
+      })
+      const turn = failed.turns[0]!
+      expect(continuePromptForTurn(turn)).toContain("不要重复已完成的读取步骤")
+      const html = renderToStaticMarkup(
+        <Chat
+          chat={failed}
+          agentName="M5观察员"
+          agentIcon={builtinAgentIcon(undefined, "o/m5")}
+          status={null}
+          busyKeys={new Set()}
+          actions={actions}
+          onContinue={() => undefined}
+        />,
+      )
+      expect(html).toContain(item.label)
+    }
+  })
+
+  test("auth errors (401) remain non-resumable", () => {
+    const d = describeFailure({ code: "failed", modelFailureLine: "模型服务返回 HTTP 401（invalid_api_key；未重试）" }, null)
+    expect(d.resumable).toBeUndefined()
+  })
 })
