@@ -74,7 +74,7 @@ export function PmConversation({ gateway, contactId, name, voice, onBack }: { ga
         setSnapshot(next)
       }
     })
-    void (async () => { if (await perform({ op: "open", contactId })) await perform({ op: "refresh", contactId }, true) })()
+    void (async () => { if (await perform({ op: "open", contactId }) && !isHub) await perform({ op: "refresh", contactId }, true) })()
     const focus = () => { if (document.visibilityState === "visible") void perform({ op: "refresh", contactId }, true) }
     document.addEventListener("visibilitychange", focus)
     return () => {
@@ -84,13 +84,13 @@ export function PmConversation({ gateway, contactId, name, voice, onBack }: { ga
       unsubscribe?.()
       document.removeEventListener("visibilitychange", focus)
     }
-  }, [gateway, contactId, perform])
+  }, [gateway, contactId, isHub, perform])
 
   useEffect(() => {
-    const intervalMs = activeHubWork ? 1500 : 6000
+    if (activeHubWork) return
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void perform({ op: "refresh", contactId }, true)
-    }, intervalMs)
+    }, 6000)
     return () => clearInterval(timer)
   }, [contactId, perform, activeHubWork])
 
@@ -208,6 +208,12 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
   const draftKey = reply ? JSON.stringify([reply.id, question]) : ""
   const [drafts, setDrafts] = useState(new Map<string, string>())
   const draft = writable ? drafts.get(draftKey) ?? "" : ""
+  const renderedDraftRef = useRef(draft)
+  const draftRef = useRef(draft)
+  if (renderedDraftRef.current !== draft) {
+    renderedDraftRef.current = draft
+    draftRef.current = draft
+  }
   const retries = useRef(new Map<string, { text: string; submission: string }>())
   const field = useRef<HTMLTextAreaElement>(null)
   const scroll = useTimeline(contactId, snapshot)
@@ -269,8 +275,10 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
   const voiceActive = voiceUi.call !== null && voiceUi.call.phase !== "ended"
   const send = () => {
     if (!enabled) return
-    const text = draft.trim()
+    const text = draftRef.current.trim()
+    if (!text) return
     if (isHub) {
+      draftRef.current = ""
       const submission = crypto.randomUUID()
       // Instant native feel: clear composer and append optimistic bubble before awaiting native bridge.
       setDrafts(current => {
@@ -283,7 +291,9 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
         { id: submission, role: "ROLE_USER", text, delivery: peerOffline ? "queued" : "sending" },
       ])
       scroll.jump()
-      void perform({ op: "send", contactId, text, submission }, true)
+      void perform({ op: "send", contactId, text, submission }, true).finally(() => {
+        setOptimistic(current => current.filter(m => m.id !== submission))
+      })
       return
     }
     void (async () => {
@@ -437,6 +447,7 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
               value={draft} disabled={!isHub && (!active || !writable)}
               onChange={event => {
                 const value = event.target.value
+                draftRef.current = value
                 setDrafts(previous => new Map(previous).set(draftKey, value))
               }}
               onKeyDown={event => {

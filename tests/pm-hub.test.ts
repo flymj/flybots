@@ -222,4 +222,145 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
       expect(() => parsers[channel]({ op: "open", contactId: "hub:../evil" })).toThrow();
     }
   });
+
+  test.skipIf(!aeriePmHubPath)("maps local VoxLoom taskId history rows back to client messageId and deduplicates refresh against server-generated IDs", async () => {
+    const {
+      generateKeyPair,
+      hubLogin,
+      PmHubClient,
+      startPmHubServer,
+    } = await import(aeriePmHubPath!);
+
+    const hub = startPmHubServer({ host: "127.0.0.1", port: 0, dbPath: ":memory:" });
+    cleanups.push(() => hub.close());
+
+    const macDir = mkdtempSync(join(tmpdir(), "flybots-pm-hub-mac-"));
+    cleanups.push(() => rmSync(macDir, { recursive: true, force: true }));
+
+    // 1. Server side (Mac): startLocalAgentRun returns a VoxLoom taskId ("run_999")
+    // while readLocalAgentHistory emits `${taskId}:u` / `${taskId}:a`.
+    let macDone = false;
+    let macStarts = 0;
+    const mac = createFlybotsPmHub({
+      home: macDir,
+      name: "Mac-Canonical",
+      autoConnect: false,
+      startLocalAgentRun: async () => {
+        macStarts += 1;
+        return { taskId: `run_${macStarts}` };
+      },
+      pollLocalAgentRun: async () => macDone
+        ? {
+          status: "completed",
+          reply: "Mac reply",
+          trace: [{ id: "t1", kind: "tool", label: "search", status: "done", at: 20 }],
+        }
+        : {
+          status: "working",
+          partialReply: "Thinking…",
+          trace: [{ id: "t1", kind: "tool", label: "search", status: "running", at: 10 }],
+        },
+      readLocalAgentHistory: async () => macStarts === 0
+        ? []
+        : [
+          { id: "run_1:u", role: "user", text: "你好", createdAt: 10 },
+          ...(macDone ? [{ id: "run_1:a", role: "assistant" as const, text: "Mac reply", createdAt: 20 }] : []),
+        ],
+    });
+    cleanups.push(() => mac.close());
+    await mac.command({ op: "register", serverUrl: hub.origin, username: "bob", password: "password123" });
+
+    // 2. Peer side: simulate an older Mac / Aerie peer whose pm.history returns
+    // server-generated IDs ("srv_1:u", "srv_1:a") that differ from client submission UUIDs.
+    const peerAuth = await hubLogin(hub.origin, "bob", "password123");
+    let remoteTurn = 0;
+    let remoteCompleted = false;
+    const remoteHistory: Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }> = [];
+    const peer = new PmHubClient({
+      serverUrl: hub.origin,
+      username: peerAuth.username,
+      token: peerAuth.token,
+      identity: { pmId: "pm_bob_remote", ...generateKeyPair() },
+      name: "Remote-Server-Ids",
+      clientKind: "desktop",
+      disableDirectListener: true,
+      onRpc: async (method: string, params: Record<string, unknown>) => {
+        if (method === "pm.history") return { messages: [...remoteHistory] };
+        if (method === "pm.send") {
+          remoteTurn += 1;
+          remoteCompleted = false;
+          remoteHistory.push({ id: `srv_${remoteTurn}:u`, role: "user", text: String(params.text ?? ""), createdAt: remoteTurn * 10 });
+          return { messageId: params.messageId, status: "working", trace: [{ id: "s1", kind: "status", label: "Running", status: "running", at: 1 }] };
+        }
+        if (method === "pm.poll") {
+          if (!remoteCompleted) {
+            return { messageId: params.messageId, status: "working", trace: [{ id: "s1", kind: "status", label: "Running", status: "running", at: 1 }] };
+          }
+          return {
+            messageId: params.messageId,
+            status: "completed",
+            reply: `Reply ${remoteTurn}`,
+            trace: [{ id: "s1", kind: "status", label: "Running", status: "done", at: 2 }],
+          };
+        }
+        return {};
+      },
+    });
+    cleanups.push(() => peer.close());
+    await peer.waitConnected();
+
+    const deadline = Date.now() + 2_000;
+    while (
+      (!peer.status().pms.some((p: { pmId: string }) => p.pmId === mac.status().selfPmId)
+        || !mac.listAsPmContacts().some((c) => c.id === "hub:pm_bob_remote"))
+      && Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    // Verify Mac server canonicalizes `run_1:u` -> `client_sub_1` and `run_1:a` -> `client_sub_1:a`.
+    const sentToMac = await peer.sendToPeer(mac.status().selfPmId, "你好", "client_sub_1");
+    expect(sentToMac.result.status).toBe("working");
+    expect((sentToMac.result as Record<string, unknown>).taskId).toBe("run_1");
+    const histWhileWorking = await peer.fetchPeerHistory(mac.status().selfPmId, 40);
+    expect(histWhileWorking.result.messages.map((m: { id: string }) => m.id)).toEqual(["client_sub_1"]);
+
+    macDone = true;
+    await peer.pollPeer(mac.status().selfPmId, "client_sub_1");
+    const histAfterDone = await peer.fetchPeerHistory(mac.status().selfPmId, 40);
+    expect(histAfterDone.result.messages.map((m: { id: string }) => m.id)).toEqual(["client_sub_1", "client_sub_1:a"]);
+
+    // Verify client-side deduplication even when remote peer emits server-only IDs (`srv_1:u` / `srv_1:a`).
+    const sendSnap = await mac.chat({ op: "send", contactId: "hub:pm_bob_remote", text: "继续", submission: "sub_turn_1" });
+    expect(sendSnap.conversation?.threads[0]?.messages.filter((m) => m.role === "ROLE_USER")).toHaveLength(1);
+
+    // Refresh while working: must NOT show both `srv_1:u` and `sub_turn_1`.
+    const midRefresh = await mac.chat({ op: "refresh", contactId: "hub:pm_bob_remote" });
+    expect(midRefresh.conversation?.threads[0]?.messages.filter((m) => m.role === "ROLE_USER")).toHaveLength(1);
+
+    // Remote completes and history already includes `srv_1:a` BEFORE poll completes.
+    remoteCompleted = true;
+    remoteHistory.push({ id: "srv_1:a", role: "assistant", text: "Reply 1", createdAt: 15 });
+    const prePollRefresh = await mac.chat({ op: "refresh", contactId: "hub:pm_bob_remote" });
+    expect(prePollRefresh.conversation?.threads[0]?.messages.filter((m) => m.role === "ROLE_USER")).toHaveLength(1);
+
+    // Wait for mac's background poll loop to settle.
+    const pollDeadline = Date.now() + 3_000;
+    while (Date.now() < pollDeadline) {
+      const check = await mac.chat({ op: "refresh", contactId: "hub:pm_bob_remote" });
+      if (check.conversation?.threads[0]?.state === "COMPLETED") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const finalSnap = await mac.chat({ op: "refresh", contactId: "hub:pm_bob_remote" });
+    const finalMsgs = finalSnap.conversation?.threads[0]?.messages ?? [];
+    expect(finalMsgs.filter((m) => m.role === "ROLE_USER")).toHaveLength(1);
+    expect(finalMsgs.filter((m) => m.role === "ROLE_AGENT")).toHaveLength(1);
+    expect(finalMsgs.find((m) => m.role === "ROLE_AGENT")?.trace?.[0]?.label).toBe("Running");
+
+    // Sending the exact same text ("继续") a second time must keep 2 user messages (never over-dedup).
+    const secondSend = await mac.chat({ op: "send", contactId: "hub:pm_bob_remote", text: "继续", submission: "sub_turn_2" });
+    expect(secondSend.conversation?.threads[0]?.messages.filter((m) => m.role === "ROLE_USER")).toHaveLength(2);
+    const secondMidRefresh = await mac.chat({ op: "refresh", contactId: "hub:pm_bob_remote" });
+    expect(secondMidRefresh.conversation?.threads[0]?.messages.filter((m) => m.role === "ROLE_USER")).toHaveLength(2);
+  });
 });

@@ -36,7 +36,8 @@ private struct PMHubBox: Codable {
     let ciphertext: String
 }
 
-private struct PMHubTraceItem {
+// MARK: - PMHubReconciler (pure)
+struct PMHubTraceItem: Equatable {
     let id: String
     let kind: String
     let label: String
@@ -74,7 +75,7 @@ private struct PMHubTraceItem {
     }
 }
 
-private struct PMHubChatMsg {
+struct PMHubChatMsg: Equatable {
     var id: String
     var role: String
     var text: String
@@ -95,23 +96,226 @@ private struct PMHubChatMsg {
     }
 }
 
-private struct PMHubQueuedSend: Codable, Equatable {
+struct PMHubQueuedSend: Codable, Equatable {
     let submission: String
     let text: String
     let enqueuedAt: Double
 }
 
-private struct PMHubThreadState {
+struct PMHubPendingTrace {
+    let afterUserId: String?
+    let text: String
+    let trace: [PMHubTraceItem]
+}
+
+struct PMHubThreadState {
     var messages: [PMHubChatMsg] = []
     var queue: [PMHubQueuedSend] = []
     var transport: String = ""
     var notice: String = ""
     var lastSentAt: Date?
     var activeMessageId: String?
+    var activeTaskId: String?
+    var activeAcceptedByPeer: Bool = false
+    var activeBaselineIds: Set<String>?
+    var activeMatchedRemoteUserId: String?
     var activeTrace: [PMHubTraceItem] = []
     var partialReply: String = ""
+    var replyTraces: [String: [PMHubTraceItem]] = [:]
+    var pendingTraces: [PMHubPendingTrace] = []
+    var remoteUserIdBySubmission: [String: String] = [:]
     var workerRunning: Bool = false
 }
+
+enum PMHubReconciler {
+    static func beginActiveTurn(_ state: inout PMHubThreadState, submission: String) {
+        let queuedIds = Set(state.queue.map { $0.submission })
+        state.activeMessageId = submission
+        state.activeTaskId = nil
+        state.activeAcceptedByPeer = false
+        state.activeMatchedRemoteUserId = state.remoteUserIdBySubmission[submission]
+        state.activeBaselineIds = Set(
+            state.messages
+                .filter { $0.id != submission && $0.id != state.activeMatchedRemoteUserId && !queuedIds.contains($0.id) }
+                .map { $0.id }
+        )
+        state.activeTrace = []
+        state.partialReply = ""
+        state.notice = ""
+    }
+
+    static func resetActiveTurn(_ state: inout PMHubThreadState) {
+        state.activeMessageId = nil
+        state.activeTaskId = nil
+        state.activeAcceptedByPeer = false
+        state.activeBaselineIds = nil
+        state.activeMatchedRemoteUserId = nil
+        state.activeTrace = []
+        state.partialReply = ""
+    }
+
+    static func isActiveUserMessage(_ state: PMHubThreadState, messageId: String, submission: String) -> Bool {
+        if messageId == submission { return true }
+        if let matched = state.activeMatchedRemoteUserId, messageId == matched { return true }
+        if let mapped = state.remoteUserIdBySubmission[submission], messageId == mapped { return true }
+        if let taskId = state.activeTaskId, messageId == "\(taskId):u" { return true }
+        return false
+    }
+
+    static func mergeHistory(_ state: inout PMHubThreadState, remote mapped: [PMHubChatMsg]) {
+        let existingById = Dictionary(state.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, second in second })
+        var merged: [PMHubChatMsg] = mapped.enumerated().map { idx, m in
+            if let oldTrace = existingById[m.id]?.trace, !oldTrace.isEmpty {
+                return PMHubChatMsg(id: m.id, role: m.role, text: m.text, delivery: m.delivery, error: m.error, trace: oldTrace)
+            }
+            if let savedTrace = state.replyTraces[m.id], !savedTrace.isEmpty {
+                return PMHubChatMsg(id: m.id, role: m.role, text: m.text, delivery: m.delivery, error: m.error, trace: savedTrace)
+            }
+            if m.role == "ROLE_AGENT" {
+                let prevUserId = idx > 0 && mapped[idx - 1].role == "ROLE_USER" ? mapped[idx - 1].id : nil
+                let trimmed = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let pendingIdx = state.pendingTraces.firstIndex(where: { pending in
+                    pending.text == trimmed && (pending.afterUserId == nil || prevUserId == nil || pending.afterUserId == prevUserId)
+                }) {
+                    let matchedTrace = state.pendingTraces.remove(at: pendingIdx).trace
+                    state.replyTraces[m.id] = matchedTrace
+                    return PMHubChatMsg(id: m.id, role: m.role, text: m.text, delivery: m.delivery, error: m.error, trace: matchedTrace)
+                }
+            }
+            return m
+        }
+
+        if let activeId = state.activeMessageId {
+            let activeLocal = state.messages.first(where: { isActiveUserMessage(state, messageId: $0.id, submission: activeId) })
+            var matchIdx = merged.firstIndex(where: { isActiveUserMessage(state, messageId: $0.id, submission: activeId) })
+            if matchIdx == nil, state.activeAcceptedByPeer, let activeLocal {
+                let expectedText = activeLocal.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let baseline = state.activeBaselineIds
+                matchIdx = merged.firstIndex(where: { msg in
+                    msg.role == "ROLE_USER"
+                        && (baseline == nil || !baseline!.contains(msg.id))
+                        && msg.text.trimmingCharacters(in: .whitespacesAndNewlines) == expectedText
+                })
+            }
+            if let idx = matchIdx {
+                let matchedId = merged[idx].id
+                state.activeMatchedRemoteUserId = matchedId
+                state.remoteUserIdBySubmission[activeId] = matchedId
+                if let delivery = activeLocal?.delivery, delivery == "sending" || delivery == "working" {
+                    merged[idx].delivery = delivery
+                }
+            } else if let activeLocal {
+                merged.append(activeLocal)
+            }
+        }
+
+        var seen = Set(merged.map { $0.id })
+        for q in state.queue {
+            let mappedId = state.remoteUserIdBySubmission[q.submission]
+            if seen.contains(q.submission) || (mappedId != nil && seen.contains(mappedId!)) {
+                continue
+            }
+            if let existing = existingById[q.submission] {
+                merged.append(existing)
+            } else {
+                merged.append(PMHubChatMsg(id: q.submission, role: "ROLE_USER", text: q.text, delivery: "queued"))
+            }
+            seen.insert(q.submission)
+        }
+        state.messages = merged
+    }
+
+    static func completeTurn(
+        _ state: inout PMHubThreadState,
+        submission: String,
+        reply: String,
+        rawTrace: [PMHubTraceItem]
+    ) {
+        let finalTraceSource = rawTrace.isEmpty ? state.activeTrace : rawTrace
+        let finalTrace = finalTraceSource.map { t in
+            PMHubTraceItem(id: t.id, kind: t.kind, label: t.label, detail: t.detail, status: t.status == "running" ? "done" : t.status, at: t.at)
+        }
+        let queuedIds = Set(state.queue.map { $0.submission })
+        var userIdx = state.messages.firstIndex(where: { isActiveUserMessage(state, messageId: $0.id, submission: submission) })
+        if let idx = userIdx {
+            let matchedId = state.messages[idx].id
+            state.messages = state.messages.enumerated().compactMap { i, msg in
+                if i != idx && isActiveUserMessage(state, messageId: msg.id, submission: submission) { return nil }
+                if msg.id == matchedId {
+                    return PMHubChatMsg(id: msg.id, role: msg.role, text: msg.text, delivery: "sent", error: nil, trace: msg.trace)
+                }
+                return msg
+            }
+            userIdx = state.messages.firstIndex(where: { $0.id == matchedId })
+        }
+
+        let matchedUserId = userIdx.map { state.messages[$0].id } ?? state.activeMatchedRemoteUserId
+        let derivedReplyId: String
+        if let matchedUserId, matchedUserId.hasSuffix(":u") {
+            derivedReplyId = "\(matchedUserId.dropLast(2)):a"
+        } else if let taskId = state.activeTaskId, !taskId.isEmpty {
+            derivedReplyId = "\(taskId):a"
+        } else {
+            derivedReplyId = "\(submission):a"
+        }
+
+        var candidateReplyIds: Set<String> = ["\(submission):a", derivedReplyId]
+        if let taskId = state.activeTaskId, !taskId.isEmpty {
+            candidateReplyIds.insert("\(taskId):a")
+        }
+        let trimmedReply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let existingReplyIdx = state.messages.enumerated().first(where: { idx, msg in
+            if candidateReplyIds.contains(msg.id) { return true }
+            if let uIdx = userIdx, idx > uIdx, msg.role == "ROLE_AGENT",
+               msg.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedReply {
+                return true
+            }
+            return false
+        })?.offset
+
+        func saveTrace(_ ids: [String]) {
+            guard !finalTrace.isEmpty else { return }
+            for id in ids where !id.isEmpty {
+                state.replyTraces[id] = finalTrace
+            }
+            if state.replyTraces.count > 120 {
+                state.replyTraces = Dictionary(uniqueKeysWithValues: Array(state.replyTraces.suffix(80)))
+            }
+            if !trimmedReply.isEmpty {
+                state.pendingTraces.append(PMHubPendingTrace(afterUserId: matchedUserId, text: trimmedReply, trace: finalTrace))
+                if state.pendingTraces.count > 40 {
+                    state.pendingTraces.removeFirst(state.pendingTraces.count - 40)
+                }
+            }
+        }
+
+        if let replyIdx = existingReplyIdx {
+            if !finalTrace.isEmpty {
+                state.messages[replyIdx].trace = finalTrace
+                saveTrace([state.messages[replyIdx].id, "\(submission):a", derivedReplyId, state.activeTaskId.map { "\($0):a" } ?? ""])
+            }
+        } else {
+            let replyMsg = PMHubChatMsg(
+                id: derivedReplyId,
+                role: "ROLE_AGENT",
+                text: reply,
+                delivery: nil,
+                error: nil,
+                trace: finalTrace.isEmpty ? nil : finalTrace
+            )
+            if let firstQueued = state.messages.firstIndex(where: { queuedIds.contains($0.id) }) {
+                state.messages.insert(replyMsg, at: firstQueued)
+            } else {
+                state.messages.append(replyMsg)
+            }
+            saveTrace([derivedReplyId, "\(submission):a", state.activeTaskId.map { "\($0):a" } ?? ""])
+        }
+        state.remoteUserIdBySubmission.removeValue(forKey: submission)
+        state.lastSentAt = Date()
+    }
+}
+// MARK: - End PMHubReconciler
 
 enum PMHubCrypto {
     // Fixed 12-byte ASN.1 DER SPKI header for raw 32-byte X25519 public keys.
@@ -948,11 +1152,8 @@ enum PMHubError: LocalizedError {
                 }
 
                 let item = cur.queue.removeFirst()
-                cur.activeMessageId = item.submission
-                cur.activeTrace = []
-                cur.partialReply = ""
-                cur.notice = ""
-                if let idx = cur.messages.firstIndex(where: { $0.id == item.submission }) {
+                PMHubReconciler.beginActiveTurn(&cur, submission: item.submission)
+                if let idx = cur.messages.firstIndex(where: { PMHubReconciler.isActiveUserMessage(cur, messageId: $0.id, submission: item.submission) }) {
                     cur.messages[idx].delivery = "sending"
                     cur.messages[idx].error = nil
                 }
@@ -965,11 +1166,14 @@ enum PMHubError: LocalizedError {
                     var st = self.threads[pmId] ?? PMHubThreadState()
                     st.transport = res.transport
                     st.lastSentAt = Date()
+                    if let tid = res.result["taskId"] as? String, !tid.isEmpty { st.activeTaskId = tid }
+                    let initialStatus = (res.result["status"] as? String) ?? ""
+                    if initialStatus == "working" || initialStatus == "completed" { st.activeAcceptedByPeer = true }
                     let initialTrace = PMHubTraceItem.parseList(res.result["trace"])
                     if !initialTrace.isEmpty { st.activeTrace = initialTrace }
                     if let partial = res.result["partialReply"] as? String { st.partialReply = partial }
-                    if (res.result["status"] as? String) == "working" {
-                        if let idx = st.messages.firstIndex(where: { $0.id == item.submission }) {
+                    if initialStatus == "working" {
+                        if let idx = st.messages.firstIndex(where: { PMHubReconciler.isActiveUserMessage(st, messageId: $0.id, submission: item.submission) }) {
                             st.messages[idx].delivery = "working"
                         }
                     }
@@ -987,6 +1191,7 @@ enum PMHubError: LocalizedError {
                             var pollState = self.threads[pmId] ?? PMHubThreadState()
                             pollState.transport = res.transport
                             pollState.notice = ""
+                            if let tid = res.result["taskId"] as? String, !tid.isEmpty { pollState.activeTaskId = tid }
                             let parsedTrace = PMHubTraceItem.parseList(res.result["trace"])
                             if !parsedTrace.isEmpty { pollState.activeTrace = parsedTrace }
                             if let partial = res.result["partialReply"] as? String { pollState.partialReply = partial }
@@ -1006,48 +1211,35 @@ enum PMHubError: LocalizedError {
                     }
 
                     var done = self.threads[pmId] ?? PMHubThreadState()
+                    if let tid = res.result["taskId"] as? String, !tid.isEmpty { done.activeTaskId = tid }
                     let statusStr = (res.result["status"] as? String) ?? ""
                     if statusStr == "failed" {
                         let errMsg = (res.result["error"] as? String) ?? "Remote PM failed to answer."
-                        if let idx = done.messages.firstIndex(where: { $0.id == item.submission }) {
+                        if let idx = done.messages.firstIndex(where: { PMHubReconciler.isActiveUserMessage(done, messageId: $0.id, submission: item.submission) }) {
                             done.messages[idx].delivery = "failed"
                             done.messages[idx].error = errMsg
                         }
                         done.notice = errMsg
                     } else if let reply = res.result["reply"] as? String {
                         let rawFinalTrace = PMHubTraceItem.parseList(res.result["trace"])
-                        let finalTraceSource = rawFinalTrace.isEmpty ? done.activeTrace : rawFinalTrace
-                        let finalTrace = finalTraceSource.map { t in
-                            PMHubTraceItem(id: t.id, kind: t.kind, label: t.label, detail: t.detail, status: t.status == "running" ? "done" : t.status, at: t.at)
-                        }
-                        if let idx = done.messages.firstIndex(where: { $0.id == item.submission }) {
-                            done.messages[idx].delivery = "sent"
-                            done.messages[idx].error = nil
-                        }
-                        if !done.messages.contains(where: { $0.id == "\(item.submission):a" }) {
-                            done.messages.append(PMHubChatMsg(id: "\(item.submission):a", role: "ROLE_AGENT", text: reply, delivery: nil, error: nil, trace: finalTrace.isEmpty ? nil : finalTrace))
-                        }
-                        done.lastSentAt = Date()
+                        PMHubReconciler.completeTurn(&done, submission: item.submission, reply: reply, rawTrace: rawFinalTrace)
                     } else if let err = res.result["error"] as? String {
-                        if let idx = done.messages.firstIndex(where: { $0.id == item.submission }) {
+                        if let idx = done.messages.firstIndex(where: { PMHubReconciler.isActiveUserMessage(done, messageId: $0.id, submission: item.submission) }) {
                             done.messages[idx].delivery = "failed"
                             done.messages[idx].error = err
                         }
                         done.notice = err
                     }
-                    done.activeMessageId = nil
-                    done.activeTrace = []
-                    done.partialReply = ""
+                    PMHubReconciler.resetActiveTurn(&done)
                     self.threads[pmId] = done
                     self.notifyChatChanged(pmId: pmId)
                 } catch {
                     var errState = self.threads[pmId] ?? PMHubThreadState()
-                    errState.activeMessageId = nil
-                    errState.activeTrace = []
-                    errState.partialReply = ""
+                    let matchedIdx = errState.messages.firstIndex(where: { PMHubReconciler.isActiveUserMessage(errState, messageId: $0.id, submission: item.submission) })
+                    PMHubReconciler.resetActiveTurn(&errState)
                     if self.isTransientError(error) {
                         errState.queue.insert(item, at: 0)
-                        if let idx = errState.messages.firstIndex(where: { $0.id == item.submission }) {
+                        if let idx = matchedIdx {
                             errState.messages[idx].delivery = "queued"
                             errState.messages[idx].error = nil
                         }
@@ -1057,7 +1249,7 @@ enum PMHubError: LocalizedError {
                         self.notifyChatChanged(pmId: pmId)
                         break
                     } else {
-                        if let idx = errState.messages.firstIndex(where: { $0.id == item.submission }) {
+                        if let idx = matchedIdx {
                             errState.messages[idx].delivery = "failed"
                             errState.messages[idx].error = error.localizedDescription
                         }
@@ -1093,22 +1285,7 @@ enum PMHubError: LocalizedError {
                     }
                     let recentSend = latest.lastSentAt.map { Date().timeIntervalSince($0) < 15 } ?? false
                     if !mapped.isEmpty || latest.messages.isEmpty || !recentSend {
-                        var keepIds = Set(latest.queue.map { $0.submission })
-                        if let activeId = latest.activeMessageId {
-                            keepIds.insert(activeId)
-                        }
-                        let existingById = Dictionary(latest.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, second in second })
-                        var merged: [PMHubChatMsg] = mapped.map { m in
-                            if let old = existingById[m.id], let oldTrace = old.trace, !oldTrace.isEmpty {
-                                return PMHubChatMsg(id: m.id, role: m.role, text: m.text, delivery: m.delivery, error: m.error, trace: oldTrace)
-                            }
-                            return m
-                        }
-                        let seen = Set(merged.map { $0.id })
-                        for msg in latest.messages where keepIds.contains(msg.id) && !seen.contains(msg.id) {
-                            merged.append(msg)
-                        }
-                        latest.messages = merged
+                        PMHubReconciler.mergeHistory(&latest, remote: mapped)
                     }
                 }
                 threads[pmId] = latest

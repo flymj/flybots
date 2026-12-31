@@ -104,10 +104,10 @@ export function PmHubConversation({
   }, [contactId, fetchChat])
 
   useEffect(() => {
-    const intervalMs = working || queuedCount > 0 ? 2_000 : 8_000
+    if (working || queuedCount > 0) return
     const timer = setInterval(() => {
       void fetchChat("refresh", true)
-    }, intervalMs)
+    }, 8_000)
     return () => clearInterval(timer)
   }, [fetchChat, working, queuedCount])
 
@@ -143,6 +143,8 @@ export function PmHubConversation({
       } else {
         setNotice(res.error.message)
       }
+    }).finally(() => {
+      if (liveRef.current) setOptimistic((prev) => prev.filter((m) => m.id !== submission))
     })
     return true
   }

@@ -127,17 +127,23 @@ function ApprovalCard({ tool, busy, disabled, onDecide }: { tool: QcaTool; busy:
 // message, even if a fast failure has already re-enabled the button.
 export function useSubmitPress(submit: () => void) {
   const submittedOnTouch = useRef(false)
+  const lastTouchSubmitAt = useRef(0)
   return {
     onPointerDown(event: PointerEvent<HTMLButtonElement>) {
       if (!event.isPrimary || event.button !== 0) return
       submittedOnTouch.current = event.pointerType === "touch"
       if (submittedOnTouch.current) {
+        lastTouchSubmitAt.current = Date.now()
         event.preventDefault()
         submit()
       }
     },
+    onPointerCancel() {
+      submittedOnTouch.current = false
+    },
     onClick(event: MouseEvent<HTMLButtonElement>) {
-      if (!submittedOnTouch.current || event.detail === 0) submit()
+      const recentTouch = submittedOnTouch.current && Date.now() - lastTouchSubmitAt.current <= 500
+      if (!submittedOnTouch.current || (event.detail === 0 && !recentTouch)) submit()
       submittedOnTouch.current = false
     },
   }
