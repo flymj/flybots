@@ -13,8 +13,10 @@ import type { A2aBotHistorySnapshot } from "../qca-ui/a2a-history.ts"
 import { QcaSettingsError, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
+import type { VoiceClient } from "../qca-ui/voice-client.ts"
 import { BuiltinIme } from "./components/BuiltinIme.tsx"
 import { ExitFullscreen } from "./components/DesktopWindow.tsx"
+import { createDesktopVoiceClient } from "./qca-voice.ts"
 
 type StreamFailure = { sessionId: string; message: string }
 
@@ -111,10 +113,15 @@ function DesktopRoot({ api }: { api: FlybotsApi }) {
   const [streamFailure, setStreamFailure] = useState<StreamFailure | undefined>(undefined)
   const gatewayRef = useRef<WorkspaceGateway | undefined>(undefined)
   if (gatewayRef.current === undefined) gatewayRef.current = desktopGateway(api, setStreamFailure)
+  const voiceRef = useRef<VoiceClient | undefined>(undefined)
+  if (voiceRef.current === undefined && typeof api.voiceSettings === "function" && typeof api.startVoice === "function") {
+    voiceRef.current = createDesktopVoiceClient(api)
+  }
   return (
     <QcaWorkspace
       windowControl={<ExitFullscreen api={api} />}
       gateway={gatewayRef.current}
+      voice={voiceRef.current}
       {...(streamFailure !== undefined ? { streamFailure } : {})}
       onOpenLocal={() => { void api.appPage("local") }}
       {...(api.pmLink && { onOpenPmLinks: async () => { await unwrap(api.appPage("local", "agent-links")) } })}

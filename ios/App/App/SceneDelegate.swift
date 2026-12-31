@@ -60,6 +60,7 @@ final class FlybotsBridgeViewController: CAPBridgeViewController {
             qca.installImagePreviews(imagePreviews)
             bridge?.registerPluginInstance(qca)
             bridge?.registerPluginInstance(FlybotsDictationPlugin())
+            bridge?.registerPluginInstance(FlybotsVoicePlugin())
         }
     }
 }

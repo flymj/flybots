@@ -19,13 +19,15 @@ import { conversationRows, hasUnsentWork, type ChatRow, type DirectoryTab } from
 import { WorkspaceHome } from "./WorkspaceHome.tsx"
 import { PmConversation } from "./pm-chat.tsx"
 import { pmBot, PmSelectionError, type PmChatGateway } from "./pm-chat-model.ts"
+import type { VoiceClient } from "./voice-client.ts"
 
 // On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
 const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
 
-export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded }: {
+export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamFailure, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded }: {
   windowControl?: ReactNode
   dictation?: ComposerDictation | undefined
+  voice?: VoiceClient | undefined
   gateway: WorkspaceGateway
   streamFailure?: { sessionId: string; message: string }
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
@@ -174,11 +176,11 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
         />
       )}
       {showChat && (bot && a2aBot?.pm && gateway.pmChat
-        ? <PmConversation key={a2aBot.id} gateway={gateway as PmChatGateway} contactId={a2aBot.id.slice(3)} name={bot.name} onBack={() => dispatch({ type: layout === "phone" ? "back" : "home" })} />
+        ? <PmConversation key={a2aBot.id} gateway={gateway as PmChatGateway} contactId={a2aBot.id.slice(3)} name={bot.name} voice={voice} onBack={() => dispatch({ type: layout === "phone" ? "back" : "home" })} />
         : bot
         ? (
           <ConversationView windowControl={layout === "phone" ? windowControl : undefined}
-            api={api} bot={bot} a2a={a2aBot} layout={layout} dictation={dictation} loadModels={gateway.sessionModels}
+            api={api} bot={bot} a2a={a2aBot} layout={layout} dictation={dictation} voice={voice} loadModels={gateway.sessionModels}
             streamFailure={streamFailure && streamFailure.sessionId === state.selectedSessionId ? streamFailure.message : undefined}
             onBack={() => dispatch({ type: layout === "phone" ? "back" : "home" })}
             onNewConversation={newConversation}
@@ -194,7 +196,7 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
       {bot && a2aBot === undefined && conversationDialog?.botId === bot.id && conversationDialog.navigation === state.navigation && gateway.sessionModels && (
         <NewConversationDialog key={bot.id} bot={bot} api={api} loadModels={gateway.sessionModels} onClose={() => setConversationDialog(undefined)} />
       )}
-      {state.accountOpen && <AccountPanel api={api} gateway={gateway} secureRevision={secureRevision} onClose={() => dispatch({ type: "account", open: false })} />}
+      {state.accountOpen && <AccountPanel api={api} gateway={gateway} voice={voice} secureRevision={secureRevision} onClose={() => dispatch({ type: "account", open: false })} />}
       {state.newBot.open && <NewBotDialog key={state.region} api={api} loadModels={gateway.botModels} onClose={() => dispatch({ type: "newBot", open: false })} />}
       {state.a2a?.import.open && <A2aImportDialog api={api} scan={!!gateway.a2aScan} paste={!!gateway.a2aPaste} onClose={() => dispatch({ type: "a2aImport", open: false })} />}
     </div>

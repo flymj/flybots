@@ -20,6 +20,10 @@ import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
 import { canRespond, canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
+import { QcaVoiceBar } from "./QcaVoiceBar.tsx"
+import { useQcaVoice } from "./use-qca-voice.ts"
+import { qcaMarkOf, qcaRecapOf, qcaVoiceReply } from "./voice-bridge.ts"
+import type { VoiceClient } from "./voice-client.ts"
 import type { QcaGateway } from "./gateway.ts"
 import { renderMarkdown } from "../renderer/state/markdown.ts"
 import { useMath } from "../renderer/components/math.ts"
@@ -384,8 +388,9 @@ const TurnTimeline = memo(function TurnTimeline({ turn, live, complete, endAt, p
   </>
 })
 
-export function ConversationView({ dictation, loadModels, windowControl, api, bot, a2a, layout, streamFailure, onBack, onNewConversation, onToggleInspector, inspectorVisible }: {
+export function ConversationView({ dictation, voice, loadModels, windowControl, api, bot, a2a, layout, streamFailure, onBack, onNewConversation, onToggleInspector, inspectorVisible }: {
   dictation?: ComposerDictation | undefined
+  voice?: VoiceClient | undefined
   loadModels?: QcaGateway["sessionModels"]
   api: WorkspaceApi
   bot: QcaBot
@@ -418,6 +423,29 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   const decide = useCallback((toolUseId: string, decision: "allow" | "deny") => {
     if (sessionId !== undefined) confirm(sessionId, toolUseId, decision)
   }, [sessionId, confirm])
+
+  const entryRef = useRef(entry)
+  entryRef.current = entry
+  const readOnly = entry?.session?.readOnly === true
+  const voiceUi = useQcaVoice(voice, {
+    key: sessionId !== undefined && entry ? `${bot.id}:${sessionId}` : null,
+    agentName: bot.name,
+    recap: () => qcaRecapOf(entryRef.current?.projection?.conversation, bot.name),
+    ask: async (text, isActive) => {
+      if (sessionId === undefined || !api.sendText) return "当前会话暂时无法接收语音指令。"
+      const mark = qcaMarkOf(entryRef.current, text, Date.now())
+      if (!api.sendText(sessionId, text)) return "这个要求没有送到 Bot。请用户看一下屏幕上的提示。"
+      while (isActive()) {
+        await new Promise(resolve => setTimeout(resolve, 250))
+        if (!isActive()) return null
+        const reply = qcaVoiceReply(entryRef.current, mark, Date.now())
+        if (reply !== null) return reply
+      }
+      return null
+    },
+    sendTranscript: text => (sessionId !== undefined && api.sendText ? api.sendText(sessionId, text) : false),
+  })
+  const voiceActive = voiceUi.call !== null && voiceUi.call.phase !== "ended"
 
   const items = useMemo<TimelineItem[]>(() => {
     if (!conversation) return []
@@ -490,6 +518,19 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
       </div>
       <div className="chat-head-actions">
         {windowControl}
+        {voice && sessionId !== undefined && entry && !readOnly && (
+          <button
+            type="button"
+            className="icon-btn plain"
+            aria-label={voiceActive ? "End realtime voice" : "Realtime voice"}
+            title={voiceActive ? "挂断实时语音" : "实时语音"}
+            aria-pressed={voiceActive}
+            disabled={voiceUi.busy && !voiceActive}
+            onClick={voiceUi.startOrConfigure}
+          >
+            <Icon name="phone" size={19} />
+          </button>
+        )}
         <button type="button" className="icon-btn plain" onClick={newConversation} disabled={creating} aria-label={createLabel} title={createLabel}>
           {creating ? <span className="spinner" aria-hidden="true" /> : <Icon name={sessionError ? "refresh" : "edit"} size={19} />}
         </button>
@@ -552,7 +593,6 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
 
   const pending = conversation?.pendingTool
   const { runId, question, answerDraft, asks = [] } = entry.a2a ?? {}
-  const readOnly = entry.session?.readOnly === true
   const responseDisabled = !canRespond(entry)
   const composerDisabled = readOnly || !conversation || conversation.outcome === "unavailable"
   const multiline = layout === "phone" || dictation !== undefined
@@ -674,6 +714,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
           </button>
         )}
         <div className="composer-inner">
+          <QcaVoiceBar voice={voiceUi} agentName={bot.name} />
           {entry.actionError !== undefined && <div className="composer-error" role="alert">
             {entry.actionError}
             {!entry.stale && recovery}

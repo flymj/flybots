@@ -1127,6 +1127,8 @@ export type WorkspaceApi = {
   refreshCatalog: () => void
   reloadSessions: (botId: string) => void
   send: (sessionId: string) => void
+  /** Sends explicit text without reading or clearing the user's composer draft. */
+  sendText?: (sessionId: string, text: string) => boolean
   pickAttachment?: (sessionId: string, source: "photos" | "files") => void
   a2aPickFiles?: (sessionId: string) => void
   a2aShowFile?: A2aGateway["a2aShowFile"]
@@ -1739,10 +1741,10 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   }, [dispatch, refreshCatalog, loadA2aBots, loadAccount, loadSessions])
 
   /** An A2A send: the vendored backend starts the task; the refresh attaches the stream. */
-  const sendA2a = useCallback((sessionId: string, botId: string, text: string, handles: string[]) => {
+  const sendA2a = useCallback((sessionId: string, botId: string, text: string, handles: string[], keepDraft = false) => {
     const at = Date.now()
     const submission = submissionFor(`send:${sessionId}`, JSON.stringify([text, handles]), null)
-    dispatch({ type: "sendStarted", sessionId, submission, sentText: text, sentAttachmentIds: handles })
+    dispatch({ type: "sendStarted", sessionId, submission, ...(keepDraft ? {} : { sentText: text }), sentAttachmentIds: handles })
     void (async () => {
       try {
         const backend = await backendFor(botId)
@@ -1766,37 +1768,49 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     })()
   }, [gateway, dispatch])
 
-  const send = useCallback((sessionId: string) => {
+  const sendDirect = useCallback((sessionId: string, text: string, attachmentIds: string[], keepDraft: boolean): boolean => {
     const snapshot = stateRef.current
-    const text = (snapshot.drafts[sessionId] ?? "").trim()
     const entry = snapshot.conversations[sessionId]
-    const attachmentIds = entry?.attachments?.map(file => file.id) ?? []
-    if ((!text && !attachmentIds.length) || entry?.pickingAttachment || !canSend(snapshot, sessionId)) return
+    if ((!text && !attachmentIds.length) || entry?.pickingAttachment || !canSend(snapshot, sessionId)) return false
     const a2aBotId = botIdOfSession(sessionId)
     const peer = isA2aBot(a2aBotId)
-    if (entry?.attachments?.some(file => !!file.a2a !== peer)) {
+    if (entry?.attachments?.some(file => !!file.a2a !== peer) && attachmentIds.length > 0) {
       dispatch({ type: "composerError", sessionId, error: "The connection changed. Remove the attachments and select them again." })
-      return
+      return false
     }
     if (peer) {
-      sendA2a(sessionId, a2aBotId!, text, attachmentIds)
-      return
+      sendA2a(sessionId, a2aBotId!, text, attachmentIds, keepDraft)
+      return true
     }
     const generation = generationRef.current
     const key = `send:${snapshot.region}:${sessionId}`
     const submission = submissionFor(key, JSON.stringify([text, attachmentIds]))
     const sentAttachments = attachmentIds.length ? { sentAttachmentIds: attachmentIds } : {}
-    dispatch({ type: "sendStarted", sessionId, submission, sentText: text, ...sentAttachments })
+    dispatch({ type: "sendStarted", sessionId, submission, ...(keepDraft ? {} : { sentText: text }), ...sentAttachments })
     void gateway.send({ sessionId, text, submission, ...(attachmentIds.length ? { attachmentIds } : {}) }).then(
       ({ acceptedMessage, reloadAfterSend, ...session }) => {
         const sameRequest = keysRef.current.get(key)?.submission === submission
         if (sameRequest) keysRef.current.delete(key)
         if (current(generation)) dispatch({ type: "sendOk", sessionId, session, acceptedMessage, reloadAfterSend })
-        else if (sameRequest) dispatch({ type: "sentWhileAway", region: snapshot.region, sessionId, text })
+        else if (sameRequest && !keepDraft) dispatch({ type: "sentWhileAway", region: snapshot.region, sessionId, text })
       },
       error => { if (current(generation)) dispatch({ type: "sendError", sessionId, message: messageOf(error) }) },
     )
+    return true
   }, [gateway, dispatch, sendA2a])
+
+  const send = useCallback((sessionId: string) => {
+    const snapshot = stateRef.current
+    const text = (snapshot.drafts[sessionId] ?? "").trim()
+    const attachmentIds = snapshot.conversations[sessionId]?.attachments?.map(file => file.id) ?? []
+    sendDirect(sessionId, text, attachmentIds, false)
+  }, [sendDirect])
+
+  const sendText = useCallback((sessionId: string, text: string): boolean => {
+    const trimmed = text.trim()
+    if (trimmed === "") return false
+    return sendDirect(sessionId, trimmed, [], true)
+  }, [sendDirect])
 
   const a2aPickFiles = async (sessionId: string) => {
     const entry = stateRef.current.conversations[sessionId]
@@ -2196,7 +2210,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   }, [loadA2aBots, loadAccount, dispatch])
 
   return {
-    state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession,
+    state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, sendText, confirm, cancel, createSession,
     ...(updateSessionModel && { updateSessionModel }), createBot, ...(createEnvironment && { createEnvironment }),
     ...(gateway.pickAttachment && { pickAttachment }), ...((gateway.removeAttachment || gateway.a2aPickFiles) && { removeAttachment }),
     ...(gateway.a2aPickFiles && { a2aPickFiles }),

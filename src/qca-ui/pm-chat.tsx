@@ -6,9 +6,13 @@ import { submitsMessage, useSubmitPress } from "./ConversationView.tsx"
 import { MobileMarkdown } from "./MessageImages.tsx"
 import { pmBot, type PmChatGateway, type PmChatInput, type PmChatSnapshot, type PmThread } from "./pm-chat-model.ts"
 import { a2aBotView } from "./useQcaWorkspace.ts"
+import { QcaVoiceBar } from "./QcaVoiceBar.tsx"
+import { useQcaVoice } from "./use-qca-voice.ts"
+import { pmMarkOf, pmRecapOf, pmVoiceReply } from "./voice-bridge.ts"
+import type { VoiceClient } from "./voice-client.ts"
 
 /** A PM is a native-owned conversation. The page sees only contact and thread handles. */
-export function PmConversation({ gateway, contactId, name, onBack }: { gateway: PmChatGateway; contactId: string; name: string; onBack(): void }) {
+export function PmConversation({ gateway, contactId, name, voice, onBack }: { gateway: PmChatGateway; contactId: string; name: string; voice?: VoiceClient | undefined; onBack(): void }) {
   const [snapshot, setSnapshot] = useState<PmChatSnapshot>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -49,7 +53,7 @@ export function PmConversation({ gateway, contactId, name, onBack }: { gateway: 
       document.removeEventListener("visibilitychange", focus)
     }
   }, [contactId, perform])
-  return <PmChatView key={contactId} contactId={contactId} name={name} onBack={onBack} snapshot={snapshot}
+  return <PmChatView key={contactId} contactId={contactId} name={name} voice={voice} onBack={onBack} snapshot={snapshot}
     busy={busy} error={error} perform={perform} />
 }
 
@@ -85,14 +89,15 @@ const Message = memo(function Message({ role, text }: { role: string; text: stri
 type ChatViewProps = {
   contactId: string
   name: string
+  voice?: VoiceClient | undefined
   onBack(): void
   snapshot: PmChatSnapshot | undefined
   busy: boolean
   error: string
-  perform(input: PmChatInput): Promise<boolean>
+  perform(input: PmChatInput, quiet?: boolean): Promise<boolean>
 }
 
-export function PmChatView({ contactId, name, onBack, snapshot, busy, error, perform }: ChatViewProps) {
+export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, error, perform }: ChatViewProps) {
   const contact = snapshot?.contacts.find(item => item.id === contactId)
   const bot = contact && a2aBotView(pmBot(contact))
   const active = contact?.state === "active"
@@ -117,6 +122,46 @@ export function PmChatView({ contactId, name, onBack, snapshot, busy, error, per
   }, [draft, draftKey])
 
   const enabled = active && writable && !busy && !!draft.trim()
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
+  const performRef = useRef(perform)
+  performRef.current = perform
+  const voiceUi = useQcaVoice(voice, {
+    key: `pm:${contactId}`,
+    agentName: name,
+    recap: () => pmRecapOf(snapshotRef.current, name),
+    ask: async (text, isActive) => {
+      const currentSnapshot = snapshotRef.current
+      const currentContact = currentSnapshot?.contacts.find(item => item.id === contactId)
+      if (currentContact?.state !== "active") return "这个 PM 还没有授权，请用户在 Mac 端审批。"
+      const targetInfo = pmReplyTarget(currentSnapshot?.conversation?.threads ?? [], selected)
+      if (!targetInfo.writable) return "PM 正在处理上一个任务，请稍后再问。"
+      const mark = pmMarkOf(currentSnapshot, Date.now())
+      const submission = crypto.randomUUID()
+      const sent = await performRef.current({
+        op: "send",
+        contactId,
+        text,
+        submission,
+        ...(targetInfo.reply ? { threadId: targetInfo.reply.id } : {}),
+      })
+      if (!sent) return "这个要求没有送到 PM。请用户看一下屏幕上的提示。"
+      let lastPoll = 0
+      while (isActive()) {
+        const now = Date.now()
+        const reply = pmVoiceReply(snapshotRef.current, mark)
+        if (reply !== null) return reply
+        if (now - lastPoll >= 1_500) {
+          lastPoll = now
+          void performRef.current({ op: "refresh", contactId }, true)
+        }
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      return null
+    },
+    sendTranscript: text => performRef.current({ op: "send", contactId, text, submission: crypto.randomUUID() }),
+  })
+  const voiceActive = voiceUi.call !== null && voiceUi.call.phase !== "ended"
   const send = async () => {
     if (!enabled) return
     const text = draft.trim()
@@ -165,6 +210,19 @@ export function PmChatView({ contactId, name, onBack, snapshot, busy, error, per
         </span>
       </div>
       <div className="chat-head-actions">
+        {voice && active && (
+          <button
+            type="button"
+            className="icon-btn plain"
+            aria-label={voiceActive ? "End realtime voice" : "Realtime voice"}
+            title={voiceActive ? "挂断实时语音" : "实时语音"}
+            aria-pressed={voiceActive}
+            disabled={voiceUi.busy && !voiceActive}
+            onClick={voiceUi.startOrConfigure}
+          >
+            <Icon name="phone" size={19} />
+          </button>
+        )}
         <button type="button" className="icon-btn plain" aria-label="Refresh" title="Refresh" disabled={busy}
           onClick={() => void perform({ op: "refresh", contactId })}>
           {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={19} />}
@@ -203,6 +261,7 @@ export function PmChatView({ contactId, name, onBack, snapshot, busy, error, per
       {scroll.showJump && <button type="button" className="timeline-jump" aria-label="Jump to latest message"
         onPointerDown={event => event.preventDefault()} onClick={scroll.jump}><Icon name="arrow-down" size={18} /></button>}
       <div className="composer-inner">
+        <QcaVoiceBar voice={voiceUi} agentName={name} />
         {error && <div className="composer-error" role="alert">{error}</div>}
         {snapshot?.notice && <div className="composer-hint" role="status"><span className="qdot warn" />{snapshot.notice}</div>}
         {hint && <div className="composer-hint" role="status">

@@ -35,6 +35,10 @@
 		FB5B0000000000000000DE01 /* PmHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE01 /* PmHistory.swift */; };
 		FB5B0000000000000000DE02 /* PmLinksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE02 /* PmLinksView.swift */; };
 		FB5B0000000000000000DE05 /* PmHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE05 /* PmHub.swift */; };
+		FB5B0000000000000000F001 /* VoiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F001 /* VoiceProtocol.swift */; };
+		FB5B0000000000000000F002 /* VoiceAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F002 /* VoiceAudioEngine.swift */; };
+		FB5B0000000000000000F003 /* VoiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F003 /* VoiceSettingsView.swift */; };
+		FB5B0000000000000000F004 /* FlybotsVoicePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F004 /* FlybotsVoicePlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -70,6 +74,10 @@
 		FB5A0000000000000000DE01 /* PmHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmHistory.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000DE02 /* PmLinksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmLinksView.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000DE05 /* PmHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmHub.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000F001 /* VoiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceProtocol.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000F002 /* VoiceAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioEngine.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000F003 /* VoiceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSettingsView.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000F004 /* FlybotsVoicePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlybotsVoicePlugin.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000007 /* AppDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppDebug.entitlements; sourceTree = "<group>"; };
 		FB5A00000000000000000008 /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -135,6 +143,10 @@
 				FB5A0000000000000000DE01 /* PmHistory.swift */,
 				FB5A0000000000000000DE02 /* PmLinksView.swift */,
 				FB5A0000000000000000DE05 /* PmHub.swift */,
+				FB5A0000000000000000F001 /* VoiceProtocol.swift */,
+				FB5A0000000000000000F002 /* VoiceAudioEngine.swift */,
+				FB5A0000000000000000F003 /* VoiceSettingsView.swift */,
+				FB5A0000000000000000F004 /* FlybotsVoicePlugin.swift */,
 				FB5A00000000000000000007 /* AppDebug.entitlements */,
 				FB5A00000000000000000008 /* AppRelease.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
@@ -294,6 +306,10 @@
 				FB5B0000000000000000DE01 /* PmHistory.swift in Sources */,
 				FB5B0000000000000000DE02 /* PmLinksView.swift in Sources */,
 				FB5B0000000000000000DE05 /* PmHub.swift in Sources */,
+				FB5B0000000000000000F001 /* VoiceProtocol.swift in Sources */,
+				FB5B0000000000000000F002 /* VoiceAudioEngine.swift in Sources */,
+				FB5B0000000000000000F003 /* VoiceSettingsView.swift in Sources */,
+				FB5B0000000000000000F004 /* FlybotsVoicePlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

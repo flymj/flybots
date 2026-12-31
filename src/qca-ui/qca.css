@@ -631,3 +631,86 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   height: 48px;
   object-fit: cover;
 }
+
+.qca-voice-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  background: var(--qpanel);
+  border: 1px solid var(--qline);
+  border-radius: 14px;
+  font-size: 13px;
+}
+.qca-voice-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.qca-voice-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--qmuted);
+}
+.qca-voice-dot[data-phase="connecting"] { background: var(--qwarn); }
+.qca-voice-dot[data-phase="live"] { background: var(--qok); }
+.qca-voice-dot[data-phase="ended"] { background: var(--qmuted); }
+.qca-voice-state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.qca-voice-time {
+  flex: none;
+  color: var(--qmuted);
+  font-variant-numeric: tabular-nums;
+}
+.qca-voice-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.qca-voice-actions .qbtn { min-height: 30px; padding: 0 10px; font-size: 12px; }
+.qca-voice-model {
+  color: var(--qmuted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qca-voice-notice {
+  margin: 0;
+  color: var(--qbad);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.qca-voice-words {
+  max-height: 120px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--qline);
+}
+.qca-voice-words p {
+  margin: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.qca-voice-words b {
+  margin-right: 6px;
+  color: var(--qmuted);
+  font-weight: 600;
+}
+.chat-head-actions button[aria-pressed="true"] {
+  color: var(--qbad);
+}

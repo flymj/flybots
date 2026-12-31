@@ -7,6 +7,7 @@ import type { QcaGateway } from "./gateway.ts"
 import { WorkspaceConnections } from "./QcaAgentSettings.tsx"
 import type { QcaRegion } from "./model.ts"
 import type { WorkspaceApi } from "./useQcaWorkspace.ts"
+import type { VoiceClient, VoiceStatus } from "./voice-client.ts"
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -138,9 +139,16 @@ function FlybotsAccount({ api }: { api: WorkspaceApi }) {
   </>
 }
 
-export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: WorkspaceApi; gateway: QcaGateway; secureRevision: number; onClose: () => void }) {
+export function AccountPanel({ api, gateway, voice, secureRevision, onClose }: { api: WorkspaceApi; gateway: QcaGateway; voice?: VoiceClient | undefined; secureRevision: number; onClose: () => void }) {
   const { state, dispatch } = api
   const [pending, setPending] = useState<{ action: "disconnect" | "switch"; region: QcaRegion; name: string }>()
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null)
+  useEffect(() => {
+    if (!voice) return
+    let active = true
+    void voice.status().then(next => { if (active) setVoiceStatus(next) }, () => { if (active) setVoiceStatus({ configured: false, label: "实时语音" }) })
+    return () => { active = false }
+  }, [voice])
   const select = (region: QcaRegion, name: string) => {
     if (Object.values(state.conversations).some(entry => entry.attachments?.length || entry.pickingAttachment)) {
       setPending({ action: "switch", region, name })
@@ -184,6 +192,21 @@ export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: W
         <hr className="account-divider" />
         <WorkspaceConnections key={state.region} catalog={state.catalog.view?.region === state.region ? state.catalog.view : undefined}
           gateway={gateway} secureRevision={secureRevision} />
+      </>}
+      {voice && <>
+        <hr className="account-divider" />
+        <div className="account-row">
+          <span className={voiceStatus?.configured ? "qdot ok" : "qdot"} aria-hidden="true" />
+          <div className="account-body">
+            <div className="account-name">Realtime voice</div>
+            <div className="account-state">
+              {voiceStatus === null ? "Checking…" : voiceStatus.configured ? voiceStatus.label : "Not configured — set up 阿里云百炼 or OpenAI"}
+            </div>
+          </div>
+          <button type="button" className="qbtn" onClick={() => {
+            void voice.configure().then(next => setVoiceStatus(next), () => {})
+          }}>{voiceStatus?.configured ? "Configure" : "Set up"}</button>
+        </div>
       </>}
       <hr className="account-divider" />
       <div className="account-row">
