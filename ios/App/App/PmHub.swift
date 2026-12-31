@@ -165,7 +165,7 @@ enum PMHubError: LocalizedError {
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt = 0
     private var pendingRelays: [String: (cont: CheckedContinuation<PMHubBox, Error>, timeout: Task<Void, Never>)] = [:]
-    private var threads: [String: (messages: [[String: String]], transport: String)] = [:]
+    private var threads: [String: (messages: [[String: String]], transport: String, lastSentAt: Date?)] = [:]
     private let directSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 1.5
@@ -482,11 +482,12 @@ enum PMHubError: LocalizedError {
                 if text.isEmpty {
                     responsePayload = ["ok": false, "error": "Message text is required."]
                 } else {
-                    var entry = threads[fromPmId] ?? (messages: [], transport: "relay")
+                    var entry = threads[fromPmId] ?? (messages: [], transport: "relay", lastSentAt: nil)
                     entry.messages.append(["id": resolvedId, "role": "ROLE_USER", "text": text])
                     let reply = "已收到消息（iPhone 端当前作为客户端，暂不运行本地 Agent）。"
                     entry.messages.append(["id": "\(resolvedId):a", "role": "ROLE_AGENT", "text": reply])
                     if entry.messages.count > 80 { entry.messages.removeFirst(entry.messages.count - 80) }
+                    entry.lastSentAt = Date()
                     threads[fromPmId] = entry
                     responsePayload = [
                         "ok": true,
@@ -611,7 +612,7 @@ enum PMHubError: LocalizedError {
         let allContacts = pmContacts() + existingContacts
         guard let rawId = command.contactId else { return ["contacts": allContacts] }
         let pmId = rawId.hasPrefix("hub:") ? String(rawId.dropFirst(4)) : rawId
-        var entry = threads[pmId] ?? (messages: [], transport: "")
+        var entry = threads[pmId] ?? (messages: [], transport: "", lastSentAt: nil)
         var notice = ""
 
         switch command.action {
@@ -622,10 +623,14 @@ enum PMHubError: LocalizedError {
                 let res = try await callPeer(targetPmId: pmId, method: "pm.history", params: ["limit": 40])
                 entry.transport = res.transport
                 if let list = res.result["messages"] as? [[String: Any]] {
-                    entry.messages = list.compactMap { item in
+                    let mapped: [[String: String]] = list.compactMap { item in
                         guard let id = item["id"] as? String, let text = item["text"] as? String else { return nil }
                         let role = (item["role"] as? String) == "user" ? "ROLE_USER" : "ROLE_AGENT"
                         return ["id": id, "role": role, "text": text]
+                    }
+                    let recentSend = entry.lastSentAt.map { Date().timeIntervalSince($0) < 15 } ?? false
+                    if !mapped.isEmpty || entry.messages.isEmpty || !recentSend {
+                        entry.messages = mapped
                     }
                 }
             } catch {
@@ -633,11 +638,21 @@ enum PMHubError: LocalizedError {
             }
         case let .send(text, submission, _):
             entry.messages.append(["id": submission, "role": "ROLE_USER", "text": text])
+            entry.lastSentAt = Date()
+            threads[pmId] = entry
             do {
-                let res = try await callPeer(targetPmId: pmId, method: "pm.send", params: ["messageId": submission, "text": text])
+                var res = try await callPeer(targetPmId: pmId, method: "pm.send", params: ["messageId": submission, "text": text])
                 entry.transport = res.transport
+                let pollDeadline = Date().addingTimeInterval(60)
+                while (res.result["status"] as? String) == "working", Date() < pollDeadline {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    let msgId = (res.result["messageId"] as? String) ?? submission
+                    res = try await callPeer(targetPmId: pmId, method: "pm.poll", params: ["messageId": msgId])
+                    entry.transport = res.transport
+                }
                 if let reply = res.result["reply"] as? String {
                     entry.messages.append(["id": "\(submission):a", "role": "ROLE_AGENT", "text": reply])
+                    entry.lastSentAt = Date()
                 } else if let err = res.result["error"] as? String {
                     notice = err
                 }

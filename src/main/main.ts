@@ -14,6 +14,7 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
+import { agentThreadId } from "../shared/agent-thread.ts"
 import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } from "../shared/model.ts"
@@ -1161,7 +1162,8 @@ if (singleInstance) {
           const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
           if (!target) throw new Error("No local VoxLoom Agent available on this Mac.")
           const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
-          const started = await b.startRun({ agent: agentRef, input: message, idempotencyKey: crypto.randomUUID() })
+          const conversation = agentThreadId(agentRef, "voxloom")
+          const started = await b.startRun({ agent: agentRef, input: message, conversation, idempotencyKey: crypto.randomUUID() })
           const deadline = Date.now() + 90_000
           let run = started
           while ((run.status === "queued" || run.status === "running") && Date.now() < deadline) {
@@ -1170,6 +1172,30 @@ if (singleInstance) {
           }
           if (run.status === "failed") throw new Error(run.result?.text || "Agent run failed.")
           return run.result?.text || (run.status === "completed" ? "已完成。" : "仍在后台执行中。")
+        })
+      },
+      readLocalAgentHistory: async ({ agentId, limit }) => {
+        return await core.registry.call("voxloom", async (b) => {
+          const rows = await b.agents()
+          const owned = rows.filter((a) => a.owned !== false && a.kind !== "a2a")
+          const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
+          if (!target) return []
+          const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
+          const conversation = agentThreadId(agentRef, "voxloom")
+          const history = await b.conversationRuns(conversation, { limit })
+          const sorted = [...history.runs].sort((a, bRun) => a.run.createdAt - bRun.run.createdAt)
+          const messages: Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }> = []
+          for (const turn of sorted) {
+            const prompt = (turn.input || turn.run.input || "").trim()
+            if (prompt) {
+              messages.push({ id: `${turn.run.taskId}:u`, role: "user", text: prompt, createdAt: turn.run.createdAt })
+            }
+            const reply = turn.run.result?.text?.trim() ?? ""
+            if (reply) {
+              messages.push({ id: `${turn.run.taskId}:a`, role: "assistant", text: reply, createdAt: turn.run.result?.completedAt ?? turn.run.createdAt + 1 })
+            }
+          }
+          return messages.slice(-Math.max(1, Math.min(limit, 100)))
         })
       },
       onChanged: (snap) => {

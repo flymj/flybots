@@ -190,6 +190,7 @@ export interface FlybotsPmHubOptions {
   autoConnect?: boolean;
   listLocalAgents?: () => Promise<LocalHubAgent[]>;
   runLocalAgent?: (input: { agentId?: string; message: string }) => Promise<string>;
+  readLocalAgentHistory?: (input: { agentId?: string; limit: number }) => Promise<Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }>>;
   onChanged?: (snapshot: PmHubSnapshot) => void;
 }
 
@@ -269,7 +270,14 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         };
       } else if (method === "pm.history") {
         const limit = typeof params.limit === "number" ? Math.max(1, Math.min(params.limit, 100)) : 40;
-        const rows = localHistory.get(resolvedTarget) ?? [];
+        let rows = localHistory.get(resolvedTarget) ?? [];
+        if (options.readLocalAgentHistory) {
+          try {
+            rows = await options.readLocalAgentHistory({ ...(agentId ? { agentId } : {}), limit });
+          } catch {
+            // Fall back to cached local history.
+          }
+        }
         responsePayload = { ok: true, result: { messages: rows.slice(-limit) } };
       } else if (method === "pm.poll") {
         const messageId = typeof params.messageId === "string" ? params.messageId : "";
