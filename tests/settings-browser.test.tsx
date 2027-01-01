@@ -381,10 +381,13 @@ browserTest("pictures and voice use the key a chat provider already has, and nob
 
     await page.locator(".settings-item", { hasText: "实时语音" }).getByRole("button", { name: "添加…" }).click()
     const voice = page.getByRole("dialog", { name: "添加实时语音模型" })
-    expect(await voice.getByLabel("模型 ID").inputValue()).toBe("qwen3.5-omni-flash-realtime")
+    const voiceModel = voice.getByRole("combobox", { name: /^模型/ })
+    // The stored providers arrive after the dialog renders its standalone preset.
+    await voiceModel.getByRole("option", { name: "qwen3.5-omni-flash-realtime", exact: true }).waitFor({ state: "attached" })
+    expect(await voiceModel.inputValue()).toBe("qwen3.5-omni-flash-realtime")
     await shot("add-voice")
     await voice.getByRole("button", { name: "添加", exact: true }).click()
     await voice.waitFor({ state: "detached" })
-    expect((await updates())[2]).toMatchObject({ protocol: "qwen", from: { botId: "voxloom", providerId: "bailian" } })
+    expect((await updates())[2]).toMatchObject({ protocol: "qwen", models: ["qwen3.5-omni-flash-realtime"], from: { botId: "voxloom", providerId: "bailian" } })
   })
 })
