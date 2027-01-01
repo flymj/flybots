@@ -4,6 +4,7 @@ test-results/
 *.log
 .package/
 .release-keys/
+.testflight.env
 release/
 build/
 ios/App/Pods/
