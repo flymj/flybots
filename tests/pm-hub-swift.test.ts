@@ -93,10 +93,6 @@ do {
 
 // 5. App-scope isolation: outbound frames always declare flybots, and only flybots peers pass the read filter.
 do {
-    var req = URLRequest(url: URL(string: "http://127.0.0.1:1")!)
-    PMHubScope.stamp(&req)
-    check(req.value(forHTTPHeaderField: "appScope") == "flybots", "REST requests carry the appScope header")
-
     var frame = PMHubScope.scoped(["type": "sync_pms"])
     check(frame["appScope"] as? String == "flybots", "WS frames carry the appScope field")
     frame = PMHubScope.scoped(["type": "auth", "appScope": "aerie"])
@@ -119,6 +115,7 @@ do {
     check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "aerie")), "server appScope overrides spoofed clientKind")
     check(PMHubScope.isFlybotsPeer(makePeer(kind: "desktop", scope: "flybots")), "server appScope rescues mislabeled clientKind")
     check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "")), "empty server appScope fails closed")
+    check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "legacy")), "legacy-scope entry fails closed")
 }
 
 if failures > 0 { print("FAILURES: \(failures)"); exit(1) }

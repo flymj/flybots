@@ -19,7 +19,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from "nod
 import { hostname as osHostname, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { PmChatInput, PmChatSnapshot, PmContact, PmThread, PmTraceItem } from "../qca-ui/pm-chat-model.ts";
-import { appScopeHeaders, isFlybotsScopePeer, PM_HUB_APP_SCOPE, withAppScope } from "../shared/pm-hub-scope.ts";
+import { isFlybotsScopePeer, PM_HUB_APP_SCOPE, withAppScope } from "../shared/pm-hub-scope.ts";
 import {
   DEFAULT_PM_HUB_URL,
   type PmHubCommand,
@@ -174,7 +174,6 @@ async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   try {
     const res = await fetch(url, {
       ...init,
-      headers: appScopeHeaders({ ...(init.headers as Record<string, string> | undefined) }),
       signal: controller.signal,
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -756,13 +755,18 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         pendingRelays.delete(reqId);
         clearTimeout(pending.timer);
         pending.reject(new Error(typeof msg.code === "string" ? msg.code : "relay_error"));
+        return;
+      }
+      if (msg.type === "error" && msg.code === "scope_mismatch") {
+        lastError = "This session belongs to another app's hub scope. Please sign in again.";
+        emit();
       }
     });
     socket.addEventListener("close", (event) => {
       if (ws === socket) ws = null;
       connected = false;
       if (event.code === 4001 || event.code === 4002) {
-        lastError = "Session expired. Please sign in again.";
+        if (!lastError?.includes("scope")) lastError = "Session expired. Please sign in again.";
         emit();
         return;
       }

@@ -40,16 +40,11 @@ private struct PMHubBox: Codable {
 // MARK: - PMHubReconciler (pure)
 enum PMHubScope {
     static let appScope = "flybots"
-    static let headerName = "appScope"
 
     static func scoped(_ payload: [String: Any]) -> [String: Any] {
         var out = payload
         out["appScope"] = appScope
         return out
-    }
-
-    static func stamp(_ req: inout URLRequest) {
-        req.setValue(appScope, forHTTPHeaderField: headerName)
     }
 
     static func isFlybotsPeer(_ peer: PMHubPeerEntry) -> Bool {
@@ -627,7 +622,6 @@ enum PMHubError: LocalizedError {
             var req = URLRequest(url: url, timeoutInterval: 10)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "content-type")
-            PMHubScope.stamp(&req)
             req.httpBody = try JSONSerialization.data(withJSONObject: PMHubScope.scoped([
                 "username": rawUser.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 "password": password,
@@ -665,7 +659,6 @@ enum PMHubError: LocalizedError {
             var req = URLRequest(url: url, timeoutInterval: 5)
             req.httpMethod = "POST"
             req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
-            PMHubScope.stamp(&req)
             _ = try? await URLSession.shared.data(for: req)
         }
         disconnectWebSocket()
@@ -685,7 +678,6 @@ enum PMHubError: LocalizedError {
         guard loggedIn, let url = URL(string: "\(serverUrl)/api/v1/pms") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
-        PMHubScope.stamp(&req)
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
@@ -861,6 +853,11 @@ enum PMHubError: LocalizedError {
               let type = obj["type"] as? String else { return }
         lastPongAt = Date()
         if type == "pong" {
+            return
+        }
+        if type == "error", (obj["code"] as? String) == "scope_mismatch" {
+            errorMessage = "This session belongs to another app's hub scope. Please sign in again."
+            notifyChanged()
             return
         }
         if type == "authed" {
