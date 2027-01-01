@@ -8,6 +8,7 @@ struct PMHubPeerEntry: Codable, Identifiable, Equatable {
     let username: String
     let name: String
     let clientKind: String
+    let appScope: String?
     let hostname: String
     let workspace: String?
     let publicKey: String
@@ -37,6 +38,26 @@ private struct PMHubBox: Codable {
 }
 
 // MARK: - PMHubReconciler (pure)
+enum PMHubScope {
+    static let appScope = "flybots"
+    static let headerName = "appScope"
+
+    static func scoped(_ payload: [String: Any]) -> [String: Any] {
+        var out = payload
+        out["appScope"] = appScope
+        return out
+    }
+
+    static func stamp(_ req: inout URLRequest) {
+        req.setValue(appScope, forHTTPHeaderField: headerName)
+    }
+
+    static func isFlybotsPeer(_ peer: PMHubPeerEntry) -> Bool {
+        if let scope = peer.appScope { return scope == appScope }
+        return peer.clientKind == appScope
+    }
+}
+
 struct PMHubTraceItem: Equatable {
     let id: String
     let kind: String
@@ -606,10 +627,11 @@ enum PMHubError: LocalizedError {
             var req = URLRequest(url: url, timeoutInterval: 10)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "content-type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: [
+            PMHubScope.stamp(&req)
+            req.httpBody = try JSONSerialization.data(withJSONObject: PMHubScope.scoped([
                 "username": rawUser.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 "password": password,
-            ])
+            ]))
             let (data, response) = try await URLSession.shared.data(for: req)
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -643,6 +665,7 @@ enum PMHubError: LocalizedError {
             var req = URLRequest(url: url, timeoutInterval: 5)
             req.httpMethod = "POST"
             req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+            PMHubScope.stamp(&req)
             _ = try? await URLSession.shared.data(for: req)
         }
         disconnectWebSocket()
@@ -662,13 +685,15 @@ enum PMHubError: LocalizedError {
         guard loggedIn, let url = URL(string: "\(serverUrl)/api/v1/pms") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        PMHubScope.stamp(&req)
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
             struct ListResponse: Codable { let pms: [PMHubPeerEntry] }
             let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
-            if self.pms != decoded.pms {
-                self.pms = decoded.pms
+            let scoped = decoded.pms.filter(PMHubScope.isFlybotsPeer)
+            if self.pms != scoped {
+                self.pms = scoped
                 notifyChanged()
                 drainAllQueuedPeers()
             }
@@ -800,7 +825,7 @@ enum PMHubError: LocalizedError {
     }
 
     private func sendWs(_ payload: [String: Any]) {
-        guard let wsTask, let data = try? JSONSerialization.data(withJSONObject: payload),
+        guard let wsTask, let data = try? JSONSerialization.data(withJSONObject: PMHubScope.scoped(payload)),
               let text = String(data: data, encoding: .utf8) else { return }
         wsTask.send(.string(text)) { _ in }
     }
@@ -845,7 +870,7 @@ enum PMHubError: LocalizedError {
             let previousPms = pms
             if let list = obj["pms"], let listData = try? JSONSerialization.data(withJSONObject: list),
                let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
-                pms = decoded
+                pms = decoded.filter(PMHubScope.isFlybotsPeer)
             }
             sendWs([
                 "type": "register_pm",
@@ -861,7 +886,8 @@ enum PMHubError: LocalizedError {
             drainAllQueuedPeers()
         } else if type == "pms", let list = obj["pms"],
                   let listData = try? JSONSerialization.data(withJSONObject: list),
-                  let decoded = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
+                  let decodedRaw = try? JSONDecoder().decode([PMHubPeerEntry].self, from: listData) {
+            let decoded = decodedRaw.filter(PMHubScope.isFlybotsPeer)
             if pms != decoded {
                 pms = decoded
                 notifyChanged()
@@ -1009,7 +1035,7 @@ enum PMHubError: LocalizedError {
         guard connected, let socket = wsTask else { throw PMHubError.relayOffline }
         let reqId = UUID().uuidString.lowercased()
         let boxJson = (try JSONSerialization.jsonObject(with: boxData)) as? [String: Any] ?? [:]
-        let payload: [String: Any] = ["type": "relay", "reqId": reqId, "toPmId": target.pmId, "box": boxJson]
+        let payload: [String: Any] = PMHubScope.scoped(["type": "relay", "reqId": reqId, "toPmId": target.pmId, "box": boxJson])
         guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
               let payloadText = String(data: payloadData, encoding: .utf8) else {
             throw PMHubError.invalidEnvelope

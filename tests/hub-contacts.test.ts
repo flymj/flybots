@@ -8,7 +8,7 @@ const peer = (pmId: string, online: boolean, name = pmId): PmHubPeerEntry => ({
   pmId,
   username: "flymjj",
   name,
-  clientKind: "desktop",
+  clientKind: "flybots",
   hostname: "some-host",
   publicKey: "pk",
   endpoints: [],
@@ -58,5 +58,19 @@ describe("hubRailContacts", () => {
   test("an empty selfPmId does not exclude every peer by prefix", () => {
     const bare = { ...snapshot([peer("pm_other", true)]), selfPmId: "" }
     expect(hubRailContacts(bare).map((c) => c.fingerprint)).toEqual(["pm_other"])
+  })
+  test("fail-closed: aerie and unknown-kind peers never enter the rail even while online", () => {
+    const aerieDesktop = { ...peer("pm_aerie", true), clientKind: "desktop" }
+    const aerieIos = { ...peer("pm_aerie_ios", true), clientKind: "aerie-ios" }
+    const cli = { ...peer("pm_cli", true), clientKind: "cli" }
+    const unknown = { ...peer("pm_unknown", true), clientKind: "" }
+    const contacts = hubRailContacts(snapshot([peer("pm_flybots", true), aerieDesktop, aerieIos, cli, unknown]))
+    expect(contacts.map((c) => c.fingerprint)).toEqual(["pm_flybots"])
+  })
+  test("a server-provided appScope wins over the self-reported clientKind", () => {
+    const spoofed = { ...peer("pm_spoof", true), clientKind: "flybots", appScope: "aerie" }
+    const mislabeled = { ...peer("pm_mislabeled", true), clientKind: "desktop", appScope: "flybots" }
+    const contacts = hubRailContacts(snapshot([spoofed, mislabeled]))
+    expect(contacts.map((c) => c.fingerprint)).toEqual(["pm_mislabeled"])
   })
 })

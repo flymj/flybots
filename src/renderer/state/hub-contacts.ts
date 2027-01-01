@@ -1,4 +1,5 @@
 import type { PmHubSnapshot } from "../../shared/pm-hub-types.ts"
+import { isFlybotsScopePeer } from "../../shared/pm-hub-scope.ts"
 
 export interface HubRailContact {
   id: string
@@ -14,6 +15,7 @@ export function hubRailContacts(snapshot: PmHubSnapshot | null): HubRailContact[
     .filter(
       (p) =>
         p.online &&
+        isFlybotsScopePeer(p) &&
         p.pmId !== snapshot.selfPmId &&
         !(snapshot.selfPmId !== "" && p.pmId.startsWith(`${snapshot.selfPmId}::`)),
     )

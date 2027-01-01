@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { DEFAULT_PM_HUB_URL, type PmHubSnapshot } from "../../shared/pm-hub-types.ts";
+import { isFlybotsScopePeer } from "../../shared/pm-hub-scope.ts";
 
 export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId: string) => void }) {
   const api = window.flybots.pmHub;
@@ -55,7 +56,7 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
     const isSelf = (pmId: string) =>
       pmId === snapshot.selfPmId ||
       (snapshot.selfPmId !== "" && pmId.startsWith(`${snapshot.selfPmId}::`));
-    const peers = snapshot.pms.filter((p) => !isSelf(p.pmId));
+    const peers = snapshot.pms.filter((p) => !isSelf(p.pmId) && isFlybotsScopePeer(p));
     const onlineCount = peers.filter((p) => p.online).length;
     return (
       <section className="pm-hub-card" aria-label="Account PMs" style={{ padding: 14, borderRadius: 12, border: "1px solid var(--border, #e5e7eb)", marginBottom: 16 }}>

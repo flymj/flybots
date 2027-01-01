@@ -55,7 +55,7 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
       token: directAuth.token,
       identity: { pmId: "pm_aerie_direct", ...generateKeyPair() },
       name: "Aerie-Direct",
-      clientKind: "desktop",
+      clientKind: "flybots",
       onRpc: async (method: string, params: Record<string, unknown>) => {
         if (method === "pm.history") return { messages: [{ id: "h1", role: "assistant", text: "Direct history", createdAt: 1 }] };
         if (method === "pm.send") return { messageId: params.messageId, status: "completed", reply: `Direct: ${params.text}` };
@@ -73,7 +73,7 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
       token: relayAuth.token,
       identity: { pmId: "pm_aerie_relay", ...generateKeyPair() },
       name: "Aerie-Relay",
-      clientKind: "cli",
+      clientKind: "flybots",
       disableDirectListener: true,
       onRpc: async (method: string, params: Record<string, unknown>) => {
         if (method === "pm.history") return { messages: [{ id: "r1", role: "assistant", text: "Relay history", createdAt: 1 }] };
@@ -223,6 +223,139 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
     }
   });
 
+  test.skipIf(!aeriePmHubPath)("fails closed against non-flybots peers on a legacy hub that still broadcasts them", async () => {
+    const { generateKeyPair, hubLogin, PmHubClient, startPmHubServer } = await import(aeriePmHubPath!);
+
+    const hub = startPmHubServer({
+      host: "127.0.0.1",
+      port: 0,
+      dbPath: ":memory:",
+    });
+    cleanups.push(() => hub.close());
+
+    const dir = mkdtempSync(join(tmpdir(), "flybots-pm-scope-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const fb = createFlybotsPmHub({ home: dir, name: "Scope-Mac", autoConnect: false });
+    cleanups.push(() => fb.close());
+
+    await fb.command({ op: "register", serverUrl: hub.origin, username: "carol", password: "password123" });
+
+    const auth = await hubLogin(hub.origin, "carol", "password123");
+    const aerieDesktop = new PmHubClient({
+      serverUrl: hub.origin,
+      username: auth.username,
+      token: auth.token,
+      identity: { pmId: "pm_aerie_scope", ...generateKeyPair() },
+      name: "Aerie-Desktop",
+      clientKind: "desktop",
+      disableDirectListener: true,
+    });
+    cleanups.push(() => aerieDesktop.close());
+    await aerieDesktop.waitConnected();
+
+    const phoneAuth = await hubLogin(hub.origin, "carol", "password123");
+    const flybotsPhone = new PmHubClient({
+      serverUrl: hub.origin,
+      username: phoneAuth.username,
+      token: phoneAuth.token,
+      identity: { pmId: "pm_flybots_scope", ...generateKeyPair() },
+      name: "Flybots-Phone",
+      clientKind: "flybots",
+      disableDirectListener: true,
+    });
+    cleanups.push(() => flybotsPhone.close());
+    await flybotsPhone.waitConnected();
+
+    const deadline = Date.now() + 2_000;
+    while (!fb.status().pms.some((p) => p.pmId === "pm_flybots_scope") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await fb.refreshPms();
+
+    const ids = fb.status().pms.map((p) => p.pmId);
+    expect(ids).toContain("pm_flybots_scope");
+    expect(ids).not.toContain("pm_aerie_scope");
+    expect(fb.listAsPmContacts().map((c) => c.id)).toEqual(["hub:pm_flybots_scope"]);
+
+    const restPms = await fetch(`${hub.origin}/api/v1/pms`, { headers: { authorization: `Bearer ${auth.token}` } });
+    const restBody = await restPms.json() as { pms: Array<{ pmId: string }> };
+    expect(restBody.pms.map((p) => p.pmId)).toContain("pm_aerie_scope");
+  });
+
+  test("declares appScope on every hub REST call and WS frame against a minimal capture hub", async () => {
+    const restHeaders: Array<{ path: string; scope: string | null; bodyScope?: unknown }> = [];
+    const wsFrames: Array<Record<string, unknown>> = [];
+    const sockets = new Set<{ send: (data: string) => void }>();
+    const selfPmId = "pm_capture_self";
+    const peer = {
+      pmId: "pm_capture_peer",
+      username: "eve",
+      name: "Eve-Phone",
+      clientKind: "flybots",
+      hostname: "iphone.local",
+      publicKey: "pk",
+      endpoints: [],
+      online: true,
+      updatedAt: 1,
+    };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req, srv) {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/v1/ws") {
+          if (srv.upgrade(req)) return undefined;
+          return new Response("upgrade failed", { status: 400 });
+        }
+        const body = req.method === "POST" ? await req.json().catch(() => ({})) as Record<string, unknown> : {};
+        restHeaders.push({ path: url.pathname, scope: req.headers.get("appScope"), bodyScope: body.appScope });
+        if (url.pathname === "/api/v1/register" || url.pathname === "/api/v1/login") {
+          return Response.json({ username: "eve", token: "tok_capture" });
+        }
+        if (url.pathname === "/api/v1/pms") return Response.json({ pms: [peer] });
+        return Response.json({ ok: true });
+      },
+      websocket: {
+        open(ws) { sockets.add(ws); },
+        close(ws) { sockets.delete(ws); },
+        message(ws, raw) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>;
+          wsFrames.push(frame);
+          if (frame.type === "auth") {
+            ws.send(JSON.stringify({ type: "authed", pms: [peer] }));
+          }
+        },
+      },
+    });
+    cleanups.push(() => server.stop(true));
+
+    const dir = mkdtempSync(join(tmpdir(), "flybots-pm-capture-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const fb = createFlybotsPmHub({ home: dir, name: "Capture-Mac", autoConnect: false, disableDirectListener: true });
+    cleanups.push(() => fb.close());
+
+    await fb.command({ op: "register", serverUrl: `http://127.0.0.1:${server.port}`, username: "eve", password: "password123" });
+    const deadline = Date.now() + 2_000;
+    while (!wsFrames.some((f) => f.type === "sync_pms") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    fb.ensureConnected();
+    const snapshotWhileConnected = fb.status();
+    expect(snapshotWhileConnected.pms.map((p) => p.pmId)).toEqual(["pm_capture_peer"]);
+    await fb.command({ op: "logout" });
+
+    expect(restHeaders.length).toBeGreaterThan(0);
+    for (const call of restHeaders) expect(call.scope).toBe("flybots");
+    const authCall = restHeaders.find((c) => c.path === "/api/v1/register");
+    expect(authCall?.bodyScope).toBe("flybots");
+
+    expect(wsFrames.length).toBeGreaterThan(0);
+    for (const frame of wsFrames) expect(frame.appScope).toBe("flybots");
+    for (const type of ["auth", "register_pm", "sync_pms", "ping"]) {
+      expect(wsFrames.some((f) => f.type === type)).toBe(true);
+    }
+  });
+
   test.skipIf(!aeriePmHubPath)("maps local VoxLoom taskId history rows back to client messageId and deduplicates refresh against server-generated IDs", async () => {
     const {
       generateKeyPair,
@@ -282,7 +415,7 @@ describe("Flybots Mac pm-hub interop with Aerie PM", () => {
       token: peerAuth.token,
       identity: { pmId: "pm_bob_remote", ...generateKeyPair() },
       name: "Remote-Server-Ids",
-      clientKind: "desktop",
+      clientKind: "flybots",
       disableDirectListener: true,
       onRpc: async (method: string, params: Record<string, unknown>) => {
         if (method === "pm.history") return { messages: [...remoteHistory] };

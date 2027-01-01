@@ -91,6 +91,36 @@ do {
     check(state.messages.filter { $0.role == "ROLE_USER" }.count == 3, "queued third identical message preserved alongside active turn")
 }
 
+// 5. App-scope isolation: outbound frames always declare flybots, and only flybots peers pass the read filter.
+do {
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:1")!)
+    PMHubScope.stamp(&req)
+    check(req.value(forHTTPHeaderField: "appScope") == "flybots", "REST requests carry the appScope header")
+
+    var frame = PMHubScope.scoped(["type": "sync_pms"])
+    check(frame["appScope"] as? String == "flybots", "WS frames carry the appScope field")
+    frame = PMHubScope.scoped(["type": "auth", "appScope": "aerie"])
+    check(frame["appScope"] as? String == "flybots", "scope declaration cannot be overridden by callers")
+
+    func makePeer(kind: String, scope: String?) -> PMHubPeerEntry {
+        var obj: [String: Any] = [
+            "pmId": "pm_\(kind)", "username": "u", "name": "n", "clientKind": kind,
+            "hostname": "h", "publicKey": "pk", "endpoints": [], "online": true, "updatedAt": 1,
+        ]
+        if let scope { obj["appScope"] = scope }
+        let data = try! JSONSerialization.data(withJSONObject: obj)
+        return try! JSONDecoder().decode(PMHubPeerEntry.self, from: data)
+    }
+
+    check(PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: nil)), "legacy flybots peer without appScope is kept")
+    check(!PMHubScope.isFlybotsPeer(makePeer(kind: "desktop", scope: nil)), "legacy aerie desktop peer is dropped")
+    check(!PMHubScope.isFlybotsPeer(makePeer(kind: "aerie-ios", scope: nil)), "legacy aerie-ios peer is dropped")
+    check(!PMHubScope.isFlybotsPeer(makePeer(kind: "", scope: nil)), "unknown-kind peer fails closed")
+    check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "aerie")), "server appScope overrides spoofed clientKind")
+    check(PMHubScope.isFlybotsPeer(makePeer(kind: "desktop", scope: "flybots")), "server appScope rescues mislabeled clientKind")
+    check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "")), "empty server appScope fails closed")
+}
+
 if failures > 0 { print("FAILURES: \(failures)"); exit(1) }
 print("ALL OK")
 `
@@ -106,7 +136,12 @@ describe("PmHub.swift reconciliation", () => {
       expect(start).toBeGreaterThan(-1)
       expect(end).toBeGreaterThan(start)
       const snippet = source.slice(start, end)
-      const mainSwift = `import Foundation\ntypealias PMObject = [String: Any]\n\n${snippet}\n\n${harness}`
+      const entryStart = source.indexOf("struct PMHubPeerEntry")
+      const entryEnd = source.indexOf("private struct PMHubSession")
+      expect(entryStart).toBeGreaterThan(-1)
+      expect(entryEnd).toBeGreaterThan(entryStart)
+      const entrySnippet = source.slice(entryStart, entryEnd)
+      const mainSwift = `import Foundation\ntypealias PMObject = [String: Any]\n\n${entrySnippet}\n${snippet}\n\n${harness}`
       writeFileSync(join(dir, "main.swift"), mainSwift)
       const cache = ["-module-cache-path", join(dir, "modules")]
       const run = Bun.spawnSync(["swift", ...cache, join(dir, "main.swift")], { stdout: "pipe", stderr: "pipe" })

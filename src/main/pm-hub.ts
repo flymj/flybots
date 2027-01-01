@@ -19,6 +19,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from "nod
 import { hostname as osHostname, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { PmChatInput, PmChatSnapshot, PmContact, PmThread, PmTraceItem } from "../qca-ui/pm-chat-model.ts";
+import { appScopeHeaders, isFlybotsScopePeer, PM_HUB_APP_SCOPE, withAppScope } from "../shared/pm-hub-scope.ts";
 import {
   DEFAULT_PM_HUB_URL,
   type PmHubCommand,
@@ -171,7 +172,11 @@ async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, {
+      ...init,
+      headers: appScopeHeaders({ ...(init.headers as Record<string, string> | undefined) }),
+      signal: controller.signal,
+    });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : `HTTP ${res.status}`);
     return data as T;
@@ -518,7 +523,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     selfPmIds = nextIds;
     primaryPmId = entries[0]?.pmId ?? identity.pmId;
     try {
-      ws.send(JSON.stringify({ type: "sync_pms", pms: entries }));
+      ws.send(JSON.stringify(withAppScope({ type: "sync_pms", pms: entries })));
     } catch {
       // Ignore closing socket.
     }
@@ -576,7 +581,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     }
     const sentAt = Date.now();
     try {
-      ws.send(JSON.stringify({ type: "ping", at: sentAt }));
+      ws.send(JSON.stringify(withAppScope({ type: "ping", at: sentAt })));
     } catch {
       forceReconnect();
       return;
@@ -629,7 +634,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
           directPort = addr.port;
           directEndpoints = collectEndpoints(directPort);
           if (connected && ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "update_links", endpoints: directEndpoints, directPort }));
+            ws.send(JSON.stringify(withAppScope({ type: "update_links", endpoints: directEndpoints, directPort })));
           }
         }
       });
@@ -650,7 +655,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     socket.addEventListener("open", () => {
       if (closed || ws !== socket) return;
       lastPongAt = Date.now();
-      socket.send(JSON.stringify({ type: "auth", token: session.token }));
+      socket.send(JSON.stringify(withAppScope({ type: "auth", token: session.token })));
     });
     socket.addEventListener("message", (event) => {
       if (closed || ws !== socket) return;
@@ -671,9 +676,9 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         lastPongAt = Date.now();
         reconnectAttempt = 0;
         lastError = undefined;
-        if (Array.isArray(msg.pms)) pms = msg.pms as PmHubPeerEntry[];
+        if (Array.isArray(msg.pms)) pms = (msg.pms as PmHubPeerEntry[]).filter(isFlybotsScopePeer);
         try {
-          socket.send(JSON.stringify({
+          socket.send(JSON.stringify(withAppScope({
             type: "register_pm",
             pmId: identity.pmId,
             name: selfName,
@@ -682,7 +687,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
             publicKey: identity.publicKey,
             endpoints: directEndpoints,
             ...(directPort ? { directPort } : {}),
-          }));
+          })));
         } catch {
           // Ignore closing socket.
         }
@@ -703,7 +708,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
               forceReconnect();
               return;
             }
-            try { ws.send(JSON.stringify({ type: "ping", at: Date.now() })); }
+            try { ws.send(JSON.stringify(withAppScope({ type: "ping", at: Date.now() }))); }
             catch { forceReconnect(); }
           }, PING_INTERVAL_MS);
           pingTimer.unref?.();
@@ -712,7 +717,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         return;
       }
       if (msg.type === "pms" && Array.isArray(msg.pms)) {
-        pms = msg.pms as PmHubPeerEntry[];
+        pms = (msg.pms as PmHubPeerEntry[]).filter(isFlybotsScopePeer);
         for (const peer of pms) {
           if (peer.online && threadsByPeer.get(peer.pmId)?.queue.length) {
             void drainPeerQueue(peer.pmId);
@@ -729,7 +734,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         if (!reqId || !fromPmId || !isBox(box)) return;
         void handleIncomingBox(box, toPmId).then((replyBox) => {
           if (ws === socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: "relay_reply", reqId, toPmId: fromPmId, box: replyBox }));
+            socket.send(JSON.stringify(withAppScope({ type: "relay_reply", reqId, toPmId: fromPmId, box: replyBox })));
           }
         });
         return;
@@ -786,7 +791,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
       method: "GET",
       headers: { authorization: `Bearer ${state.session.token}` },
     });
-    pms = res.pms;
+    pms = res.pms.filter(isFlybotsScopePeer);
     emit();
     return status();
   };
@@ -841,7 +846,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
         reject(new Error("Relay request timed out."));
       }, RELAY_TIMEOUT_MS);
       pendingRelays.set(reqId, { resolve, reject, timer });
-      ws!.send(JSON.stringify({ type: "relay", reqId, toPmId: target!.pmId, box }));
+      ws!.send(JSON.stringify(withAppScope({ type: "relay", reqId, toPmId: target!.pmId, box })));
     });
     const opened = openBox<{ ok: boolean; result?: T; error?: string }>(identity.privateKey, identity.publicKey, replyBox);
     if (!opened.ok) throw new Error(opened.error || "Remote PM rejected request.");
@@ -1282,7 +1287,7 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
     const res = await fetchJson<{ username: string; token: string }>(`${normalized}/api/v1/${op}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
+      body: JSON.stringify(withAppScope({ username: username.trim().toLowerCase(), password })),
     });
     stopTransport();
     state = { ...state, session: { serverUrl: normalized, username: res.username, token: res.token } };

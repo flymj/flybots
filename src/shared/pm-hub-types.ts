@@ -9,6 +9,8 @@ export interface PmHubPeerEntry {
   username: string;
   name: string;
   clientKind: string;
+  /** Server-assigned application namespace; absent on hubs that predate app-scope isolation. */
+  appScope?: string;
   hostname: string;
   workspace?: string;
   publicKey: string;
