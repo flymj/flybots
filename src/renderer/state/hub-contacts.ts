@@ -1,0 +1,27 @@
+import type { PmHubSnapshot } from "../../shared/pm-hub-types.ts"
+
+export interface HubRailContact {
+  id: string
+  direction: "out"
+  state: "active"
+  name: string
+  fingerprint: string
+}
+
+export function hubRailContacts(snapshot: PmHubSnapshot | null): HubRailContact[] {
+  if (!snapshot?.loggedIn) return []
+  return snapshot.pms
+    .filter(
+      (p) =>
+        p.online &&
+        p.pmId !== snapshot.selfPmId &&
+        !(snapshot.selfPmId !== "" && p.pmId.startsWith(`${snapshot.selfPmId}::`)),
+    )
+    .map((p) => ({
+      id: `hub:${p.pmId}`,
+      direction: "out" as const,
+      state: "active" as const,
+      name: p.name,
+      fingerprint: p.pmId,
+    }))
+}

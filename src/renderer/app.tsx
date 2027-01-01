@@ -111,6 +111,7 @@ import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLeve
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import { LIMITS, type AccountHint } from "../shared/ipc.ts"
 import type { PmHubSnapshot } from "../shared/pm-hub-types.ts"
+import { hubRailContacts as hubContactsOf } from "./state/hub-contacts.ts"
 import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ReleaseUpdateView, ScheduleView, SecureEndedView } from "../shared/model.ts"
 
 /** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
@@ -208,22 +209,7 @@ export function App() {
       off?.()
     }
   }, [pmHub, links.call])
-  const hubRailContacts = useMemo(() => {
-    if (!pmHubState?.loggedIn) return []
-    return pmHubState.pms
-      .filter(
-        (p) =>
-          p.pmId !== pmHubState.selfPmId &&
-          !(pmHubState.selfPmId !== "" && p.pmId.startsWith(`${pmHubState.selfPmId}::`)),
-      )
-      .map((p) => ({
-        id: `hub:${p.pmId}`,
-        direction: "out" as const,
-        state: "active" as const,
-        name: p.name,
-        fingerprint: p.pmId,
-      }))
-  }, [pmHubState])
+  const hubRailContacts = useMemo(() => hubContactsOf(pmHubState), [pmHubState])
   const pmHubPeerCount = hubRailContacts.length
   const navigation = useRef(0)
   const dispatch = useCallback((action: AppAction) => {
