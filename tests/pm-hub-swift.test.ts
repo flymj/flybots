@@ -143,6 +143,14 @@ print("ALL OK")
 `
 
 describe("PmHub.swift reconciliation", () => {
+  test("all PM Hub Swift sources are registered in the iOS Xcode project", () => {
+    const pbx = readFileSync(fileURLToPath(new URL("../ios/App/App.xcodeproj/project.pbxproj", import.meta.url)), "utf8")
+    for (const file of ["PmTransport.swift", "PmHistory.swift", "PmLinksView.swift", "PmHub.swift"]) {
+      expect(pbx).toContain(`/* ${file} in Sources */`)
+      expect(pbx).toContain(`path = ${file};`)
+    }
+  })
+
   test.skipIf(!hasSwift)("deduplicates active server-ID refreshes and racing replies without dropping repeated identical sends", () => {
     const dir = mkdtempSync(join(tmpdir(), "flybots-pmhub-swift-"))
     try {
