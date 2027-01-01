@@ -40,7 +40,7 @@ const entry = `
   import { createRoot } from "react-dom/client"
   import { PmConversation } from "../src/qca-ui/pm-chat.tsx"
 
-  const contact = { id: "hub:pm_mac::agent_1", name: "Mac Agent", fingerprint: "pm_mac::agent_1", state: "active", status: "flybots · mac · P2P", online: true }
+  const contact = { id: "hub:pm_mac::agent_1", name: "Mac Agent", hostname: "office-m5-pro", fingerprint: "pm_mac::agent_1", state: "active", status: "office-m5-pro · P2P", online: true }
   const calls = []
   let pushListener = null
   let resolvePendingSend = null
@@ -134,5 +134,58 @@ browserTest("touch pointerdown followed by synthetic detail=0 click sends once a
     // Exactly ONE user bubble must be visible — no stuck optimistic duplicate.
     expect(await page.locator(".bubble-user").count()).toBe(1)
     expect(await page.locator(".bubble-user").first().textContent()).toBe("你好电脑")
+    // Header badge identifies the source computer.
+    expect(await page.locator(".chat-head .bot-kind").first().textContent()).toBe("office-m5-pro")
+  })
+})
+
+const desktopRailEntry = `
+  import { createRoot } from "react-dom/client"
+  import { BotRail } from "../src/renderer/components/BotRail.tsx"
+  import { pmBot } from "../src/qca-ui/pm-chat-model.ts"
+  import { peerKind } from "../src/qca-ui/a2a-model.ts"
+
+  window.mobileKinds = [
+    peerKind(pmBot({ id: "hub:pm_a::flyclaw", name: "flyclaw", hostname: "office-m5-pro", fingerprint: "pm_a::flyclaw", state: "active", status: "office-m5-pro · P2P", online: true })),
+    peerKind(pmBot({ id: "pm_legacy", name: "legacy", fingerprint: "fp", state: "active", status: "Ready" })),
+  ]
+
+  createRoot(document.getElementById("root")).render(
+    <aside className="sidebar">
+      <BotRail
+        bots={[]}
+        selectedBotId={null}
+        groups={{}}
+        selectedRef={null}
+        status={null}
+        linked={{
+          contacts: [
+            { id: "hub:pm_a::flyclaw", direction: "out", state: "active", name: "flyclaw", fingerprint: "pm_a::flyclaw", hostname: "office-m5-pro" },
+            { id: "hub:pm_b::flyclaw", direction: "out", state: "active", name: "flyclaw", fingerprint: "pm_b::flyclaw", hostname: "home-studio" },
+          ],
+          selected: null,
+          open: () => {},
+          hasDraft: () => false,
+        }}
+        onSelectBot={() => {}}
+        onReadGroup={async () => {}}
+        onSelect={() => {}}
+        onExport={() => {}}
+        onPublish={() => {}}
+        sharing={null}
+        onImport={() => {}}
+        onNewAgent={() => {}}
+      />
+    </aside>
+  )
+`
+
+browserTest("desktop BotRail and mobile peerKind display the source computer label on shared hub agents", async () => {
+  await withPage(desktopRailEntry, async (page) => {
+    await page.locator(".agent-server").first().waitFor()
+    const labels = await page.locator(".agent-server").allTextContents()
+    expect(labels).toEqual(["office-m5-pro", "home-studio"])
+    const mobileKinds = await page.evaluate(() => (window as any).mobileKinds)
+    expect(mobileKinds).toEqual(["office-m5-pro", "A2A"])
   })
 })

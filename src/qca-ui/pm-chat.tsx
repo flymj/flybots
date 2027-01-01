@@ -317,15 +317,18 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
     <button type="button" className="qbtn danger" disabled={busy}
       onClick={() => void perform({ op: "cancel", contactId, threadId: thread.id })}>Cancel task</button>
   )
+  const hostLabel = contact?.hostname?.trim() || ""
   const status = !contact
     ? (error ? "Connection error" : "Loading…")
     : peerOffline
-      ? "Offline · queued messages send on reconnect"
+      ? (hostLabel ? `Offline · ${hostLabel} · queued messages send on reconnect` : "Offline · queued messages send on reconnect")
       : !active
         ? contact.status
         : parallel
           ? `${open.length} open tasks`
-          : `Authorized · ${contact.fingerprint}`
+          : isHub && hostLabel
+            ? `${hostLabel} · P2P`
+            : `Authorized · ${contact.fingerprint}`
   const hint = isHub
     ? ""
     : !active || !open.length ? "" : single ? taskStatus(single)
@@ -350,7 +353,7 @@ export function PmChatView({ contactId, name, voice, onBack, snapshot, busy, err
       <div className="chat-head-title">
         <div className="chat-head-identity">
           <span className="chat-head-name">{name}</span>
-          <span className="bot-kind approval-kind">PM</span>
+          <span className="bot-kind approval-kind">{hostLabel || "PM"}</span>
           {hubQueuedTotal > 0 && <span className="pm-queued-pill">{hubQueuedTotal} queued</span>}
         </div>
         <span className="chat-head-status">

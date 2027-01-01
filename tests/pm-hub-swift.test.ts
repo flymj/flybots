@@ -116,6 +116,26 @@ do {
     check(PMHubScope.isFlybotsPeer(makePeer(kind: "desktop", scope: "flybots")), "server appScope rescues mislabeled clientKind")
     check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "")), "empty server appScope fails closed")
     check(!PMHubScope.isFlybotsPeer(makePeer(kind: "flybots", scope: "legacy")), "legacy-scope entry fails closed")
+
+    check(PMHubScope.formatHostLabel("office-m5-pro.local") == "office-m5-pro", "strips .local from hostname")
+    check(PMHubScope.formatHostLabel("  Studio-Mac.LOCAL ") == "Studio-Mac", "case-insensitive .local stripping")
+
+    func makeHostPeer(host: String, online: Bool) -> PMHubPeerEntry {
+        let obj: [String: Any] = [
+            "pmId": "pm_mac::flyclaw", "username": "u", "name": "flyclaw", "clientKind": "flybots",
+            "appScope": "flybots", "hostname": host, "publicKey": "pk", "endpoints": [], "online": online, "updatedAt": 1,
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: obj)
+        return try! JSONDecoder().decode(PMHubPeerEntry.self, from: data)
+    }
+
+    let onlineContact = PMHubScope.contactPayload(for: makeHostPeer(host: "office-m5-pro.local", online: true))
+    check(onlineContact["hostname"] as? String == "office-m5-pro", "online contact carries cleaned hostname")
+    check(onlineContact["status"] as? String == "office-m5-pro \u{00B7} P2P", "online status includes computer name")
+
+    let offlineContact = PMHubScope.contactPayload(for: makeHostPeer(host: "home-mac.local", online: false))
+    check(offlineContact["hostname"] as? String == "home-mac", "offline contact preserves cleaned hostname")
+    check((offlineContact["status"] as? String)?.contains("home-mac") == true, "offline status keeps computer name")
 }
 
 if failures > 0 { print("FAILURES: \(failures)"); exit(1) }

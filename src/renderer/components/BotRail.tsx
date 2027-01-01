@@ -13,7 +13,7 @@ import { RailHeading, useRailFold } from "./RailHeading.tsx"
 
 interface Props {
   linked?: {
-    contacts: import("../../../vendor/pm-link/contracts.ts").Contact[]
+    contacts: Array<import("../../../vendor/pm-link/contracts.ts").Contact & { hostname?: string }>
     selected: string | null
     open(id: string): void
     hasDraft(id: string): boolean
@@ -272,15 +272,19 @@ export function BotRail({ linked, bots, selectedBotId, groups, selectedRef, stat
       })}
       {!collapsed && linked?.contacts.map(c => {
         const selected = linked.selected === c.id
+        const isHub = c.id.startsWith("hub:")
+        const hostLabel = c.hostname?.trim() || ""
+        const originLabel = isHub ? (hostLabel ? `来自 ${hostLabel}` : "跨设备 Agent") : "A2A Agent"
         return <li key={`pm:${c.id}`} className="agent-line">
           <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}
-            title={`${c.name} · ${c.fingerprint.slice(0, 12)}`} onClick={() => linked.open(c.id)}>
-            <span className="rail-origin-avatar a2a" role="img" aria-label="A2A Agent">A</span>
+            title={hostLabel ? `${c.name} · 来自 ${hostLabel}` : `${c.name} · ${c.fingerprint.slice(0, 12)}`} onClick={() => linked.open(c.id)}>
+            <span className="rail-origin-avatar a2a" role="img" aria-label={originLabel} title={originLabel}>{isHub ? "H" : "A"}</span>
             <span className="agent-name">{c.name}</span>
+            {hostLabel && <span className="chip agent-server" title={`来自 ${hostLabel}`}>{hostLabel}</span>}
             {c.state === "pending" && <span className="chip agent-server">待批准</span>}
             {linked.hasDraft(c.id) && <span className="draft-mark">草稿</span>}
           </button>
-          {linked.remove && <AgentActions name={c.name} onDelete={() => linked.remove!(c.id)} />}
+          {linked.remove && !isHub && <AgentActions name={c.name} onDelete={() => linked.remove!(c.id)} />}
         </li>
       })}
       {bots.map(bot => {

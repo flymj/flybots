@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { DEFAULT_PM_HUB_URL, type PmHubSnapshot } from "../../shared/pm-hub-types.ts";
-import { isFlybotsScopePeer } from "../../shared/pm-hub-scope.ts";
+import { formatHubHostLabel, isFlybotsScopePeer } from "../../shared/pm-hub-scope.ts";
 
 export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId: string) => void }) {
   const api = window.flybots.pmHub;
@@ -81,24 +81,27 @@ export function PmHubAccountCard({ onOpenContact }: { onOpenContact: (contactId:
         {snapshot.error && <p role="alert" style={{ fontSize: 12, color: "#b45309", marginTop: 8 }}>{snapshot.error}</p>}
         {peers.length > 0 ? (
           <div style={{ display: "grid", gap: 6, marginTop: 10 }}>
-            {peers.map((pm) => (
-              <button
-                key={pm.pmId}
-                type="button"
-                onClick={() => onOpenContact(`hub:${pm.pmId}`)}
-                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border, #e5e7eb)", textAlign: "left" }}
-              >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                  <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: pm.online ? "#22c55e" : "#f59e0b" }} />
-                  <span><strong>{pm.name}</strong> <small style={{ opacity: 0.7 }}>({pm.clientKind} · {pm.hostname})</small></span>
-                </span>
-                <small style={{ opacity: 0.8 }}>{pm.online ? "在线 · P2P" : "离线 · 可排队"}</small>
-              </button>
-            ))}
+            {peers.map((pm) => {
+              const hostLabel = formatHubHostLabel(pm.hostname);
+              return (
+                <button
+                  key={pm.pmId}
+                  type="button"
+                  onClick={() => onOpenContact(`hub:${pm.pmId}`)}
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border, #e5e7eb)", textAlign: "left" }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: pm.online ? "#22c55e" : "#f59e0b" }} />
+                    <span><strong>{pm.name}</strong>{hostLabel && <small style={{ opacity: 0.7 }}> (来自 {hostLabel})</small>}</span>
+                  </span>
+                  <small style={{ opacity: 0.8 }}>{pm.online ? "在线 · P2P" : "离线 · 可排队"}</small>
+                </button>
+              );
+            })}
           </div>
         ) : (
           <p style={{ fontSize: 12, opacity: 0.75, marginTop: 8 }}>
-            Sign in to the same hub and account from Aerie Desktop or CLI (`/login`) to chat over P2P.
+            在其他电脑或手机的 Flybots 上登录同一账号，即可共享 Agent 列表并通过 P2P 端到端加密对话。
           </p>
         )}
       </section>

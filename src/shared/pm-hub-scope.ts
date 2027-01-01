@@ -10,3 +10,8 @@ export function isFlybotsScopePeer(peer: PmHubPeerEntry): boolean {
   if (peer.appScope !== undefined) return peer.appScope === PM_HUB_APP_SCOPE
   return peer.clientKind === PM_HUB_APP_SCOPE
 }
+
+/** Clean computer/device label shown beside shared hub agents (strips mDNS `.local`). */
+export function formatHubHostLabel(hostname: string | undefined): string {
+  return (hostname ?? "").trim().replace(/\.local$/iu, "")
+}

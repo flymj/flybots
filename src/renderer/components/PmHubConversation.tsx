@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { PmChatSnapshot, PmMessage, PmTraceItem } from "../../qca-ui/pm-chat-model.ts"
+import { formatHubHostLabel } from "../../shared/pm-hub-scope.ts"
 import type { PmHubSnapshot } from "../../shared/pm-hub-types.ts"
 import type { ComposerDraft } from "../state/composer-drafts.ts"
 import type { ComposerGate } from "../state/chat.ts"
@@ -60,6 +61,7 @@ export function PmHubConversation({
 
   const contact = snapshot?.contacts.find((c) => c.id === contactId)
   const displayName = peer?.name || contact?.name || rawPmId.slice(0, 12)
+  const hostLabel = formatHubHostLabel(peer?.hostname || contact?.hostname)
   const peerOnline = peer ? peer.online : (contact?.online ?? true)
   const thread = snapshot?.conversation?.threads[0]
   const nativeMessages = thread?.messages ?? []
@@ -162,14 +164,15 @@ export function PmHubConversation({
   const allMessages = [...nativeMessages, ...pendingOptimistic]
   const lastSent = allMessages.findLast((m) => m.role === "ROLE_USER")
   const statusLine = !peerOnline
-    ? "离线 · 发送后会排队并在上线时自动送达"
-    : snapshot?.notice || (peer ? `${peer.clientKind} · ${peer.hostname} · P2P` : "")
+    ? (hostLabel ? `离线 · 来自 ${hostLabel} · 发送后会排队并在上线时自动送达` : "离线 · 发送后会排队并在上线时自动送达")
+    : snapshot?.notice || (hostLabel ? `来自 ${hostLabel} · P2P` : peer ? `${peer.clientKind} · P2P` : "")
 
   return (
     <div className="conversation-layout">
       <div className="conversation-chat">
         <ConversationHeader
           agentName={displayName}
+          sourceHost={hostLabel || undefined}
           agentRef={`pm:${contactId}`}
           onOpenSettings={manage}
         />

@@ -107,7 +107,7 @@ function renderModelOptions(options: readonly ModelOption[]) {
   )
 }
 
-export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, newTopic, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { computer?: HeaderComputerProps | undefined; newGroup?: HeaderNewGroupProps | undefined; newTopic?: HeaderNewTopicProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
+export function ConversationHeader({ computer, agentName, sourceHost, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, newTopic, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { computer?: HeaderComputerProps | undefined; newGroup?: HeaderNewGroupProps | undefined; newTopic?: HeaderNewTopicProps | undefined; agentName: string | null; sourceHost?: string | undefined; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openRuntime, setOpenRuntime] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
@@ -139,6 +139,7 @@ export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
         : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title" title={agentName ?? undefined}>{agentName ?? "Conversation"}</span>
+      {sourceHost && <span className="chip agent-server" title={`来自 ${sourceHost}`}>{sourceHost}</span>}
       {hasRuntimeControl && (
         <div className="header-runtime" ref={runtimeRef}>
           <button

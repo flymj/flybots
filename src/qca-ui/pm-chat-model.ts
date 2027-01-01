@@ -9,7 +9,7 @@ export type PmTraceItem = {
   at?: number
 }
 
-export type PmContact = { id: string; name: string; fingerprint: string; state: "active" | "pending" | "revoked" | "expired"; status: string; online?: boolean }
+export type PmContact = { id: string; name: string; fingerprint: string; state: "active" | "pending" | "revoked" | "expired"; status: string; online?: boolean; hostname?: string }
 export type PmMessage = { id: string; role: "ROLE_USER" | "ROLE_AGENT"; text: string; delivery?: "queued" | "sending" | "working" | "sent" | "failed"; error?: string; trace?: PmTraceItem[]; streaming?: boolean }
 export type PmThread = { id: string; state: string; messages: PmMessage[]; pending?: PmMessage; cancelling: boolean; ownerApproval?: "pending" | "denied" | "resolved"; trace?: PmTraceItem[]; partialReply?: string; queuedCount?: number }
 export type PmChatSnapshot = { contacts: PmContact[]; conversation?: { contactId: string; threads: PmThread[] }; notice?: string }
@@ -20,7 +20,7 @@ export interface PmChatGateway {
 }
 
 export function pmBot(contact: PmContact): A2aBot {
-  return { id: `pm:${contact.id}`, kind: "a2a", pm: true, name: contact.name, host: "", agentUrl: "",
+  return { id: `pm:${contact.id}`, kind: "a2a", pm: true, name: contact.name, host: contact.hostname ?? "", agentUrl: "",
     description: contact.status, streaming: false, state: "ready" }
 }
 

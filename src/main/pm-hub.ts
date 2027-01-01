@@ -19,7 +19,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from "nod
 import { hostname as osHostname, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { PmChatInput, PmChatSnapshot, PmContact, PmThread, PmTraceItem } from "../qca-ui/pm-chat-model.ts";
-import { isFlybotsScopePeer, PM_HUB_APP_SCOPE, withAppScope } from "../shared/pm-hub-scope.ts";
+import { formatHubHostLabel, isFlybotsScopePeer, PM_HUB_APP_SCOPE, withAppScope } from "../shared/pm-hub-scope.ts";
 import {
   DEFAULT_PM_HUB_URL,
   type PmHubCommand,
@@ -860,15 +860,21 @@ export function createFlybotsPmHub(options: FlybotsPmHubOptions) {
   const listAsPmContacts = (): PmContact[] => {
     if (!state.session) return [];
     return pms
-      .filter((p) => !isSelfPmId(p.pmId))
-      .map((p): PmContact => ({
-        id: `hub:${p.pmId}`,
-        name: p.name,
-        fingerprint: p.pmId,
-        state: "active",
-        online: p.online,
-        status: p.online ? `${p.clientKind} · ${p.hostname} · P2P` : "Offline · messages will queue",
-      }));
+      .filter((p) => !isSelfPmId(p.pmId) && isFlybotsScopePeer(p))
+      .map((p): PmContact => {
+        const host = formatHubHostLabel(p.hostname);
+        return {
+          id: `hub:${p.pmId}`,
+          name: p.name,
+          fingerprint: p.pmId,
+          state: "active",
+          online: p.online,
+          ...(host ? { hostname: host } : {}),
+          status: p.online
+            ? (host ? `${host} · P2P` : `${p.clientKind} · P2P`)
+            : (host ? `Offline · ${host} · messages will queue` : "Offline · messages will queue"),
+        };
+      });
   };
 
   const ensurePeerState = (pmId: string): OutboundPeerState => {

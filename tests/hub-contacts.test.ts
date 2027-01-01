@@ -35,7 +35,17 @@ describe("hubRailContacts", () => {
       peer("pm_other", true, "reframe"),
     ]))
     expect(contacts).toEqual([
-      { id: "hub:pm_other", direction: "out", state: "active", name: "reframe", fingerprint: "pm_other" },
+      { id: "hub:pm_other", direction: "out", state: "active", name: "reframe", fingerprint: "pm_other", hostname: "some-host" },
+    ])
+  })
+  test("carries cleaned computer labels so agents with the same name from different machines stay distinguishable", () => {
+    const contacts = hubRailContacts(snapshot([
+      { ...peer("pm_a::flyclaw", true, "flyclaw"), hostname: "office-m5-pro.local" },
+      { ...peer("pm_b::flyclaw", true, "flyclaw"), hostname: "home-studio.LOCAL" },
+    ]))
+    expect(contacts.map((c) => [c.name, c.hostname])).toEqual([
+      ["flyclaw", "office-m5-pro"],
+      ["flyclaw", "home-studio"],
     ])
   })
   test("an offline device leaves the rail and the account-row badge", () => {

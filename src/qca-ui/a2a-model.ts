@@ -28,7 +28,8 @@ export type A2aImportResult = { bot: A2aBot }
 export type AgentImportOutcome = A2aImportResult | { pmOpened: true; contactId: string }
 
 /** What the badge beside a name says. */
-export const peerKind = (bot: A2aBot): string => bot.kind === "account" ? "Account" : "A2A"
+export const peerKind = (bot: A2aBot): string =>
+  bot.kind === "account" ? "Account" : bot.pm && bot.host ? bot.host : "A2A"
 
 /** A list refresh may read local storage or a cached card. It does not prove reachability. */
 export function peerStatus(bot: A2aBot): string {

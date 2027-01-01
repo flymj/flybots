@@ -1,5 +1,5 @@
 import type { PmHubSnapshot } from "../../shared/pm-hub-types.ts"
-import { isFlybotsScopePeer } from "../../shared/pm-hub-scope.ts"
+import { formatHubHostLabel, isFlybotsScopePeer } from "../../shared/pm-hub-scope.ts"
 
 export interface HubRailContact {
   id: string
@@ -7,6 +7,7 @@ export interface HubRailContact {
   state: "active"
   name: string
   fingerprint: string
+  hostname?: string
 }
 
 export function hubRailContacts(snapshot: PmHubSnapshot | null): HubRailContact[] {
@@ -19,11 +20,15 @@ export function hubRailContacts(snapshot: PmHubSnapshot | null): HubRailContact[
         p.pmId !== snapshot.selfPmId &&
         !(snapshot.selfPmId !== "" && p.pmId.startsWith(`${snapshot.selfPmId}::`)),
     )
-    .map((p) => ({
-      id: `hub:${p.pmId}`,
-      direction: "out" as const,
-      state: "active" as const,
-      name: p.name,
-      fingerprint: p.pmId,
-    }))
+    .map((p) => {
+      const hostname = formatHubHostLabel(p.hostname)
+      return {
+        id: `hub:${p.pmId}`,
+        direction: "out" as const,
+        state: "active" as const,
+        name: p.name,
+        fingerprint: p.pmId,
+        ...(hostname ? { hostname } : {}),
+      }
+    })
 }

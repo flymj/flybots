@@ -51,6 +51,34 @@ enum PMHubScope {
         if let scope = peer.appScope { return scope == appScope }
         return peer.clientKind == appScope
     }
+
+    static func formatHostLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasSuffix(".local") {
+            return String(trimmed.dropLast(6))
+        }
+        return trimmed
+    }
+
+    static func contactPayload(for pm: PMHubPeerEntry) -> PMObject {
+        let host = formatHostLabel(pm.hostname)
+        let status: String
+        if pm.online {
+            status = host.isEmpty ? "\(pm.clientKind) · P2P" : "\(host) · P2P"
+        } else {
+            status = host.isEmpty ? "Offline · messages will queue" : "Offline · \(host) · messages will queue"
+        }
+        var out: PMObject = [
+            "id": "hub:\(pm.pmId)",
+            "name": pm.name,
+            "fingerprint": pm.pmId,
+            "state": "active",
+            "online": pm.online,
+            "status": status,
+        ]
+        if !host.isEmpty { out["hostname"] = host }
+        return out
+    }
 }
 
 struct PMHubTraceItem: Equatable {
@@ -1064,16 +1092,9 @@ enum PMHubError: LocalizedError {
 
     func pmContacts() -> [PMObject] {
         guard loggedIn else { return [] }
-        return pms.filter { !isSelfPmId($0.pmId) }.map { pm in
-            [
-                "id": "hub:\(pm.pmId)",
-                "name": pm.name,
-                "fingerprint": pm.pmId,
-                "state": "active",
-                "online": pm.online,
-                "status": pm.online ? "\(pm.clientKind) · \(pm.hostname) · P2P" : "Offline · messages will queue",
-            ]
-        }
+        return pms
+            .filter { !isSelfPmId($0.pmId) && PMHubScope.isFlybotsPeer($0) }
+            .map { PMHubScope.contactPayload(for: $0) }
     }
 
     func snapshotPayload(for contactId: String, existingContacts: [PMObject] = []) -> PMObject {

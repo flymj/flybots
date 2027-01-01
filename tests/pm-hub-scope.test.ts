@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  formatHubHostLabel,
   isFlybotsScopePeer,
   PM_HUB_APP_SCOPE,
   withAppScope,
@@ -42,5 +43,12 @@ describe("pm-hub app scope", () => {
     expect(isFlybotsScopePeer(peer({ clientKind: "desktop", appScope: "flybots" }))).toBe(true)
     expect(isFlybotsScopePeer(peer({ clientKind: "flybots", appScope: "" }))).toBe(false)
     expect(isFlybotsScopePeer(peer({ clientKind: "flybots", appScope: "legacy" }))).toBe(false)
+  })
+  test("formatHubHostLabel trims whitespace and strips trailing .local", () => {
+    expect(formatHubHostLabel("office-m5-pro.local")).toBe("office-m5-pro")
+    expect(formatHubHostLabel("  Studio-Mac.LOCAL  ")).toBe("Studio-Mac")
+    expect(formatHubHostLabel("linux-box")).toBe("linux-box")
+    expect(formatHubHostLabel("   ")).toBe("")
+    expect(formatHubHostLabel(undefined)).toBe("")
   })
 })
