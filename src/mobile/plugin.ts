@@ -53,6 +53,8 @@ export interface MobileQcaPlugin {
   accountState(): Promise<AccountState>
   accountSignIn(): Promise<AccountState>
   accountSignOut(): Promise<AccountState>
+  /** Writes one whole message to the system pasteboard; native owns UIPasteboard. */
+  copyText(options: { text: string }): Promise<void>
   // A2A (Task 1): the key and certificate pin are attached natively; these
   // calls carry typed references and request bodies only. SSE frames arrive
   // on the `a2aFrame` channel, routed by streamId.
@@ -97,6 +99,7 @@ const ALLOWED_KEYS = {
   accountState: [],
   accountSignIn: [],
   accountSignOut: [],
+  copyText: ["text"],
   pmLinks: [],
   pmChat: ["op", "contactId", "threadId", "text", "submission"],
   a2aBots: [],
@@ -218,6 +221,7 @@ export const FlybotsQca: MobileQcaPlugin = {
   accountState: guarded("accountState") as unknown as MobileQcaPlugin["accountState"],
   accountSignIn: guarded("accountSignIn") as unknown as MobileQcaPlugin["accountSignIn"],
   accountSignOut: guarded("accountSignOut") as unknown as MobileQcaPlugin["accountSignOut"],
+  copyText: guarded("copyText") as MobileQcaPlugin["copyText"],
   pmLinks: async () => { const result = await guarded("pmLinks")({}) as { contactId?: unknown }; return typeof result?.contactId === "string" ? { contactId: result.contactId } : {} },
   pmChat: async input => pmSnapshot(await guarded("pmChat")(input) as PmChatSnapshot),
   a2aBots: guarded("a2aBots") as MobileQcaPlugin["a2aBots"],

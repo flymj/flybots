@@ -33,6 +33,7 @@ import { processSummary, stepCount } from "../shared/process-summary.ts"
 import { ReaderAway, useFold } from "../shared/use-fold.ts"
 
 import { MobileMarkdown, MessageImages } from "./MessageImages.tsx"
+import { MessageCopyButton } from "./MessageCopy.tsx"
 
 function AnswerMarkdown({ text }: { text: string }) {
   const html = useMemo(() => renderMarkdown(text), [text])
@@ -239,7 +240,7 @@ function timelineTurns(items: readonly TimelineItem[]): TurnActivity[] {
 
 const AgentMessage = memo(function AgentMessage({ message }: { message: QcaMessage }) {
   const Markdown = useContext(MobileMarkdown) ?? AnswerMarkdown
-  return <div className="msg agent"><div className="bubble-agent"><Markdown text={message.text} /><MessageImages images={message.images} label="Agent image" />{message.streaming && <span className="caret" aria-hidden="true" />}</div></div>
+  return <div className="msg agent"><div className="bubble-agent"><Markdown text={message.text} /><MessageImages images={message.images} label="Agent image" />{message.streaming && <span className="caret" aria-hidden="true" />}</div>{!message.streaming && <MessageCopyButton text={message.text} />}</div>
 })
 
 /** The files one side sent in a turn: small chips side by side, and one ZIP of them all when there are several. */
@@ -379,7 +380,7 @@ const TurnTimeline = memo(function TurnTimeline({ turn, live, complete, endAt, p
   return <>
     {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" />
       {!!files?.sent.length && <A2aFiles files={files.sent} botId={botId} runId={files.runId} show={show} saveAll={saveAll} />}
-    </div></div>}
+    </div><MessageCopyButton text={prompt.text} /></div>}
     {held ? [list, head] : [head, list]}
     {approval && <ApprovalCard tool={approval} disabled={disabled} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
     {answers.map(message => <AgentMessage key={message.id} message={message} />)}

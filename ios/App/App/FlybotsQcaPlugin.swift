@@ -43,6 +43,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "accountState", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "accountSignIn", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "accountSignOut", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "copyText", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aBots", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "pmLinks", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "pmChat", returnType: CAPPluginReturnPromise),
@@ -229,6 +230,30 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         run(call) { self.service.disconnect(region) }
+    }
+
+    // MARK: pasteboard
+
+    // MARK: - MessageCopy (pure)
+    enum MessageCopy {
+        static let limit = 200_000
+
+        static func validated(_ raw: String?) -> String? {
+            guard let text = raw, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= limit else { return nil }
+            return text
+        }
+    }
+    // MARK: - End MessageCopy
+
+    @objc func copyText(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let text = MessageCopy.validated(call.getString("text")) else {
+            call.reject("There is no message text to copy.", "invalid_request")
+            return
+        }
+        UIPasteboard.general.string = text
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        call.resolve()
     }
 
     // MARK: bots

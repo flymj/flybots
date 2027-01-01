@@ -49,6 +49,7 @@ function MobileRoot() {
     }
   }, [])
   return <QcaWorkspace dictation={mobileDictation} voice={mobileVoice} gateway={gatewayRef.current} a2aRefreshKey={pmHubRefreshKey} onOpenPmLinks={() => FlybotsQca.pmLinks()}
+    copyText={async (text) => { await FlybotsQca.copyText({ text }) }}
     {...(streamFailure !== undefined ? { streamFailure } : {})} />
 }
 

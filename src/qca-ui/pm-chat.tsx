@@ -4,6 +4,7 @@ import { useTimeline } from "../shared/use-timeline.ts"
 import { BotTile } from "./BotList.tsx"
 import { submitsMessage, useSubmitPress } from "./ConversationView.tsx"
 import { MobileMarkdown } from "./MessageImages.tsx"
+import { MessageCopyButton } from "./MessageCopy.tsx"
 import { pmBot, type PmChatGateway, type PmChatInput, type PmChatSnapshot, type PmMessage, type PmThread, type PmTraceItem } from "./pm-chat-model.ts"
 import { a2aBotView } from "./useQcaWorkspace.ts"
 import { QcaVoiceBar } from "./QcaVoiceBar.tsx"
@@ -159,7 +160,7 @@ const Message = memo(function Message({ message }: { message: PmMessage }) {
           : ""
     return (
       <div className="pm-msg-wrap user">
-        <div className="msg user"><div className="bubble-user">{message.text}</div></div>
+        <div className="msg user"><div className="bubble-user">{message.text}</div><MessageCopyButton text={message.text} /></div>
         {meta && <span className={`pm-msg-meta${message.delivery === "failed" ? " failed" : ""}`}>{meta}</span>}
       </div>
     )
@@ -172,6 +173,7 @@ const Message = memo(function Message({ message }: { message: PmMessage }) {
           {Markdown ? <Markdown text={message.text} /> : message.text}
           {message.streaming && <span className="caret" aria-hidden="true" />}
         </div>
+        {!message.streaming && <MessageCopyButton text={message.text} />}
       </div>
     </div>
   )

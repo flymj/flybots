@@ -40,6 +40,7 @@ import { installMacUpdate, writableMacBundle } from "./mac-update.ts"
 import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths, LAST_ENGINE_DIRECTORY_FILE, linuxUserData } from "./paths.ts"
+import { pagePermissionGranted } from "../shared/page-permissions.ts"
 import { EngineDataGuard } from "./engine-data.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
 import type { GroupSink } from "./groups.ts"
@@ -1360,13 +1361,22 @@ if (singleInstance) {
       void pmHub?.refreshPms().catch(() => undefined)
       void pmHub?.syncLocalAgents().catch(() => undefined)
     })
-    // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. The one exception is the microphone, for the chat window, while its voice call is open.
-    const mayListen = (contents: WebContents | null): boolean => core.voice.active && contents !== null && contents === mainWindow?.webContents && contents.getURL().split("#")[0] === paths.rendererUrl
+    // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. Two exceptions: the
+    // microphone, for the chat window while its voice call is open, and clipboard writes (never reads) from the app's own
+    // pages, so a message's Copy button works without a text selection.
+    const grant = (contents: WebContents | null, permission: string, details?: { mediaType?: string; mediaTypes?: readonly string[] }): boolean =>
+      pagePermissionGranted({
+        permission,
+        frameUrl: contents?.getURL().split("#")[0],
+        pages: { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl },
+        isMainWindow: contents !== null && contents === mainWindow?.webContents,
+        voiceActive: core.voice.active,
+        details,
+      })
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-      const media = permission === "media" && "mediaTypes" in details ? details.mediaTypes ?? [] : []
-      callback(media.length > 0 && media.every((type) => type === "audio") && mayListen(contents))
+      callback(grant(contents, permission, "mediaTypes" in details ? { mediaTypes: details.mediaTypes ?? [] } : undefined))
     })
-    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => permission === "media" && details.mediaType === "audio" && mayListen(contents))
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => grant(contents, permission, details))
     registerIpc()
     // `flybots-blob://<handle>`: pictures of a group, by a handle this process minted for the window. Read only, pictures only, nothing that is a path.
     protocol.handle(BLOB_SCHEME, (request) => serveBlob({ url: request.url, method: request.method }, {

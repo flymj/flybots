@@ -308,6 +308,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 
 .msg { display: flex; min-width: 0; }
 .msg.user { justify-content: flex-end; }
+.qca-copy { display: inline-flex; align-items: center; gap: 4px; align-self: flex-end; flex: none; color: var(--qmuted); font-size: 12px; opacity: 0; transition: opacity .12s; }
+.qca-copy button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px; background: none; color: inherit; }
+.qca-copy button:hover { color: var(--qink); background: var(--qpanel); }
+.msg:hover .qca-copy, .qca-copy:focus-within, .qca-copy[data-active] { opacity: 1; }
+@media (hover: none) { .qca-copy { opacity: 1; } }
+.msg.agent .qca-copy { margin-left: 2px; }
+.msg.user .qca-copy { order: -1; margin-right: 2px; }
 .bubble-user {
   background: var(--quser); color: var(--quser-text);
   border-radius: 17px 17px 5px 17px; padding: 10px 15px;

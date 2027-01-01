@@ -18,13 +18,14 @@ import { a2aBotView, filterBotRows, layoutOf, useQcaWorkspace, visibleBotRows, t
 import { conversationRows, hasUnsentWork, type ChatRow, type DirectoryTab } from "./directory.ts"
 import { WorkspaceHome } from "./WorkspaceHome.tsx"
 import { PmConversation } from "./pm-chat.tsx"
+import { MessageCopy, type CopyText } from "./MessageCopy.tsx"
 import { pmBot, PmSelectionError, type PmChatGateway } from "./pm-chat-model.ts"
 import type { VoiceClient } from "./voice-client.ts"
 
 // On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
 const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
 
-export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamFailure, a2aRefreshKey, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded }: {
+export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamFailure, a2aRefreshKey, onOpenLocal, onOpenPmLinks, onOpenCollaboration, onSecureEnded, copyText }: {
   windowControl?: ReactNode
   dictation?: ComposerDictation | undefined
   voice?: VoiceClient | undefined
@@ -37,6 +38,8 @@ export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamF
   onOpenCollaboration?: OpenCollaboration
   /** Desktop only: subscribe to the secure-input window closing, so a freshly stored Qoder token is picked up. Returns an unsubscribe. */
   onSecureEnded?: (listener: () => void) => () => void
+  /** The platform's clipboard write for a whole message; the browser Clipboard API is the fallback. */
+  copyText?: CopyText | undefined
 }) {
   // Measured once, before the first render: a phone opens as phone, never as a
   // desktop frame that corrects itself after paint. The reducer stays DOM-free.
@@ -166,6 +169,7 @@ export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamF
     : <BotInspector key={JSON.stringify([bot.region, bot.id])} api={api} bot={bot} gateway={gateway} secureRevision={secureRevision} layout={layout} onNewConversation={newConversation} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />)
 
   return (
+    <MessageCopy.Provider value={copyText ?? null}>
     <div className="qca" data-layout={layout} data-details={inspectorVisible} style={accentStyle(bot?.accent ?? "#3566d4")}>
       {showBots && (
         <BotList windowControl={windowControl}
@@ -208,5 +212,6 @@ export function QcaWorkspace({ dictation, voice, windowControl, gateway, streamF
       {state.newBot.open && <NewBotDialog key={state.region} api={api} loadModels={gateway.botModels} onClose={() => dispatch({ type: "newBot", open: false })} />}
       {state.a2a?.import.open && <A2aImportDialog api={api} scan={!!gateway.a2aScan} paste={!!gateway.a2aPaste} onClose={() => dispatch({ type: "a2aImport", open: false })} />}
     </div>
+    </MessageCopy.Provider>
   )
 }
