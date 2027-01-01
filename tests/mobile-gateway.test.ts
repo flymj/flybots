@@ -95,12 +95,32 @@ beforeEach(() => {
 })
 
 describe("the bridge is typed-only", () => {
-  test("the peer list loads directly from the A2A bridge", async () => {
+  test("PM links returns only the selected local contact and no private fields", async () => {
+    const { FlybotsQca } = await import("../src/mobile/plugin.ts")
+    handlers.set("pmLinks", async () => ({ ...smuggled, invite: "private-card", contactId: "contact-1" }))
+    const result = await (FlybotsQca.pmLinks as (arg: unknown) => Promise<unknown>)(smuggled)
+    expect(payloadOf("pmLinks")).toEqual({})
+    expect(result).toEqual({ contactId: "contact-1" })
+  })
+
+  test("PM chat crosses only public handles and projected conversation fields", async () => {
+    const { FlybotsQca } = await import("../src/mobile/plugin.ts")
+    handlers.set("pmChat", async () => ({ contacts: [{ id: "c", name: "PM", fingerprint: "f", state: "active", status: "Ready", proof: "secret" }],
+      conversation: { contactId: "c", threads: [{ id: "t", state: "INPUT_REQUIRED", cancelling: false, messages: [{ id: "m", role: "ROLE_USER", text: "hello", key: "secret" }], secret: "private" }] }, invite: "private" }))
+    const result = await FlybotsQca.pmChat({ op: "send", contactId: "c", text: "hello", submission: "s", ...smuggled })
+    expect(payloadOf("pmChat")).toEqual({ op: "send", contactId: "c", text: "hello", submission: "s" })
+    expect(JSON.stringify(result)).not.toMatch(/secret|private|proof|invite/)
+    expect(result.conversation?.threads[0]?.messages[0]?.text).toBe("hello")
+  })
+
+  test("a failed PM list refresh preserves the last PM rows and ordinary agents", async () => {
     const { mobileGateway } = await import("../src/mobile/gateway.ts")
     handlers.set("a2aBots", async () => ({ bots: [{ id: "ordinary", kind: "a2a", name: "Peer", host: "", agentUrl: "", description: "", streaming: false, state: "ready" }] }))
+    handlers.set("pmChat", async () => ({ contacts: [{ id: "c", name: "PM", fingerprint: "f", state: "active", status: "Ready" }] }))
     const gateway = mobileGateway()
-    expect((await gateway.a2aBots()).map(item => item.id)).toEqual(["ordinary"])
-    expect(calls.map(call => call.method)).toEqual(["a2aBots"])
+    expect((await gateway.a2aBots()).map(item => item.id)).toEqual(["ordinary", "pm:c"])
+    handlers.set("pmChat", async () => { throw new Error("temporarily unavailable") })
+    expect((await gateway.a2aBots()).map(item => item.id)).toEqual(["ordinary", "pm:c"])
   })
 
   test("A2A retries a file-only send and reopens both directions offline for preview and save", async () => {

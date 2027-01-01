@@ -45,7 +45,8 @@ import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, RunContextItem, RunView, StartRunInput } from "../../vendor/voxloom-agent-client/src/types.ts"
-import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import type { PmChatInput, PmChatSnapshot } from "../qca-ui/pm-chat-model.ts"
+import type { A2aBot, AgentImportOutcome } from "../qca-ui/a2a-model.ts"
 import { sanitizeA2aBotHistory, type A2aBotHistorySnapshot, type A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "./account-server.ts"
@@ -128,6 +129,9 @@ export const UNREAD_MAX = 9999
 export const CHANNELS = {
   appStatus: "flybots:app.status",
   appPage: "flybots:app.page",
+  pmLink: "flybots:pm-link",
+  pmHub: "flybots:pm-hub",
+  pmHubChat: "flybots:pm-hub.chat",
   unreadReport: "flybots:unread.report",
   fullscreenStatus: "flybots:window.fullscreenStatus",
   fullscreenExit: "flybots:window.fullscreenExit",
@@ -467,6 +471,7 @@ export const CHANNELS = {
   // The page names an imported A2A bot, its runs and text; the key, the certificate pin
   // and the Authorization header stay in the main process (A2aBot.backend attaches them).
   a2aShellBots: "flybots:a2aShell.bots",
+  a2aShellPmChat: "flybots:a2aShell.pmChat",
   a2aShellPaste: "flybots:a2aShell.paste",
   a2aShellRemove: "flybots:a2aShell.remove",
   a2aShellRun: "flybots:a2aShell.run",
@@ -513,6 +518,8 @@ export const EVENT_THEME_CHANGED = "flybots:app.themeChanged"
 export const EVENT_UPDATE_CHANGED = "flybots:updates.changed"
 /** Main to the chat window that has a voice call open: what the realtime model heard, says and asks (`VoiceEvent`). */
 export const EVENT_VOICE = "flybots:voice.event"
+export const EVENT_PM_HUB = "flybots:pm-hub.changed"
+export const EVENT_PM_HUB_CHAT = "flybots:pm-hub.chat.changed"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -527,6 +534,8 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_THEME_CHANGED]: ["main", "quick", "secure", "qca"],
   [EVENT_UPDATE_CHANGED]: ["main"],
   [EVENT_VOICE]: ["main"],
+  [EVENT_PM_HUB]: ["main"],
+  [EVENT_PM_HUB_CHAT]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -657,7 +666,10 @@ export interface Payloads {
   [CHANNELS.fullscreenStatus]: undefined
   [CHANNELS.fullscreenExit]: undefined
   /** The main window's two pages: the QCA workspace (default) and the complete local VoxLoom app. The page names one; the main process loads the file. */
-  [CHANNELS.appPage]: { page: AppPage }
+  [CHANNELS.appPage]: { page: AppPage; section?: "agent-links" }
+  [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Command
+  [CHANNELS.pmHub]: import("./pm-hub-types.ts").PmHubCommand
+  [CHANNELS.pmHubChat]: PmChatInput
   /** How many things in the chat window have new activity (the one number the app icon shows). The page is the source; main never counts. */
   [CHANNELS.unreadReport]: { count: number }
   [CHANNELS.botsList]: { botId?: string }
@@ -1027,6 +1039,7 @@ export interface Payloads {
   [CHANNELS.qcaShellUnregisterNotifications]: undefined
 
   [CHANNELS.a2aShellBots]: undefined
+  [CHANNELS.a2aShellPmChat]: PmChatInput
   [CHANNELS.a2aShellPaste]: undefined
   [CHANNELS.a2aShellRemove]: { botId: string }
   [CHANNELS.a2aShellCard]: { botId: string }
@@ -1046,6 +1059,9 @@ export interface Responses {
   [CHANNELS.fullscreenStatus]: boolean
   [CHANNELS.fullscreenExit]: undefined
   [CHANNELS.appPage]: { page: AppPage }
+  [CHANNELS.pmLink]: import("../../vendor/pm-link/contracts.ts").Snapshot
+  [CHANNELS.pmHub]: import("./pm-hub-types.ts").PmHubSnapshot
+  [CHANNELS.pmHubChat]: PmChatSnapshot
   [CHANNELS.unreadReport]: undefined
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
@@ -1099,7 +1115,7 @@ export interface Responses {
   [CHANNELS.accountHostPassword]: SecureOpenOutcome
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
-  [CHANNELS.cardsDetectClipboard]: { kind: "a2a" | "contact" | "group" | "empty" | "unknown" }
+  [CHANNELS.cardsDetectClipboard]: { kind: "a2a" | "contact" | "group" | "pm" | "empty" | "unknown" }
   [CHANNELS.a2aShareRefresh]: A2aShareFrame | null
   [CHANNELS.a2aShareCopy]: null
   [CHANNELS.a2aShareSaveFile]: A2aShareSaveOutcome
@@ -1363,7 +1379,8 @@ export interface Responses {
   [CHANNELS.qcaShellUnregisterNotifications]: QcaNotificationState
 
   [CHANNELS.a2aShellBots]: A2aBot[]
-  [CHANNELS.a2aShellPaste]: A2aImportResult
+  [CHANNELS.a2aShellPmChat]: PmChatSnapshot
+  [CHANNELS.a2aShellPaste]: AgentImportOutcome
   [CHANNELS.a2aShellRemove]: null
   [CHANNELS.a2aShellCard]: A2aCardView
   [CHANNELS.a2aPickFiles]: A2aPickedFile[]
@@ -1390,6 +1407,9 @@ const SECURE: readonly Surface[] = ["secure"]
 /** The two pages the main window can show. The QCA workspace gets the QCA shell and the page switch, never the management channels. */
 const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
+  [CHANNELS.pmLink]: MAIN,
+  [CHANNELS.pmHub]: MAIN,
+  [CHANNELS.pmHubChat]: MAIN,
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.cardsDetectClipboard]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN, [CHANNELS.a2aGrantsList]: MAIN, [CHANNELS.a2aGrantsSet]: MAIN,
@@ -1481,6 +1501,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
 
   // The A2A shell belongs to the main window's two pages (the shared workspace and the local app): the quick-ask and
   // secure windows never import a peer, drive its runs or read its streams. The key and pin stay in the main process.
+  [CHANNELS.a2aShellPmChat]: ["qca"],
   [CHANNELS.a2aShellBots]: WORKSPACE, [CHANNELS.a2aShellPaste]: WORKSPACE, [CHANNELS.a2aShellRemove]: WORKSPACE,
   [CHANNELS.a2aPickFiles]: WORKSPACE, [CHANNELS.a2aShowFile]: WORKSPACE, [CHANNELS.a2aSaveFiles]: WORKSPACE,
   [CHANNELS.a2aShellRun]: WORKSPACE, [CHANNELS.a2aShellEvents]: WORKSPACE, [CHANNELS.a2aShellCancel]: WORKSPACE, [CHANNELS.a2aShellCard]: WORKSPACE,
@@ -2000,13 +2021,135 @@ function robotChat(raw: unknown, what: string): { botId: string; conversation: s
   return { botId: opaque(r.botId, "botId"), conversation: r.conversation }
 }
 
+const pmId = (value: unknown) => pattern(value, "identifier", /^[a-zA-Z0-9_-]{1,128}$/u)
+const pmChatContactId = (value: unknown) => {
+  if (typeof value !== "string") throw new IpcValidationError("Invalid identifier.")
+  if (value.startsWith("hub:")) {
+    if (value.includes("..") || value.includes("/") || value.includes("\\")) throw new IpcValidationError("Invalid identifier.")
+    return pattern(value, "identifier", /^hub:[a-zA-Z0-9_.-]{1,128}(?:::[a-zA-Z0-9_.-]{1,128})?$/u)
+  }
+  return pmId(value)
+}
+function parsePmChatInput(raw: unknown): PmChatInput {
+  const op = (raw as { op?: unknown } | null)?.op
+  const read = (...fields: string[]) => record(raw, "pmChat", ["op", ...fields])
+  switch (op) {
+    case "list": read(); return { op }
+    case "open": case "refresh": return { op, contactId: pmChatContactId(read("contactId").contactId) }
+    case "cancel": {
+      const r = read("contactId", "threadId")
+      return { op, contactId: pmChatContactId(r.contactId), threadId: pmChatContactId(r.threadId) }
+    }
+    case "send": {
+      const r = read("contactId", "threadId", "submission", "text")
+      const body = text(r.text, "message", 4096)
+      if (!body.trim() || body.includes("\0")) throw new IpcValidationError("Invalid message.")
+      return {
+        op,
+        contactId: pmChatContactId(r.contactId),
+        submission: pmId(r.submission),
+        text: body,
+        ...(r.threadId !== undefined ? { threadId: pmChatContactId(r.threadId) } : {}),
+      }
+    }
+    default: throw new IpcValidationError("Invalid PM chat operation.")
+  }
+}
+function pmCommand(raw: unknown): Payloads[typeof CHANNELS.pmLink] {
+  const invalid = () => new IpcValidationError("Invalid Agent links request.")
+  const op = (raw as { op?: unknown } | null)?.op
+  const request = (...fields: string[]) => record(raw, "pm-link", ["op", ...fields])
+  const route = (r: Rec) => {
+    if (r.route !== "flybots:inbox") throw invalid()
+    return "flybots:inbox"
+  }
+  const body = (value: unknown) => {
+    const result = text(value, "message", 4096)
+    if (result.includes("\0")) throw invalid()
+    return result
+  }
+  switch (op) {
+    case "status": case "sync": case "import": case "disable": case "copyIdentity":
+      request()
+      return { op }
+    case "export": {
+      const r = request("route", "name")
+      const name = text(r.name, "name", 80).trim()
+      if (/[\p{Cc}\p{Cf}]/u.test(name)) throw invalid()
+      return { op, name, route: route(r) }
+    }
+    case "grant": case "revoke": {
+      const r = request("route", "contactId")
+      return { op, route: route(r), contactId: pmId(r.contactId) }
+    }
+    case "remove": {
+      const r = request("contactId")
+      return { op, contactId: pmId(r.contactId) }
+    }
+    case "configure": {
+      const rawNetwork = request("network").network
+      const network = record(rawNetwork, "network", ["mode", "url", "certPin"])
+      if (network.mode === "official" || network.mode === "off" || network.mode === "auto") {
+        record(rawNetwork, "network", ["mode"])
+        return { op, network: { mode: network.mode } }
+      }
+      if (network.mode !== "custom") throw invalid()
+      const url = text(network.url, "relay", 512)
+      if (!/^(?:https?|wss?):\/\/[^\s\p{Cc}\p{Cf}\\/?#@]+\/?$/iu.test(url)) throw invalid()
+      let parsed: URL
+      try { parsed = new URL(url) } catch { throw invalid() }
+      if (parsed.hostname.replace(/\.$/u, "") === "voxloom.cloud.run") throw invalid()
+      const certPin = network.certPin === undefined ? undefined : pattern(network.certPin, "pin", /^(?:[a-f\d]{64}|(?:[a-f\d]{2}:){31}[a-f\d]{2})$/iu)
+      if (certPin && !["https:", "wss:"].includes(parsed.protocol)) throw invalid()
+      return { op, network: { mode: "custom", url, ...(certPin ? { certPin } : {}) } }
+    }
+    case "send": {
+      const r = request("contactId", "messageId", "taskId", "text")
+      return { op, contactId: pmId(r.contactId), messageId: pmId(r.messageId), text: body(r.text),
+        ...(r.taskId === undefined ? {} : { taskId: pmId(r.taskId) }) }
+    }
+    case "decide": {
+      const r = request("taskId", "route", "revision", "action", "text")
+      const { action, revision } = r
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw invalid()
+      const target = { taskId: pmId(r.taskId), route: route(r), revision }
+      if (action === "accept" || action === "decline") {
+        if (r.text !== undefined) throw invalid()
+        return { op, action, ...target }
+      }
+      if (action !== "progress" && action !== "question" && action !== "complete" && action !== "fail") throw invalid()
+      return { op, action, ...target, text: body(r.text) }
+    }
+    case "cancel": return { op, taskId: pmId(request("taskId").taskId) }
+    default: throw invalid()
+  }
+}
+
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
+  [CHANNELS.pmLink]: pmCommand,
+  [CHANNELS.pmHub]: (raw): Payloads[typeof CHANNELS.pmHub] => {
+    const r = record(raw, "pmHub", ["op", "serverUrl", "username", "password"])
+    if (r.op === "status" || r.op === "refresh" || r.op === "logout") return { op: r.op }
+    if (r.op === "register" || r.op === "login") {
+      if (typeof r.username !== "string" || !r.username.trim() || typeof r.password !== "string" || r.password.length < 6) {
+        throw new IpcValidationError("Username and password (6+ chars) are required.")
+      }
+      const serverUrl = typeof r.serverUrl === "string" && r.serverUrl.trim() ? r.serverUrl.trim() : undefined
+      return { op: r.op, ...(serverUrl ? { serverUrl } : {}), username: r.username.trim(), password: r.password }
+    }
+    throw new IpcValidationError("Unknown pmHub operation.")
+  },
+  [CHANNELS.pmHubChat]: parsePmChatInput,
   [CHANNELS.appStatus]: nothing,
   [CHANNELS.fullscreenStatus]: nothing,
   [CHANNELS.fullscreenExit]: nothing,
   [CHANNELS.appPage]: (raw) => {
-    const r = record(raw, "app.page", ["page"])
+    const r = record(raw, "app.page", ["page", "section"])
     if (r.page !== "qca" && r.page !== "local") throw new IpcValidationError("page must be qca or local")
+    if (r.section !== undefined) {
+      if (r.page !== "local" || r.section !== "agent-links") throw new IpcValidationError("Unknown local section.")
+      return { page: r.page, section: r.section }
+    }
     return { page: r.page }
   },
   [CHANNELS.unreadReport]: (raw) => {
@@ -3466,6 +3609,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const files = r.files.map((item) => { const file = record(item, "files", ["revisionId", "name"]); return { revisionId: opaque(file.revisionId, "revisionId"), name: a2aFileName(file.name) } })
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), files }
   },
+  [CHANNELS.a2aShellPmChat]: parsePmChatInput,
   [CHANNELS.a2aShellPaste]: nothing,
   [CHANNELS.a2aShellRemove]: (raw) => ({ botId: opaque(record(raw, "a2aShell.remove", ["botId"]).botId, "botId") }),
   [CHANNELS.a2aShellCard]: (raw) => ({ botId: opaque(record(raw, "a2aShell.card", ["botId"]).botId, "botId") }),
@@ -3560,9 +3704,12 @@ function assertNoForbiddenHistoryKeys(value: unknown, depth = 0): void {
 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
 export interface FlybotsApi {
+  pmLink?(command: Payloads[typeof CHANNELS.pmLink]): Promise<Result<Responses[typeof CHANNELS.pmLink]>>
+  pmHub?(command: Payloads[typeof CHANNELS.pmHub]): Promise<Result<Responses[typeof CHANNELS.pmHub]>>
+  pmHubChat?(input: Payloads[typeof CHANNELS.pmHubChat]): Promise<Result<Responses[typeof CHANNELS.pmHubChat]>>
   status(): Promise<Result<AppStatus>>
   /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
-  appPage(page: AppPage): Promise<Result<{ page: AppPage }>>
+  appPage(page: AppPage, section?: "agent-links"): Promise<Result<{ page: AppPage }>>
   /** Tells the main process how many things have new activity, for the badge on the app icon. One whole number, nothing else. */
   reportUnread(count: number): Promise<Result<undefined>>
   fullscreenStatus(): Promise<Result<boolean>>
@@ -3651,7 +3798,7 @@ export interface FlybotsApi {
   /** Asks the main process to save the Agent as a `.vxagent` file through a native save dialog: the page gets the outcome, not the bytes. */
   exportAgent(payload: BundleExportPayload): Promise<Result<BundleExportOutcome>>
   publishA2a(agent: AgentTarget & { rotate?: boolean }): Promise<Result<A2aPublishOutcome>>
-  detectCardClipboard(): Promise<Result<{ kind: "a2a" | "contact" | "group" | "empty" | "unknown" }>>
+  detectCardClipboard(): Promise<Result<{ kind: "a2a" | "contact" | "group" | "pm" | "empty" | "unknown" }>>
   refreshA2aShare(handle: string, revision: number): Promise<Result<A2aShareFrame | null>>
   copyA2aShare(handle: string): Promise<Result<null>>
   saveA2aShareFile(handle: string): Promise<Result<A2aShareSaveOutcome>>
@@ -3752,6 +3899,8 @@ export interface FlybotsApi {
   voiceAnswer(callId: string, askId: string, text: string): Promise<Result<null>>
   stopVoice(callId: string): Promise<Result<null>>
   onVoice(listener: (event: VoiceEvent) => void): () => void
+  onPmHub(listener: (snapshot: import("./pm-hub-types.ts").PmHubSnapshot) => void): () => void
+  onPmHubChat?(listener: (payload: { contactId: string; snapshot: PmChatSnapshot }) => void): () => void
   listImagegenProviders(botId: string): Promise<Result<ImagegenProvidersListOutcome>>
   addImagegenProvider(input: Payloads[typeof CHANNELS.imagegenAdd]): Promise<Result<ImagegenKeyOutcome>>
   updateImagegenProvider(input: Payloads[typeof CHANNELS.imagegenUpdate]): Promise<Result<ImagegenProvidersListOutcome>>
@@ -3959,7 +4108,8 @@ export interface FlybotsApi {
   a2aSaveFiles(input: A2aSaveFiles): Promise<Result<null>>
   a2aShell: {
     bots(): Promise<Result<A2aBot[]>>
-    paste(): Promise<Result<A2aImportResult>>
+    pmChat?(input: PmChatInput): Promise<Result<PmChatSnapshot>>
+    paste(): Promise<Result<AgentImportOutcome>>
     remove(botId: string): Promise<Result<null>>
     card(botId: string): Promise<Result<A2aCardView>>
     run(input: A2aShellRunInput): Promise<Result<RunView | ConversationHistory | A2aRecentRun[]>>

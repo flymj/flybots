@@ -2,6 +2,10 @@
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { createPmDesktop } from "../../vendor/pm-link/desktop.ts"
+import { closeInvitationKey, invitationViewer, pmLinkHandler, verifyPmHelper } from "./pm-link.ts"
+import { createFlybotsPmHub } from "./pm-hub.ts"
+import { legacyPmNetwork } from "./pm-link-policy.ts"
 import { NoticeBatch } from "./notice-batch.ts"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
@@ -10,7 +14,8 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+import { agentThreadId } from "../shared/agent-thread.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_PM_HUB, EVENT_PM_HUB_CHAT, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
@@ -78,6 +83,9 @@ if (singleInstance) {
   backupAppFiles(userData, `${app.getVersion()} ${build?.commit ?? ""}`.trim())
 }
 let mainWindow: BrowserWindow | null = null
+let pmLink: ReturnType<typeof createPmDesktop> | null = null
+let pmHub: ReturnType<typeof createFlybotsPmHub> | null = null
+let invitationWindow: BrowserWindow | null = null
 let quickWindow: BrowserWindow | null = null
 let secureWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -420,6 +428,27 @@ const shortcuts = new ShortcutManager(
   () => core.refreshStatus(),
 )
 
+// Scoped only while the confirmed import runs. Other PM operations share the
+// same handler lock, so they cannot observe or replace this captured clipboard.
+let pmImportText: string | undefined
+const handlePmLink = pmLinkHandler(async command => {
+  if (!pmLink) throw new Error("pm_helper_unavailable")
+  const snapshot = await pmLink.call(command)
+  if (command.op === "disable") closeInvitation()
+  return snapshot
+}, async ({ message, detail, button }) => {
+  const win = mainWindow
+  if (!win || win.isDestroyed() || (mainPage !== "local" && mainPage !== "qca")) return false
+  const seq = pageSwitchSeq
+  const answer = await dialog.showMessageBox(win, {
+    title: "Agent links", type: "question", message, detail, buttons: [button, "取消"], cancelId: 1, defaultId: 1,
+  })
+  return answer.response === 0 && mainWindow === win && !win.isDestroyed() && seq === pageSwitchSeq
+}, async (text, run) => {
+  pmImportText = text
+  try { return await run() } finally { pmImportText = undefined }
+})
+
 const desktop: DesktopHooks = {
   ...(checkForUpdates && { checkForUpdates }),
   releaseUpdates: {
@@ -443,7 +472,10 @@ const desktop: DesktopHooks = {
   hideQuick: () => hideQuick(),
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
-  showPage,
+  showPage: (page, section) => showPage(page, section),
+  pmLink: handlePmLink,
+  get pmHub() { return pmHub ?? undefined },
+  importPmInvitation: text => handlePmLink.importText(text),
   fullscreenStatus: () => isWindowFullscreen(mainWindow) || fullscreenGuard.guarding,
   exitFullscreen: () => {
     fullscreenGuard.clear()
@@ -753,14 +785,53 @@ function sendFullscreen(win: BrowserWindow): void {
   win.webContents.send(EVENT_FULLSCREEN_CHANGED, isWindowFullscreen(win) || fullscreenGuard.guarding)
 }
 
-function switchMainPage(win: BrowserWindow, page: AppPage): void {
+function closeInvitation(): void {
+  if (invitationWindow && !invitationWindow.isDestroyed()) invitationWindow.destroy()
+  invitationWindow = null
+}
+
+function showInvitationQr(png: string): void {
+  const parent = mainWindow
+  if (!parent || parent.isDestroyed() || !parent.isVisible() || mainPage !== "local") return
+  closeInvitation()
+  const { url, closeUrl, webPreferences } = invitationViewer(png)
+  const area = screen.getDisplayMatching(parent.getBounds()).workArea
+  const win = new BrowserWindow({
+    parent, title: "Flybots · 一次性邀请", width: Math.min(432, area.width), height: Math.min(530, area.height),
+    show: false, resizable: false, fullscreenable: false, maximizable: false, webPreferences,
+  })
+  invitationWindow = win
+  denyNavigation(win.webContents, () => {})
+  win.webContents.on("will-navigate", (event, target) => {
+    event.preventDefault()
+    if (target === closeUrl && invitationWindow === win) closeInvitation()
+  })
+  win.webContents.on("before-input-event", (event, input) => {
+    if (invitationWindow !== win || !closeInvitationKey(input)) return
+    event.preventDefault()
+    closeInvitation()
+  })
+  const closeWithParent = () => { if (invitationWindow === win) closeInvitation() }
+  parent.on("close", closeWithParent)
+  const timer = setTimeout(() => { if (invitationWindow === win) closeInvitation() }, 10 * 60_000)
+  win.once("closed", () => {
+    parent.removeListener("close", closeWithParent)
+    clearTimeout(timer)
+    if (invitationWindow === win) invitationWindow = null
+  })
+  win.once("ready-to-show", () => { if (!win.isDestroyed()) win.show() })
+  void win.loadURL(url).catch(() => { if (!win.isDestroyed()) win.destroy() })
+}
+
+function switchMainPage(win: BrowserWindow, page: AppPage, section?: "agent-links"): void {
   if (mainPage === page) return
+  closeInvitation()
   mainPage = page
   surfaces.set(win, page === "qca" ? "qca" : "app")
   paintWindow(win, { skipIfFullscreen: true })
   fullscreenGuard.beforePageSwitch(win)
   const seq = ++pageSwitchSeq
-  void win.loadFile(pageFile(page)).catch(() => { /* superseded or failed navigation */ }).finally(() => {
+  void win.loadFile(pageFile(page), section ? { hash: section } : {}).catch(() => { /* superseded or failed navigation */ }).finally(() => {
     if (seq !== pageSwitchSeq) return
     if (win.isDestroyed()) { fullscreenGuard.clear(); return }
     fullscreenGuard.afterPageSwitch(win)
@@ -781,6 +852,8 @@ function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWi
   win.webContents.on("dom-ready", syncFullscreen)
   win.webContents.on("did-finish-load", syncFullscreen)
   win.once("ready-to-show", () => { if (options.show && !win.isVisible()) win.show() })
+  win.on("hide", closeInvitation)
+  win.on("closed", closeInvitation)
   win.on("close", (event) => {
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })
     if (decision === "hide") { event.preventDefault(); win.hide() } else if (decision === "quit") app.quit()
@@ -802,11 +875,11 @@ function showMain(): BrowserWindow {
 }
 
 /** Loads one of the main window's two pages into the existing window (or creates it). The renderer never names a URL: the main process maps the typed page to its own file. */
-function showPage(page: AppPage): void {
+function showPage(page: AppPage, section?: "agent-links"): void {
   hideQuick()
   if (mainWindow === null || mainWindow.isDestroyed()) { mainWindow = createMainWindow({ show: true, page }); return }
   const win = mainWindow
-  switchMainPage(win, page)
+  switchMainPage(win, page, section)
   revealWindow(win)
 }
 
@@ -1049,7 +1122,7 @@ function registerIpc(): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
       const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }) : null
-      if (surface === null || (channel === CHANNELS.a2aShellPaste && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
+      if (surface === null || ((channel === CHANNELS.pmLink || channel === CHANNELS.pmHub || channel === CHANNELS.pmHubChat || channel === CHANNELS.a2aShellPmChat || channel === CHANNELS.a2aShellPaste) && event.sender !== mainWindow?.webContents)) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })
   }
@@ -1061,9 +1134,231 @@ if (singleInstance) {
   app.on("activate", () => { showMain() })
 
   void app.whenReady().then(async () => {
+    let oldSettings: unknown = {}
+    try { if (existsSync(settingsFile)) oldSettings = JSON.parse(readFileSync(settingsFile, "utf8")) } catch { oldSettings = null }
+    const legacy = legacyPmNetwork(oldSettings, process.env)
+    if (process.platform === "darwin") pmLink = createPmDesktop({ home: join(userData, "pm-link"), role: "flybots", resources: process.resourcesPath, packaged: app.isPackaged, ...(legacy ? { legacy } : {}),
+      clipboard: { readText: () => pmImportText ?? clipboard.readText(), writeText: text => clipboard.writeText(text) },
+      showInvitationQr,
+      ...(app.isPackaged ? { beforeSpawn: () => verifyPmHelper(process.resourcesPath) }
+        : { helperPath: join(app.getAppPath(), "vendor", "pm-link", "helper.mjs") }) })
+    const activeRunTraces = new Map<string, {
+      status: "working" | "completed" | "failed"
+      reply?: string
+      partialReply: string
+      trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }>
+      error?: string
+      completedAt?: number
+    }>()
+    const upsertRunTrace = (
+      record: { trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }> },
+      item: { id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number },
+    ) => {
+      const idx = record.trace.findIndex((t) => t.id === item.id)
+      if (idx >= 0) record.trace[idx] = { ...record.trace[idx], ...item }
+      else {
+        record.trace.push(item)
+        if (record.trace.length > 40) record.trace.splice(0, record.trace.length - 40)
+      }
+    }
+    const settleRunTrace = (
+      record: { trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }> },
+      status: "done" | "failed",
+    ) => {
+      for (let i = 0; i < record.trace.length; i++) {
+        if (record.trace[i]!.status === "running") record.trace[i] = { ...record.trace[i]!, status }
+      }
+    }
+    pmHub = createFlybotsPmHub({
+      home: userData,
+      listLocalAgents: async () => {
+        try {
+          const rows = await core.registry.call("voxloom", (b) => b.agents())
+          return rows
+            .filter((a) => a.owned !== false && a.kind !== "a2a")
+            .map((a) => ({ agentId: String(a.agentId ?? ""), name: String(a.name ?? "").trim() }))
+            .filter((a) => a.agentId && a.name)
+        } catch {
+          return []
+        }
+      },
+      startLocalAgentRun: async ({ agentId, message, messageId }) => {
+        return await core.registry.call("voxloom", async (b) => {
+          const rows = await b.agents()
+          const owned = rows.filter((a) => a.owned !== false && a.kind !== "a2a")
+          const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
+          if (!target) throw new Error("No local VoxLoom Agent available on this Mac.")
+          const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
+          const conversation = agentThreadId(agentRef, "voxloom")
+          const started = await b.startRun({ agent: agentRef, input: message, conversation, idempotencyKey: messageId })
+          const record = {
+            status: "working" as "working" | "completed" | "failed",
+            partialReply: "",
+            trace: [{ id: "start", kind: "status" as const, label: "Working on Mac…", status: "running" as const, at: Date.now() }],
+          } as {
+            status: "working" | "completed" | "failed"
+            reply?: string
+            partialReply: string
+            trace: Array<{ id: string; kind: "status" | "thinking" | "tool" | "plan" | "progress"; label: string; detail?: string; status: "running" | "done" | "failed"; at: number }>
+            error?: string
+            completedAt?: number
+          }
+          activeRunTraces.set(started.taskId, record)
+          void (async () => {
+            try {
+              for await (const logged of b.events(started.taskId)) {
+                const ev = logged.event as Record<string, unknown>
+                const kind = typeof ev.kind === "string" ? ev.kind : ""
+                const at = logged.at || Date.now()
+                if (kind === "stage" || kind === "status") {
+                  const code = typeof ev.code === "string" ? ev.code : kind
+                  upsertRunTrace(record, { id: `${kind}:${code}`, kind: kind === "stage" ? "progress" : "status", label: code, status: "running", at })
+                } else if (kind === "body.delta") {
+                  const delta = typeof ev.delta === "string" ? ev.delta : ""
+                  if (delta) record.partialReply = (record.partialReply + delta).slice(-32_000)
+                } else if (kind === "body.commit") {
+                  const txt = typeof ev.text === "string" ? ev.text : ""
+                  if (ev.purpose === "progress" && txt.trim()) {
+                    upsertRunTrace(record, { id: `progress:${logged.readSeq}`, kind: "progress", label: txt.trim().slice(0, 120), status: "done", at })
+                  } else if (txt) {
+                    record.partialReply = txt.slice(-32_000)
+                  }
+                } else if (kind === "body.reset") {
+                  record.partialReply = ""
+                } else if (kind === "peer.reply") {
+                  const agentObj = ev.agent as { name?: string } | undefined
+                  const txt = typeof ev.text === "string" ? ev.text.slice(0, 200) : ""
+                  upsertRunTrace(record, { id: `peer:${logged.readSeq}`, kind: "progress", label: agentObj?.name || "Peer reply", detail: txt, status: "done", at })
+                } else if (kind === "question") {
+                  const txt = typeof ev.text === "string" ? ev.text.slice(0, 200) : ""
+                  upsertRunTrace(record, { id: `question:${logged.readSeq}`, kind: "status", label: "Waiting for input on Mac", detail: txt, status: "running", at })
+                } else if (kind === "terminal") {
+                  const code = typeof ev.code === "string" ? ev.code : ""
+                  if (code === "failed" || code === "cancelled") {
+                    record.status = "failed"
+                    record.error = typeof ev.modelFailureLine === "string" ? ev.modelFailureLine : (typeof ev.reasonCode === "string" ? ev.reasonCode : code)
+                    settleRunTrace(record, "failed")
+                  } else {
+                    record.status = "completed"
+                    if (record.partialReply.trim()) record.reply = record.partialReply.trim()
+                    settleRunTrace(record, "done")
+                  }
+                  record.completedAt = Date.now()
+                }
+              }
+            } catch {
+              // Fall back to getRun polling in pollLocalAgentRun.
+            } finally {
+              const t = setTimeout(() => { activeRunTraces.delete(started.taskId) }, 5 * 60_000)
+              t.unref?.()
+            }
+          })()
+          return { taskId: started.taskId }
+        })
+      },
+      pollLocalAgentRun: async ({ taskId }) => {
+        const record = activeRunTraces.get(taskId)
+        try {
+          const run = await core.registry.call("voxloom", (b) => b.getRun(taskId))
+          if (run.status === "completed") {
+            const reply = run.result?.text?.trim() || record?.reply || record?.partialReply.trim() || "已完成。"
+            if (record) {
+              record.status = "completed"
+              record.reply = reply
+              record.completedAt = record.completedAt ?? Date.now()
+              settleRunTrace(record, "done")
+            }
+            return { status: "completed", reply, ...(record?.trace.length ? { trace: record.trace.map((t) => ({ ...t })) } : {}) }
+          }
+          if (run.status === "failed" || run.status === "cancelled") {
+            const error = run.failure?.modelFailureLine || run.result?.text || run.failure?.reasonCode || `Agent run ${run.status}.`
+            if (record) {
+              record.status = "failed"
+              record.error = error
+              record.completedAt = record.completedAt ?? Date.now()
+              settleRunTrace(record, "failed")
+            }
+            return { status: "failed", error, ...(record?.trace.length ? { trace: record.trace.map((t) => ({ ...t })) } : {}) }
+          }
+        } catch {
+          // Return cached event trace if getRun transiently failed.
+        }
+        if (record) {
+          return {
+            status: record.status,
+            ...(record.reply !== undefined ? { reply: record.reply } : {}),
+            ...(record.partialReply ? { partialReply: record.partialReply } : {}),
+            ...(record.trace.length ? { trace: record.trace.map((t) => ({ ...t })) } : {}),
+            ...(record.error !== undefined ? { error: record.error } : {}),
+          }
+        }
+        return { status: "working" }
+      },
+      runLocalAgent: async ({ agentId, message }) => {
+        return await core.registry.call("voxloom", async (b) => {
+          const rows = await b.agents()
+          const owned = rows.filter((a) => a.owned !== false && a.kind !== "a2a")
+          const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
+          if (!target) throw new Error("No local VoxLoom Agent available on this Mac.")
+          const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
+          const conversation = agentThreadId(agentRef, "voxloom")
+          const started = await b.startRun({ agent: agentRef, input: message, conversation, idempotencyKey: crypto.randomUUID() })
+          const deadline = Date.now() + 90_000
+          let run = started
+          while ((run.status === "queued" || run.status === "running") && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 600))
+            run = await b.getRun(started.taskId)
+          }
+          if (run.status === "failed") throw new Error(run.result?.text || "Agent run failed.")
+          return run.result?.text || (run.status === "completed" ? "已完成。" : "仍在后台执行中。")
+        })
+      },
+      readLocalAgentHistory: async ({ agentId, limit }) => {
+        return await core.registry.call("voxloom", async (b) => {
+          const rows = await b.agents()
+          const owned = rows.filter((a) => a.owned !== false && a.kind !== "a2a")
+          const target = (agentId ? owned.find((a) => a.agentId === agentId) : owned[0]) ?? owned[0]
+          if (!target) return []
+          const agentRef = { ownerAccountId: target.ownerAccountId, agentId: target.agentId }
+          const conversation = agentThreadId(agentRef, "voxloom")
+          const history = await b.conversationRuns(conversation, { limit })
+          const sorted = [...history.runs].sort((a, bRun) => a.run.createdAt - bRun.run.createdAt)
+          const messages: Array<{ id: string; role: "user" | "assistant"; text: string; createdAt: number }> = []
+          for (const turn of sorted) {
+            const prompt = (turn.input || turn.run.input || "").trim()
+            if (prompt) {
+              messages.push({ id: `${turn.run.taskId}:u`, role: "user", text: prompt, createdAt: turn.run.createdAt })
+            }
+            const reply = turn.run.result?.text?.trim() ?? ""
+            if (reply) {
+              messages.push({ id: `${turn.run.taskId}:a`, role: "assistant", text: reply, createdAt: turn.run.result?.completedAt ?? turn.run.createdAt + 1 })
+            }
+          }
+          return messages.slice(-Math.max(1, Math.min(limit, 100)))
+        })
+      },
+      onChanged: (snap) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(EVENT_PM_HUB, snap as never)
+        }
+      },
+      onChatChanged: (contactId, snapshot) => {
+        if (mainWindow !== null && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(EVENT_PM_HUB_CHAT, { contactId, snapshot } as never)
+        }
+      },
+    })
     // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
     powerMonitor.on("resume", () => {
       lanPublisher.refresh(true)
+      pmHub?.ensureConnected()
+      void pmHub?.refreshPms().catch(() => undefined)
+      void pmHub?.syncLocalAgents().catch(() => undefined)
+    })
+    powerMonitor.on("unlock-screen", () => {
+      pmHub?.ensureConnected()
+      void pmHub?.refreshPms().catch(() => undefined)
+      void pmHub?.syncLocalAgents().catch(() => undefined)
     })
     // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused. The one exception is the microphone, for the chat window, while its voice call is open.
     const mayListen = (contents: WebContents | null): boolean => core.voice.active && contents !== null && contents === mainWindow?.webContents && contents.getURL().split("#")[0] === paths.rendererUrl
@@ -1171,6 +1466,9 @@ if (singleInstance) {
     if (quitting) return
     event.preventDefault()
     quitting = true
+    closeInvitation()
+    pmLink?.close()
+    pmHub?.close()
     releaseUpdater.cleanup()
     clearUnread()
     shortcuts.dispose()

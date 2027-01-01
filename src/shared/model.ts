@@ -1157,6 +1157,7 @@ export interface A2aImportPreviewView {
 
 export type A2aImportPreviewOutcome =
   | { status: "cancelled" }
+  | { status: "pm_imported"; contactId: string }
   | { status: "preview"; preview: A2aImportPreviewView }
 
 export type A2aImportConfirmOutcome =

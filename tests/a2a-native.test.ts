@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 
 const appRoot = new URL("../ios/App/App/", import.meta.url)
 const read = (file: string): string => readFileSync(new URL(file, appRoot), "utf8")
-const methods = ["a2aBots", "a2aScan", "a2aPaste", "a2aFinishImport", "a2aRemove", "a2aRequest", "a2aStream", "a2aCancelStream"] as const
+const methods = ["pmLinks", "pmChat", "a2aBots", "a2aScan", "a2aPaste", "a2aFinishImport", "a2aRemove", "a2aRequest", "a2aStream", "a2aCancelStream"] as const
 
 describe("the A2A bridge methods are registered", () => {
   test("Swift and the linked Objective-C category export the same promises", () => {
@@ -190,10 +190,12 @@ describe("the native transport keeps the credential boundary", () => {
 })
 
 describe("the native import stores secrets and returns a bot view only", () => {
-  test("the common scanner and pasteboard use the native A2A importer", () => {
+  test("the common scanner and pasteboard route invitations to the native PM book", () => {
     const plugin = read("FlybotsQcaPlugin.swift")
     expect(plugin).toContain("self.importAgent(text)")
     expect(plugin).toContain("self.importAgent(self.a2aImport.paste())")
+    expect(plugin).toContain("PMCard.isInvitation(text)")
+    expect(plugin).toContain('return ["pmOpened": true, "contactId": id]')
     expect(plugin).toContain("try a2aImport.importConnection(text)")
   })
 

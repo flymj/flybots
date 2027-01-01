@@ -44,6 +44,8 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "accountSignIn", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "accountSignOut", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aBots", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "pmLinks", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "pmChat", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aScan", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aPaste", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aFinishImport", returnType: CAPPluginReturnPromise),
@@ -79,7 +81,32 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.service.resumeStreams() }
         }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { PMStore.suspend() }
+        }
+        NotificationCenter.default.addObserver(forName: PMHubStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                let hub = PMHubStore.shared
+                self?.notifyListeners("pmHubChanged", data: [
+                    "loggedIn": hub.loggedIn,
+                    "username": hub.username,
+                    "count": hub.pms.count,
+                ])
+            }
+        }
+        NotificationCenter.default.addObserver(forName: PMHubStore.didChatChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let contactId = note.userInfo?["contactId"] as? String else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                let linkContacts: [PMObject] = PMStore.hasBook
+                    ? ((try? self.pmStore().book.contacts.map { $0.chatView(at: PMIdentity.now) }) ?? [])
+                    : []
+                let payload = PMHubStore.shared.snapshotPayload(for: contactId, existingContacts: linkContacts)
+                self.notifyListeners("pmChatUpdated", data: payload)
+            }
+        }
         Task { @MainActor in
+            _ = PMHubStore.shared
             self.service.onEvent = { [weak self] sessionId, event in
                 self?.notifyListeners("qcaEvent", data: ["sessionId": sessionId, "event": event])
             }
@@ -545,7 +572,96 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func pmStore() throws -> PMStore {
+        guard let store = try? PMStore.shared() else {
+            throw QcaFailure(code: "unavailable", message: "Unlock your phone and try opening Agent links again.", status: 0)
+        }
+        return store
+    }
+
+    // Only selected contact handles cross the native pairing and network sheet.
+    @objc func pmLinks(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard call.options.keys.isEmpty else {
+            call.reject("Open Agent links without parameters.", "invalid_request")
+            return
+        }
+        run(call) { try await self.presentPMLinks() }
+    }
+
+    private func presentPMLinks() async throws -> PMObject {
+        guard let host = bridge?.viewController, host.presentedViewController == nil else {
+            throw QcaFailure(code: "unavailable", message: "Close the current sheet and try again.", status: 0)
+        }
+        let store = try pmStore()
+        store.stop()
+        return try await withCheckedThrowingContinuation { continuation in
+            let view = PMLinksView(store: store, scan: { [weak host] in
+                guard let sheet = host?.presentedViewController, sheet.presentedViewController == nil,
+                      await Self.cameraAllowed() else { return nil }
+                return await Self.scan(from: sheet, hint: "Scan the Agent invitation from the owner.")
+            }, onFinish: { id in
+                host.dismiss(animated: true) {
+                    continuation.resume(returning: id.map { ["contactId": $0] } ?? [:])
+                }
+            })
+            let sheet = UIHostingController(rootView: view)
+            sheet.isModalInPresentation = true
+            host.present(sheet, animated: true)
+            if sheet.presentingViewController == nil {
+                continuation.resume(throwing: QcaFailure(code: "unavailable", message: "Reopen the workspace and try Agent links again.", status: 0))
+            }
+        }
+    }
+
+    @objc func pmChat(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let fields = call.options as? [String: String], let command = try? PMChatCommand(fields) else {
+            call.reject("Select a PM and check the conversation request.", "invalid_request")
+            return
+        }
+        run(call) {
+            guard UIApplication.shared.applicationState != .background else {
+                throw QcaFailure(code: "unavailable", message: "Return to Flybots to refresh this conversation.", status: 0)
+            }
+            if let id = command.contactId, id.hasPrefix("hub:") {
+                let linkContacts: [PMObject] = PMStore.hasBook
+                    ? ((try? self.pmStore().book.contacts.map { $0.chatView(at: PMIdentity.now) }) ?? [])
+                    : []
+                return await PMHubStore.shared.handleChat(command, existingContacts: linkContacts)
+            }
+            if !PMStore.hasBook {
+                if case .list = command.action {
+                    return ["contacts": PMHubStore.shared.pmContacts()]
+                }
+            }
+            let store = try self.pmStore()
+            do {
+                // A native sheet may be changing relay bindings. Do not race its refresh.
+                if self.bridge?.viewController?.presentedViewController != nil {
+                    switch command.action {
+                    case .refresh: return try store.book.chatView(command.contactId)
+                    case .send, .cancel:
+                        throw QcaFailure(code: "unavailable", message: "Close the current sheet and try again.", status: 0)
+                    default: break
+                    }
+                }
+                return try await store.chat(command)
+            } catch is PMError {
+                throw QcaFailure(code: "invalid_request", message: store.notice.isEmpty
+                    ? "Refresh this PM and check that the owner has granted access." : store.notice, status: 0)
+            }
+        }
+    }
+
     private func importAgent(_ text: String) throws -> [String: Any] {
+        if PMCard.isInvitation(text) {
+            let store = try pmStore()
+            guard let id = store.importInvitation(text) else {
+                throw QcaFailure(code: "invalid_request", message: store.notice, status: 0)
+            }
+            return ["pmOpened": true, "contactId": id]
+        }
         return try a2aImport.importConnection(text)
     }
 

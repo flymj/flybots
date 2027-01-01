@@ -1,4 +1,9 @@
+import { useLinkedAgents } from "./hooks/use-linked-agents.ts"
+import { LinkedConversation } from "./components/LinkedConversation.tsx"
+import { PmHubConversation } from "./components/PmHubConversation.tsx"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
+import { PmPanel } from "../../vendor/pm-link/Panel.tsx"
+import { PmHubAccountCard } from "./components/PmHubAccountCard.tsx"
 import { flushSync } from "react-dom"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
@@ -105,6 +110,7 @@ import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import { LIMITS, type AccountHint } from "../shared/ipc.ts"
+import type { PmHubSnapshot } from "../shared/pm-hub-types.ts"
 import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ReleaseUpdateView, ScheduleView, SecureEndedView } from "../shared/model.ts"
 
 /** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
@@ -121,7 +127,11 @@ const draftKey = (id: string | null, ref: string | undefined, thread: string | n
 export function App() {
   const [contactThreads] = useState(() => new ContactThreads())
   const [teamThreads] = useState(() => new ContactThreads())
-  const [peopleTab, setPeopleTab] = useState<"contacts" | "teams">("contacts")
+  const pmLink = window.flybots.pmLink
+  const pmHub = window.flybots.pmHub
+  const [pmHubState, setPmHubState] = useState<PmHubSnapshot | null>(null)
+  const [startInLinks] = useState(() => !!(pmLink || pmHub) && window.location.hash === "#agent-links")
+  const [peopleTab, setPeopleTab] = useState<"contacts" | "teams" | "links">(startInLinks ? "links" : "contacts")
   const [networkSettings, setNetworkSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general")
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
@@ -176,7 +186,45 @@ export function App() {
   const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
   const clearDutyRequest = useCallback((nonce: number) => setDutyRequest(current => current?.nonce === nonce ? null : current), [])
   const sharingInProgress = useRef(false)
-  const [state, rawDispatch] = useReducer(appReducer, initialState)
+  const [linkedId, setLinkedId] = useState<string | null>(null)
+  const [state, rawDispatch] = useReducer(appReducer, startInLinks ? { ...initialState, view: "contacts" as const } : initialState)
+  const selectedLink = state.view === "linked" ? linkedId : null
+  const links = useLinkedAgents(selectedLink, state.view === "contacts" && peopleTab === "links")
+  useEffect(() => {
+    if (!pmHub) return
+    let alive = true
+    const loadPmHub = () => {
+      void pmHub({ op: "status" }).then((r) => {
+        if (alive && r.ok) setPmHubState(r.value)
+      })
+    }
+    loadPmHub()
+    const off = window.flybots.onPmHub?.(() => {
+      loadPmHub()
+      void links.call({ op: "status" }).catch(() => {})
+    })
+    return () => {
+      alive = false
+      off?.()
+    }
+  }, [pmHub, links.call])
+  const hubRailContacts = useMemo(() => {
+    if (!pmHubState?.loggedIn) return []
+    return pmHubState.pms
+      .filter(
+        (p) =>
+          p.pmId !== pmHubState.selfPmId &&
+          !(pmHubState.selfPmId !== "" && p.pmId.startsWith(`${pmHubState.selfPmId}::`)),
+      )
+      .map((p) => ({
+        id: `hub:${p.pmId}`,
+        direction: "out" as const,
+        state: "active" as const,
+        name: p.name,
+        fingerprint: p.pmId,
+      }))
+  }, [pmHubState])
+  const pmHubPeerCount = hubRailContacts.length
   const navigation = useRef(0)
   const dispatch = useCallback((action: AppAction) => {
     if (navigates(action)) navigation.current += 1
@@ -936,7 +984,7 @@ export function App() {
   const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
   const liveGate = chatGate(chat)
   const voice = useVoiceCall({
-    key: agent === null || conversationId === null || botId === null || earlier || !showingConversation ? null : JSON.stringify([botId, agent.agentId, conversationId]),
+    key: agent === null || conversationId === null || botId === null || earlier || state.groups.selected !== null ? null : `${botId}|${conversationId}`,
     agentName: agent?.name ?? "Agent",
     chat: () => latest.current.chats[conversationId ?? ""] ?? emptyChat,
     send: (text) => send(text),
@@ -1071,6 +1119,7 @@ export function App() {
   const openEarlier = (id: string) => { dispatch({ type: "select_conversation", id }); show("chat") }
   const openDestination = (target: Destination) => {
     switch (target.kind) {
+      case "linked": return openLinked(target.id)
       case "agent": return openAgent(target.botId, target.ref)
       case "group": return openGroup(target.botId, target.groupId)
       case "earlier": return openEarlier(target.id)
@@ -1112,8 +1161,14 @@ export function App() {
   const engineChoice = { engines: enginesOf(state.bots), onEngine: setPickedEngine }
   const localHost = state.bots.find(entry => entry.id === "voxloom")
   const localAgents = shownGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
+  const openLinked = (id: string) => {
+    setLinkedId(id)
+    show("linked")
+  }
   const openContacts = () => { setPeopleTab("contacts"); show("contacts") }
-  const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} />
+  const openLinks = () => { setPeopleTab("links"); show("contacts") }
+  const peopleTabs = <PeopleTabs teams={peopleTab === "teams"} links={peopleTab === "links"}
+    onSwitch={teams => setPeopleTab(teams ? "teams" : "contacts")} {...(((pmLink && links.contacts.length > 0) || pmHub || peopleTab === "links") && { onLinks: openLinks })} />
   const publishAgent = (target: AgentView, options?: { rotate?: boolean; autoCopy?: boolean }) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
@@ -1141,7 +1196,8 @@ export function App() {
         <div className="sidebar-browse" hidden={inSettings}>
         <QuickSwitch onPick={openDestination} source={{
           bots: state.bots, agents: shownGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
-          unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
+          linked: links.contacts.map(({ id, name }) => ({ id, name, draft: drafts.hasText(`pm:${id}`) })),
+          unread: unreadByBotWithDrafts, earlier: selectedLink ? [] : rows, pages, agentDraft, groupDraft,
         }} />
         <div className="sidebar-card-entry">
           <button type="button" className="row" onClick={() => setPasteCardOpen(true)}>
@@ -1151,13 +1207,13 @@ export function App() {
         <nav className="sidebar-menu" aria-label="工作区">
           {pages.filter((page) => page.group === undefined).map(({ view, label, icon }) => {
             const waiting = view === "contacts" ? people.waiting : view === "changes" ? totalChangesBadge : 0
-            return <button key={view} type="button" className="row" aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>
+            return <button key={view} type="button" className="row" aria-current={(state.view === view || view === "chat" && selectedLink) ? "page" : undefined} onClick={() => view === "contacts" && peopleTab === "links" ? openContacts() : view === "chat" && selectedLink ? openLinked(selectedLink) : show(view)}>
               <Icon name={icon} size={17} />{label}
               {waiting > 0 && <span className="badge" aria-label={view === "contacts" ? `${waiting} 个申请或邀请等你处理` : `${waiting} 项等你确认`}>{waiting}</span>}
             </button>
           })}
         </nav>
-        <BotRail hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
+        <BotRail linked={{ contacts: [...hubRailContacts, ...links.contacts], selected: selectedLink, open: openLinked, hasDraft: id => drafts.hasText(`pm:${id}`), remove: (id) => { if (id.startsWith("hub:")) return; void links.call({ op: "remove", contactId: id }); if (selectedLink === id) { setLinkedId(null); show("chat") } } }} hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={openAgent}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={importAgent}
@@ -1169,9 +1225,16 @@ export function App() {
           onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
-        {state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
-        {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
+        {!selectedLink && state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
+        {!selectedLink && state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <div className="sidebar-menu sidebar-foot">
+          {pmHub && (
+            <button type="button" className="row" onClick={() => openLinks()} title="账号登录与跨设备 Agent 同步">
+              <Icon name="users" size={17} />
+              {pmHubState?.loggedIn ? (pmHubState.username || "账号") : "账号登录"}
+              {pmHubPeerCount > 0 && <span className="badge" aria-label={`${pmHubPeerCount} 个在线设备 Agent`}>{pmHubPeerCount}</span>}
+            </button>
+          )}
           <button type="button" className="row qca-back" onClick={() => { void openQca() }} title="离开本机 Agent，去看 Qoder 云端的 Agent">
             <Icon name="cloud" size={17} />Qoder 云端
           </button>
@@ -1205,6 +1268,15 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage key={engineBot?.id} bot={engineBot} {...engineChoice} status={statusFor(state.status, engineBot?.id ?? null)} refreshKey={modelsRefreshKey} onAddModel={engineSecrets ? () => { void addModel.open(engineBot.id, "status") } : undefined} onAddImagegen={engineSecrets && engineBot.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={engineSecrets ? () => addModel.openTOne(engineBot.id, "status") : undefined} onModelChanged={reloadAfterModel} voice={voiceSettings} onVoice={setVoiceSettings} onAddVoice={() => setAddVoiceOpen(true)} />}
         {state.view === "extensions" && <ExtensionsPage key={engineBot?.id} bot={engineBot} {...engineChoice} agents={engineIsSelected ? state.agents : state.railGroups[engineBot.id]?.agents ?? []} refreshKey={extensionsRefreshKey} oauthEntries={engineOAuth.entries} onAuthorizeOAuth={engineOAuthSupported ? (serverId) => { void engineOAuth.authorize(serverId) } : undefined} onChanged={() => { if (engineBot !== null) void readAgents(engineBot.id, false, true); setExtensionsRefreshKey(k => k + 1) }} />}
+        {state.view === "contacts" && peopleTab === "links" && (pmLink || pmHub) && <section className="contacts-workspace" aria-label="Agent links (PM)">
+          <header className="ct-toolbar">{peopleTabs}</header>
+          <div className="ct-agent-links">
+            {pmHub && <PmHubAccountCard onOpenContact={openLinked} />}
+            {pmLink && (pmHub
+              ? <details className="pm-legacy-details"><summary>高级：手动配对与旧中继</summary><PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} /></details>
+              : <PmPanel route="flybots:inbox" call={links.call} onOpenContact={openLinked} />)}
+          </div>
+        </section>}
         {state.view === "contacts" && peopleTab === "teams" && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
           (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}
           tabs={peopleTabs} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
@@ -1223,6 +1295,10 @@ export function App() {
           onCreateAgent={localHost && (() => createAgent(localHost))}
           sharingNotice={sharing} onShareAgent={publishAgent}
         />}
+        {selectedLink && selectedLink.startsWith("hub:") && <PmHubConversation key={selectedLink} contactId={selectedLink} pmHubState={pmHubState}
+          draft={drafts.get(`pm:${selectedLink}`)} manage={openLinks} />}
+        {selectedLink && !selectedLink.startsWith("hub:") && <LinkedConversation key={selectedLink} id={selectedLink} links={links}
+          draftFor={task => drafts.get(`pm:${selectedLink}${task ? ":" + task : ""}`)} manage={openLinks} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} chatWith={people.chats.get(state.groups.selected ?? "")} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
@@ -1376,6 +1452,10 @@ export function App() {
         open={pasteCardOpen}
         botId={localHost?.id ?? "voxloom"}
         onClose={() => setPasteCardOpen(false)}
+        onPmImported={id => {
+          void links.call({ op: "status" }).catch(() => {})
+          openLinked(id)
+        }}
         onAgentImported={(outcome, targetBotId) => {
           if (outcome.status === "imported_bot") {
             rememberImportedBot(outcome.bot, navigation.current)
@@ -1396,7 +1476,10 @@ export function App() {
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
         <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}
-      <ImportAgentDialog onOpenContacts={openContacts} open={importTarget !== null} bot={importTarget?.host ?? null}
+      <ImportAgentDialog onPmImported={id => {
+        void links.call({ op: "status" }).catch(() => {})
+        if (navigation.current === importTarget?.navigation) openLinked(id)
+      }} onOpenContacts={openContacts} open={importTarget !== null} bot={importTarget?.host ?? null}
         onClose={() => setImportTarget(null)}
         onChooseLocalBundle={(targetBotId) => { if (importTarget !== null) void bundles.startImport(targetBotId, importTarget.navigation) }}
         onRemoteImported={(outcome, targetBotId) => {

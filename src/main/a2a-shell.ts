@@ -130,8 +130,8 @@ export class A2aShellService implements A2aGateway {
   /** The clipboard is read and parsed here; the key goes to the keyring, never back to the page.
    *  `readConnection` also refuses a pasted QCA Forward card URL (`qca_forward_card`) with Connect Qoder
    *  guidance before any peer test — that card belongs to the QCA account flow, not the Share import. */
-  async a2aPaste(): Promise<A2aImportResult> {
-    const connection = readConnection(await this.#deps.clipboard.readText())
+  async a2aPaste(captured?: string): Promise<A2aImportResult> {
+    const connection = readConnection(captured ?? await this.#deps.clipboard.readText())
     const checked = await this.#deps.bots.test(connection)
     if (!checked.ok) throw new AgentApiError(checked.code, checked.message, 0)
     if (!checked.keyVerified) throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)

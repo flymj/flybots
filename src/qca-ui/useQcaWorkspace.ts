@@ -20,6 +20,7 @@ import {
   type A2aBotHistorySnapshot, type A2aHistoryMap, type A2aStoredConversation, type A2aStoredFiles,
 } from "./a2a-history.ts"
 import type { A2aBot, AccountView } from "./a2a-model.ts"
+import { pmBot, type PmChatGateway } from "./pm-chat-model.ts"
 import type { QcaAttachment, QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
   QcaBot, QcaBotCreate, QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
@@ -29,7 +30,7 @@ import { applyAcceptedMessage, applyEvent, applyEvents, applyHistory, initProjec
 import type { QcaProjectionState } from "./projection.ts"
 
 /** The workspace consumes QCA plus, when the platform offers it, the A2A surface. */
-export type WorkspaceGateway = QcaGateway & Partial<A2aGateway> & Partial<AccountGateway>
+export type WorkspaceGateway = QcaGateway & Partial<A2aGateway> & Partial<AccountGateway> & Partial<PmChatGateway>
 
 export type QcaLayout = "phone" | "tablet" | "desktop"
 
@@ -361,6 +362,7 @@ export type WorkspaceAction =
   | { type: "a2aImportStarted" }
   | { type: "a2aImportError"; message: string }
   | { type: "a2aImportOk"; bot: A2aBot }
+  | { type: "pmImportOpened" }
   | { type: "a2aRemoved"; botId: string }
   | { type: "a2aRunStarted"; sessionId: string; runId: string; revision: number }
   | { type: "a2aAnswerDraft"; sessionId: string; runId: string; question: string; text: string }
@@ -848,6 +850,10 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const held = state.a2a ?? emptyA2aList()
       return { ...state, a2a: { ...held, import: { ...held.import, busy: false, error: action.message } } }
     }
+    case "pmImportOpened": {
+      const held = state.a2a ?? emptyA2aList()
+      return { ...state, a2a: { ...held, import: { open: false, busy: false } } }
+    }
     case "a2aImportOk": {
       const held = state.a2a ?? emptyA2aList()
       const bots = held.bots.some(bot => bot.id === action.bot.id)
@@ -1298,7 +1304,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
         }
         dispatch({ type: "a2aBots", bots, ...(history !== undefined ? { history } : {}) })
         for (const bot of bots) {
-          if (bot.state === "ready") discoverA2aRecent(bot.id)
+          if (bot.state === "ready" && !bot.pm) discoverA2aRecent(bot.id)
         }
       },
       error => { if (read === peerRead.current) dispatch({ type: "a2aBotsError", message: messageOf(error) }) },
@@ -1639,7 +1645,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   useEffect(() => {
     if (!gateway.a2aSaveHistory || !state.a2a) return
     for (const bot of state.a2a.bots) {
-      if (isAccountBot(bot.id)) continue // account history stays on the server
+      if (isAccountBot(bot.id) || bot.pm) continue // the server or native PM vault keeps these
       const snapshot = extractA2aBotHistory(state, bot.id)
       const json = JSON.stringify(snapshot)
       if (a2aSavedJson.current.get(bot.id) === json) continue
@@ -2076,7 +2082,19 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     if (!method || stateRef.current.a2a?.import.busy) return
     dispatch({ type: "a2aImportStarted" })
     void method.call(gateway).then(
-      result => {
+      async result => {
+        if ("pmOpened" in result) {
+          const before = stateRef.current
+          const active = before.a2a?.import.open === true && before.a2a.import.navigation === before.navigation
+          try {
+            const snapshot = await gateway.pmChat?.({ op: "list" })
+            const contact = snapshot?.contacts.find(item => item.id === result.contactId)
+            if (!contact) throw new Error("The imported PM is not available. Refresh the agent list.")
+            dispatch({ type: "a2aImportOk", bot: pmBot(contact) })
+            if (!active) dispatch({ type: "pmImportOpened" })
+          } catch (error) { dispatch({ type: "a2aImportError", message: messageOf(error) }) }
+          return
+        }
         const { bot } = result
         // A re-import replaces the stored credential: the cached backend must go.
         a2aBackends.current.delete(bot.id)

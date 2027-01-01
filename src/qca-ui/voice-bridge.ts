@@ -1,8 +1,9 @@
-// Pure bridges that turn QCA and A2A conversation state into background
+// Pure bridges that turn QCA / A2A / PM conversation state into background
 // recaps and spoken replies for the realtime voice model. No DOM or platform APIs.
 import { voiceRecap } from "../shared/voice-call-state.ts"
 import { VOICE_LIMITS } from "../shared/voice.ts"
 import type { QcaConversation } from "./model.ts"
+import type { PmChatSnapshot, PmThread } from "./pm-chat-model.ts"
 import type { ConversationEntry } from "./useQcaWorkspace.ts"
 
 const cut = (text: string, max: number): string =>
@@ -10,6 +11,8 @@ const cut = (text: string, max: number): string =>
 
 const APPEARS_MS = 15_000
 const SETTLE_GRACE_MS = 1_000
+
+const TERMINAL_PM_STATES = new Set(["COMPLETED", "FAILED", "CANCELED", "REJECTED"])
 
 /** Summarizes the tail of a QCA or A2A conversation for the voice model's context. */
 export function qcaRecapOf(conversation: QcaConversation | undefined, agentName: string): string {
@@ -109,5 +112,83 @@ export function qcaVoiceReply(entry: ConversationEntry | undefined, mark: QcaAsk
     return "Agent 没有接下这个要求。请用户看一下屏幕上的提示。"
   }
 
+  return null
+}
+
+/** Summarizes recent PM-hub messages for the voice model's context. */
+export function pmRecapOf(snapshot: PmChatSnapshot | undefined, agentName: string): string {
+  const threads = snapshot?.conversation?.threads ?? []
+  if (threads.length === 0) return ""
+  const flat = [...threads].reverse().flatMap(thread => thread.messages)
+  const parts: string[] = []
+  let room = VOICE_LIMITS.recap - 200
+  for (const message of flat.slice(-16).reverse()) {
+    const body = message.text.trim()
+    if (body === "") continue
+    const who = message.role === "ROLE_USER" ? "用户" : agentName
+    const part = `${who}：${cut(body, message.role === "ROLE_USER" ? 800 : 1_200)}`
+    if (part.length > room) break
+    room -= part.length + 1
+    parts.unshift(part)
+  }
+  return parts.join("\n")
+}
+
+export interface PmAskMark {
+  at: number
+  threadStates: ReadonlyMap<string, string>
+  messageIds: ReadonlySet<string>
+}
+
+export function pmMarkOf(snapshot: PmChatSnapshot | undefined, now: number): PmAskMark {
+  const threads = snapshot?.conversation?.threads ?? []
+  const threadStates = new Map<string, string>()
+  const messageIds = new Set<string>()
+  for (const thread of threads) {
+    threadStates.set(thread.id, thread.state)
+    for (const message of thread.messages) messageIds.add(message.id)
+    if (thread.pending) messageIds.add(thread.pending.id)
+  }
+  return { at: now, threadStates, messageIds }
+}
+
+function latestNewAgentText(thread: PmThread, mark: PmAskMark): string {
+  const texts = thread.messages
+    .filter(message => message.role === "ROLE_AGENT" && !mark.messageIds.has(message.id) && message.text.trim() !== "")
+    .map(message => message.text.trim())
+  return texts.join("\n\n")
+}
+
+/**
+ * Inspects a PM-hub snapshot after sending a voice-triggered task and returns
+ * the reply to pass back to the realtime model, or `null` while still working.
+ */
+export function pmVoiceReply(snapshot: PmChatSnapshot | undefined, mark: PmAskMark): string | null {
+  const threads = snapshot?.conversation?.threads ?? []
+  const target = threads.find(thread => {
+    if (!mark.threadStates.has(thread.id)) return true
+    if (mark.threadStates.get(thread.id) !== thread.state) return true
+    return thread.messages.some(message => message.role === "ROLE_AGENT" && !mark.messageIds.has(message.id))
+  })
+  if (!target) return null
+
+  if (target.ownerApproval === "pending" || target.state === "SUBMITTED") {
+    return "这个任务正在等待 Mac 端审批，请提醒用户确认。"
+  }
+  if (target.state === "INPUT_REQUIRED") {
+    const reply = latestNewAgentText(target, mark)
+    return cut(reply !== "" ? `PM 问用户：${reply}` : "PM 需要用户回答一个问题，请提醒用户看一下屏幕。", VOICE_LIMITS.answer)
+  }
+  if (target.state === "COMPLETED") {
+    const reply = latestNewAgentText(target, mark)
+    return cut(reply !== "" ? reply : "已完成，没有文字回复。", VOICE_LIMITS.answer - 10)
+  }
+  if (target.state === "FAILED") {
+    const reply = latestNewAgentText(target, mark)
+    return cut(reply !== "" ? `任务失败：${reply}` : "这个任务执行失败了。", VOICE_LIMITS.answer)
+  }
+  if (target.state === "CANCELED") return "这个任务已取消。"
+  if (target.state === "REJECTED") return "这个请求被拒绝了。"
+  if (!TERMINAL_PM_STATES.has(target.state)) return null
   return null
 }

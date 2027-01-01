@@ -3,6 +3,7 @@
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { copyMathAssets } from "./math-assets.ts"
+import { checkPmSdk } from "./stage-pm-link.ts"
 import { parseAccountServer } from "../src/shared/account-server.ts"
 
 const root = resolve(import.meta.dir, "..")
@@ -36,6 +37,7 @@ export function writeBuildInfo(): void {
 }
 
 export async function build(): Promise<void> {
+  checkPmSdk()
   rmSync(dist, { recursive: true, force: true })
   mkdirSync(join(dist, "renderer"), { recursive: true })
   await bundle("main", { entrypoints: [join(root, "src/main/main.ts")], outdir: dist, naming: "main.cjs", target: "node", format: "cjs", external: ["electron"] })

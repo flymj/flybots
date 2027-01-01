@@ -2,12 +2,16 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { QcaConversation } from "../src/qca-ui/model.ts"
+import type { PmChatSnapshot } from "../src/qca-ui/pm-chat-model.ts"
 import {
   initialWorkspace,
   workspaceReducer,
   type ConversationEntry,
 } from "../src/qca-ui/useQcaWorkspace.ts"
 import {
+  pmMarkOf,
+  pmRecapOf,
+  pmVoiceReply,
   qcaMarkOf,
   qcaRecapOf,
   qcaVoiceReply,
@@ -201,5 +205,111 @@ describe("iOS voice wiring & keepDraft reducer", () => {
       session: { ...session, status: "running", outcome: "running", updatedAt: 200 },
     })
     expect(state.drafts[session.id]).toBe("用户正在输入的草稿")
+  })
+})
+
+describe("pm voice bridge", () => {
+  const baseSnapshot: PmChatSnapshot = {
+    contacts: [{ id: "p1", name: "老王的PM", fingerprint: "ABCD", state: "active", status: "Active" }],
+    conversation: {
+      contactId: "p1",
+      threads: [
+        {
+          id: "t1",
+          state: "COMPLETED",
+          cancelling: false,
+          messages: [
+            { id: "u1", role: "ROLE_USER", text: "上周汇报呢" },
+            { id: "a1", role: "ROLE_AGENT", text: "已经发你了" },
+          ],
+        },
+      ],
+    },
+  }
+
+  test("builds recap from PM threads", () => {
+    expect(pmRecapOf(baseSnapshot, "老王的PM")).toBe("用户：上周汇报呢\n老王的PM：已经发你了")
+  })
+
+  test("handles completed, input required, approval pending, and failed states", () => {
+    const mark = pmMarkOf(baseSnapshot, 1_000)
+
+    const approvalSnapshot: PmChatSnapshot = {
+      ...baseSnapshot,
+      conversation: {
+        contactId: "p1",
+        threads: [
+          {
+            id: "t2",
+            state: "SUBMITTED",
+            cancelling: false,
+            ownerApproval: "pending",
+            messages: [{ id: "u2", role: "ROLE_USER", text: "查排期" }],
+          },
+          ...baseSnapshot.conversation!.threads,
+        ],
+      },
+    }
+    expect(pmVoiceReply(approvalSnapshot, mark)).toContain("Mac 端审批")
+
+    const questionSnapshot: PmChatSnapshot = {
+      ...baseSnapshot,
+      conversation: {
+        contactId: "p1",
+        threads: [
+          {
+            id: "t2",
+            state: "INPUT_REQUIRED",
+            cancelling: false,
+            messages: [
+              { id: "u2", role: "ROLE_USER", text: "查排期" },
+              { id: "a2", role: "ROLE_AGENT", text: "哪个项目的排期？" },
+            ],
+          },
+          ...baseSnapshot.conversation!.threads,
+        ],
+      },
+    }
+    expect(pmVoiceReply(questionSnapshot, mark)).toBe("PM 问用户：哪个项目的排期？")
+
+    const doneSnapshot: PmChatSnapshot = {
+      ...baseSnapshot,
+      conversation: {
+        contactId: "p1",
+        threads: [
+          {
+            id: "t2",
+            state: "COMPLETED",
+            cancelling: false,
+            messages: [
+              { id: "u2", role: "ROLE_USER", text: "查排期" },
+              { id: "a2", role: "ROLE_AGENT", text: "周五上线。" },
+            ],
+          },
+          ...baseSnapshot.conversation!.threads,
+        ],
+      },
+    }
+    expect(pmVoiceReply(doneSnapshot, mark)).toBe("周五上线。")
+
+    const failedSnapshot: PmChatSnapshot = {
+      ...baseSnapshot,
+      conversation: {
+        contactId: "p1",
+        threads: [
+          {
+            id: "t2",
+            state: "FAILED",
+            cancelling: false,
+            messages: [
+              { id: "u2", role: "ROLE_USER", text: "查排期" },
+              { id: "a2", role: "ROLE_AGENT", text: "权限不足" },
+            ],
+          },
+          ...baseSnapshot.conversation!.threads,
+        ],
+      },
+    }
+    expect(pmVoiceReply(failedSnapshot, mark)).toBe("任务失败：权限不足")
   })
 })

@@ -8,6 +8,8 @@ import type { QcaSession } from "./model.ts"
 /** One imported A2A peer. The logical URL scopes SDK requests. Only the trusted transport knows the endpoint. */
 export type A2aBot = {
   id: string
+  /** Mobile-only PM contact; its private invitation and transport stay native. */
+  pm?: boolean
   /** `account`: an agent of the Flybots account this device is signed in to, reached through its account server. */
   kind: "a2a" | "account"
   name: string
@@ -21,6 +23,9 @@ export type A2aBot = {
 
 /** A QR scan or pasteboard import returns the bot view only — never the connection string's key or pin. */
 export type A2aImportResult = { bot: A2aBot }
+
+/** PM invitations open a native contact. Its address and proof never enter the web layer. */
+export type AgentImportOutcome = A2aImportResult | { pmOpened: true; contactId: string }
 
 /** What the badge beside a name says. */
 export const peerKind = (bot: A2aBot): string => bot.kind === "account" ? "Account" : "A2A"

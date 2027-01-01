@@ -269,6 +269,7 @@ export function createCore(options: CoreOptions): Core {
     registry, sidecar, keys, bots, clipboard,
     secure, store,
     files: options.a2aFiles ?? noA2aFiles,
+    ...(desktop.importPmInvitation ? { importPmInvitation: text => desktop.importPmInvitation!(text) } : {}),
     getSharing: () => desktop.a2aSharing,
     ...(a2a.lookup ? { lookup: a2a.lookup } : {}),
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }),

@@ -15,7 +15,8 @@ import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway
 import { isAccountBot } from "../qca-ui/account-runs.ts"
 import { mobileAccount } from "./account.ts"
 import { createMobileA2aBackend, encodeBase64 } from "./a2a-transport.ts"
-import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
+import { FlybotsQca, pmSnapshot, type MobileQcaPlugin } from "./plugin.ts"
+import { pmBot, type PmChatGateway } from "../qca-ui/pm-chat-model.ts"
 
 export { FlybotsQca, type MobileQcaPlugin }
 export type { PluginListenerHandle }
@@ -58,8 +59,11 @@ function modelFields(override: AgentSessionModelOverride): AgentSessionModelOver
 const nativeId = (botId: string): string => isAccountBot(botId) ? "account" : botId
 
 /** Builds the shared gateway on top of the native plugin, including the A2A surface (Task 4). */
-export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway & A2aGateway & AccountGateway {
+export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway & A2aGateway & AccountGateway & PmChatGateway {
   const account = mobileAccount(FlybotsQca)
+  // Keep the last local PM projection if a later read fails; ordinary A2A
+  // contacts remain available and a transient native error cannot erase rows.
+  let cachedPmBots: import("../qca-ui/a2a-model.ts").A2aBot[] = []
   const a2aBackend = async ({ botId }: { botId: string }) => {
     if (isAccountBot(botId)) return account.backend(botId)
     const bots = (await call(FlybotsQca.a2aBots())).bots
@@ -118,7 +122,38 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     account: () => call(account.view()),
     accountSignIn: async () => { await call(FlybotsQca.accountSignIn()) },
     accountSignOut: async () => { await call(FlybotsQca.accountSignOut()) },
-    a2aBots: async () => (await call(FlybotsQca.a2aBots())).bots,
+    pmChat: input => call(FlybotsQca.pmChat(input)),
+    onPmChatUpdate: (contactId, listener) => {
+      let active = true
+      let handle: { remove(): Promise<void> } | undefined
+      void FlybotsQca.addListener("pmChatUpdated", payload => {
+        if (!active) return
+        try {
+          const clean = pmSnapshot(payload)
+          if (clean.conversation?.contactId === contactId) listener(clean)
+        } catch {
+          // Ignore malformed push payload.
+        }
+      }).then(h => {
+        if (!active) void h.remove()
+        else handle = h
+      }).catch(() => undefined)
+      return () => {
+        active = false
+        void handle?.remove()
+      }
+    },
+    a2aBots: async () => {
+      const [ordinary, pm] = await Promise.all([call(FlybotsQca.a2aBots()), call(FlybotsQca.pmChat({ op: "list" })).catch(() => undefined)])
+      if (pm) {
+        // Keep old pairings available in connection settings, without presenting a
+        // revoked copy next to the usable Agent. Never merge two capabilities.
+        const active = new Set(pm.contacts.filter(c => c.state === "active").map(c => c.fingerprint))
+        cachedPmBots = pm.contacts.filter(c => c.state !== "revoked" && (c.state !== "expired" || !active.has(c.fingerprint)))
+          .sort((a,b) => Number(b.state === "active") - Number(a.state === "active")).map(pmBot)
+      }
+      return [...ordinary.bots, ...cachedPmBots]
+    },
     a2aScan: () => call(FlybotsQca.a2aScan()),
     a2aPaste: () => call(FlybotsQca.a2aPaste()),
     a2aRemove: input => call(FlybotsQca.a2aRemove({ botId: input.botId })),

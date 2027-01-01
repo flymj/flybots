@@ -1,3 +1,4 @@
+import { acceptPmClipboard } from "./pm-chat.ts"
 // Main-process A2A export handles (.a2a.json save / clipboard copy) and symmetric A2A import preview/confirm handles.
 // Keys and file paths never leave this process: the renderer only receives short-lived opaque handles and sanitized metadata.
 import { peerReceiptMatches, sshPeerDescription, type SshPeerReceipt } from "./ssh-agent-cards.ts"
@@ -175,6 +176,7 @@ export interface A2aTransferOptions {
   keys: KeyHolder
   bots: BotsService
   clipboard: ClipboardLike
+  importPmInvitation?: (text: string) => Promise<import("../../vendor/pm-link/contracts.ts").Snapshot>
   secure?: SecureInput
   store?: SettingsStore
   lookup?: A2aLookup
@@ -525,6 +527,10 @@ export class A2aTransferService {
       }
       const wrong = wrongCardTypeError(text)
       if (wrong !== null) throw wrong
+      if (text.startsWith("fly.pm.v1.")) {
+        const contactId = await acceptPmClipboard(text, this.#deps.importPmInvitation)
+        return { status: "pm_imported", contactId }
+      }
       const p2pCard = readA2aCard(text)
       if (p2pCard !== null) {
         const res = await this.#deps.registry.call(source.botId, (backend) => {
