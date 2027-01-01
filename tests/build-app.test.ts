@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { cleanup, script, tempDir } from "./helpers.ts"
 
@@ -34,8 +34,13 @@ const app = (dir: string, text: string): void => { mkdirSync(join(dir, "Contents
 const installed = (): string => readFileSync(join(apps, "Flybots.app", "Contents", "build"), "utf8")
 const kept = (): string[] => existsSync(join(home, "Flybots-previous")) ? readdirSync(join(home, "Flybots-previous")) : []
 
-beforeEach(() => {
-  const root = tempDir()
+// Seed the four real Git repositories once. Restore a fresh copy at the same
+// path for each test so absolute origin URLs and tool paths stay valid.
+let root: string, seed: string
+beforeAll(() => {
+  const sandbox = tempDir()
+  root = join(sandbox, "case")
+  seed = join(sandbox, "seed")
   home = join(root, "home"); origin = join(root, "origin"); work = join(root, "work folder"); tools = join(root, "tools"); apps = join(root, "Applications")
   for (const dir of [home, work, tools, apps]) mkdirSync(dir, { recursive: true })
   const runtime = commit("flyclaw-runtime", { a: "1", "agent-core/a": "" }), aerie = commit("aerie", { a: "1" })
@@ -62,7 +67,10 @@ beforeEach(() => {
   script(tools, "sleep", "exit 0\n")
   // ditto copies a folder, packs one (-c -k … SOURCE ZIP) and unpacks (-x -k ZIP FOLDER).
   script(tools, "ditto", 'case "$1" in\n-c) tar cf "$6" -C "$(dirname "$5")" "$(basename "$5")" ;;\n-x) tar xf "$3" -C "$4" ;;\n*) cp -R "$1" "$2" ;;\nesac\n')
+  renameSync(root, seed)
 })
+beforeEach(() => { cpSync(seed, root, { recursive: true }) })
+afterEach(() => { rmSync(root, { recursive: true, force: true }) })
 const newest = (): string => `${Object.values(revisions).join("\n")}\n`
 
 describe("scripts/build-app.sh", () => {
