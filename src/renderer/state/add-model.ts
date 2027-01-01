@@ -3,12 +3,15 @@
 // the non-secret values are accepted, the secure-input window opens for it.
 import type { IpcError, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelFieldSpec, ModelSpecOutcome, SecureEndedView } from "../../shared/model.ts"
 
+import { MODEL_PRESETS } from "./model-presets.ts"
+
 export type AddModelOrigin = "status" | "new_agent"
 
 export interface AddModelDialog {
   botId: string
   origin: AddModelOrigin
   preset?: "t-one"
+  provider?: string
   /** loading: reading the form. unsupported: this server cannot. form: filling in. creating: the Change is being made. awaiting_key: the secure window is open. done: applied. */
   phase: "loading" | "unsupported" | "form" | "creating" | "awaiting_key" | "done"
   fields: ModelFieldSpec[]
@@ -29,6 +32,7 @@ export type AddModelAction =
   | { type: "spec_loaded"; outcome: ModelSpecOutcome }
   | { type: "spec_failed"; error: IpcError }
   | { type: "edit"; name: string; value: string }
+  | { type: "provider"; id: string }
   | { type: "submit" }
   | { type: "submit_failed"; error: IpcError }
   | { type: "submitted"; outcome: ModelAddOutcome }
@@ -64,6 +68,19 @@ export function addModelReducer(state: AddModelState, action: AddModelAction): A
       if (action.outcome.status === "unsupported") return { ...state, phase: "unsupported", notice: action.outcome.reason }
       return { ...state, phase: "form", fields: action.outcome.fields, secretLabel: action.outcome.secretLabel, values: Object.fromEntries(action.outcome.fields.map((field) => [field.name, field.kind === "choice" ? field.choices?.[0] ?? "" : ""])) }
     case "spec_failed": return { ...state, phase: "unsupported", notice: errorText(action.error) }
+    case "provider": {
+      if (state.phase !== "form" || state.preset === "t-one") return state
+      const preset = MODEL_PRESETS.find(p => p.providerId === action.id)
+      if (action.id && !preset) return state
+      const values = { ...state.values }
+      for (const field of state.fields) {
+        if (!Object.hasOwn(MODEL_PRESETS[0], field.name)) continue
+        const value = preset?.[field.name as keyof typeof MODEL_PRESETS[number]]
+        values[field.name] = field.kind === "choice" && (!value || !field.choices?.includes(value))
+          ? field.choices?.[0] ?? "" : value ?? ""
+      }
+      return { ...state, values, provider: action.id, serverError: null, notice: null }
+    }
     case "edit": return state.phase === "form" ? { ...state, values: { ...state.values, [action.name]: action.value }, serverError: null } : state
     case "submit": return canAdd(state) ? { ...state, phase: "creating", serverError: null, notice: null } : state
     // Nothing was created: back to the form, values kept.

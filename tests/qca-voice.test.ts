@@ -2,16 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { QcaConversation } from "../src/qca-ui/model.ts"
-import type { PmChatSnapshot } from "../src/qca-ui/pm-chat-model.ts"
 import {
   initialWorkspace,
   workspaceReducer,
   type ConversationEntry,
 } from "../src/qca-ui/useQcaWorkspace.ts"
 import {
-  pmMarkOf,
-  pmRecapOf,
-  pmVoiceReply,
   qcaMarkOf,
   qcaRecapOf,
   qcaVoiceReply,
@@ -20,7 +16,7 @@ import {
   callLength,
   newCall,
   spokenLines,
-  transcriptMessage,
+  VoiceTurns,
   voiceReducer,
 } from "../src/shared/voice-call-state.ts"
 
@@ -49,6 +45,18 @@ const makeEntry = (conversation: QcaConversation, extra: Partial<ConversationEnt
 } as ConversationEntry)
 
 describe("shared voice-call-state", () => {
+  test("rapid turns are delivered in order once and a conversation switch drops the backlog", async () => {
+    const queue = new VoiceTurns()
+    let live = true
+    const seen: string[] = []
+    for (const id of ["a", "a", "b", "c"]) queue.enqueue(id, () => live, async () => {
+      seen.push(id)
+      if (id === "b") live = false
+    })
+    expect(queue.waiting).toBe(2)
+    await Bun.sleep(1)
+    expect(seen).toEqual(["a", "b"])
+  })
   test("tracks live call captions, asks, mute, and transcript", () => {
     let call = newCall("阿里云百炼 · qwen3.5-omni-flash-realtime")
     call = voiceReducer(call, { type: "event", event: { callId: "c1", type: "live" }, now: 10_000 })
@@ -65,8 +73,7 @@ describe("shared voice-call-state", () => {
     call = voiceReducer(call, { type: "event", event: { callId: "c1", type: "ended", reason: null }, now: 75_000 })
     expect(call.phase).toBe("ended")
     expect(callLength(call.endedAt! - call.startedAt!)).toBe("1:05")
-    expect(transcriptMessage(spokenLines(call))).toContain("我：帮我查一下进度")
-    expect(transcriptMessage(spokenLines(call))).toContain("你：好，已完成。")
+    expect(spokenLines(call).map(line => line.text)).toEqual(["帮我查一下进度", "好，已完成。"])
   })
 
   test("removes empty final heard lines", () => {
@@ -136,111 +143,14 @@ describe("qca voice bridge", () => {
     const mark = qcaMarkOf(undefined, "hello", 1_000)
     expect(qcaVoiceReply(entry, mark, 1_100)).toBe("没有办成：连接失败")
   })
-})
 
-describe("pm voice bridge", () => {
-  const baseSnapshot: PmChatSnapshot = {
-    contacts: [{ id: "p1", name: "老王的PM", fingerprint: "ABCD", state: "active", status: "Active" }],
-    conversation: {
-      contactId: "p1",
-      threads: [
-        {
-          id: "t1",
-          state: "COMPLETED",
-          cancelling: false,
-          messages: [
-            { id: "u1", role: "ROLE_USER", text: "上周汇报呢" },
-            { id: "a1", role: "ROLE_AGENT", text: "已经发你了" },
-          ],
-        },
-      ],
-    },
-  }
-
-  test("builds recap from PM threads", () => {
-    expect(pmRecapOf(baseSnapshot, "老王的PM")).toBe("用户：上周汇报呢\n老王的PM：已经发你了")
-  })
-
-  test("handles completed, input required, approval pending, and failed states", () => {
-    const mark = pmMarkOf(baseSnapshot, 1_000)
-
-    const approvalSnapshot: PmChatSnapshot = {
-      ...baseSnapshot,
-      conversation: {
-        contactId: "p1",
-        threads: [
-          {
-            id: "t2",
-            state: "SUBMITTED",
-            cancelling: false,
-            ownerApproval: "pending",
-            messages: [{ id: "u2", role: "ROLE_USER", text: "查排期" }],
-          },
-          ...baseSnapshot.conversation!.threads,
-        ],
-      },
-    }
-    expect(pmVoiceReply(approvalSnapshot, mark)).toContain("Mac 端审批")
-
-    const questionSnapshot: PmChatSnapshot = {
-      ...baseSnapshot,
-      conversation: {
-        contactId: "p1",
-        threads: [
-          {
-            id: "t2",
-            state: "INPUT_REQUIRED",
-            cancelling: false,
-            messages: [
-              { id: "u2", role: "ROLE_USER", text: "查排期" },
-              { id: "a2", role: "ROLE_AGENT", text: "哪个项目的排期？" },
-            ],
-          },
-          ...baseSnapshot.conversation!.threads,
-        ],
-      },
-    }
-    expect(pmVoiceReply(questionSnapshot, mark)).toBe("PM 问用户：哪个项目的排期？")
-
-    const doneSnapshot: PmChatSnapshot = {
-      ...baseSnapshot,
-      conversation: {
-        contactId: "p1",
-        threads: [
-          {
-            id: "t2",
-            state: "COMPLETED",
-            cancelling: false,
-            messages: [
-              { id: "u2", role: "ROLE_USER", text: "查排期" },
-              { id: "a2", role: "ROLE_AGENT", text: "周五上线。" },
-            ],
-          },
-          ...baseSnapshot.conversation!.threads,
-        ],
-      },
-    }
-    expect(pmVoiceReply(doneSnapshot, mark)).toBe("周五上线。")
-
-    const failedSnapshot: PmChatSnapshot = {
-      ...baseSnapshot,
-      conversation: {
-        contactId: "p1",
-        threads: [
-          {
-            id: "t2",
-            state: "FAILED",
-            cancelling: false,
-            messages: [
-              { id: "u2", role: "ROLE_USER", text: "查排期" },
-              { id: "a2", role: "ROLE_AGENT", text: "权限不足" },
-            ],
-          },
-          ...baseSnapshot.conversation!.threads,
-        ],
-      },
-    }
-    expect(pmVoiceReply(failedSnapshot, mark)).toBe("任务失败：权限不足")
+  test("reconciling a QCA reply cannot consume later voice turns", () => {
+    const mark = qcaMarkOf(undefined, "我的话", 1_000)
+    const old = { id: "old", role: "agent" as const, text: "旧回复", at: 1, streaming: false }
+    expect(qcaVoiceReply(makeEntry(makeConversation({ messages: [old] })), mark, 1_200)).toBeNull()
+    const messages = [old, { id: "u", role: "user" as const, text: "我的话", at: 2, streaming: false }, { ...old, id: "a", text: "新回复" }]
+    expect(qcaVoiceReply(makeEntry(makeConversation({ messages }), { load: "loading" }), mark, 1_500)).toBeNull()
+    expect(qcaVoiceReply(makeEntry(makeConversation({ messages })), mark, 2_000)).toBe("新回复")
   })
 })
 
@@ -254,13 +164,12 @@ describe("iOS voice wiring & keepDraft reducer", () => {
     expect(scene).toContain("bridge?.registerPluginInstance(FlybotsVoicePlugin())")
     expect(plist).toContain("<key>UIBackgroundModes</key>")
     expect(plist).toContain("<string>audio</string>")
-    for (const file of [
-      "VoiceProtocol.swift",
-      "VoiceAudioEngine.swift",
-      "VoiceSettingsView.swift",
-      "FlybotsVoicePlugin.swift",
-    ]) {
-      expect(pbxproj).toContain(file)
+    expect(pbxproj).toContain("FlybotsVoicePlugin.swift")
+    expect(pbxproj).toContain("FlyVoice in Frameworks")
+    expect(pbxproj).toContain("../../vendor/flyvoice")
+    expect(plist).toContain("<string>family.fly.flybots.qca</string>")
+    for (const file of ["VoiceProtocol.swift", "VoiceAudioEngine.swift", "VoiceSettingsView.swift", "VoiceCall.swift"]) {
+      expect(readFileSync(resolve(root, "vendor/flyvoice/Sources/FlyVoice", file), "utf8").length).toBeGreaterThan(0)
     }
   })
 

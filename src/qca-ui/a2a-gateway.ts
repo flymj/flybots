@@ -6,7 +6,7 @@
 // the protocol implementation is never forked per platform.
 import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "./a2a-history.ts"
-import type { A2aBot, AgentImportOutcome, AccountView } from "./a2a-model.ts"
+import type { A2aBot, A2aImportResult, AccountView } from "./a2a-model.ts"
 
 export interface A2aGateway {
   a2aPickFiles?(input: { botId: string }): Promise<Array<{ handle: string; name: string; sizeBytes: number; mediaType: string }>>
@@ -19,9 +19,9 @@ export interface A2aGateway {
   a2aSaveHistory?(input: { botId: string; snapshot: A2aBotHistorySnapshot }): Promise<void>
   a2aBots(): Promise<A2aBot[]>
   /** Opens the native QR scanner; the connection string is parsed and stored by the trusted adapter. */
-  a2aScan(): Promise<AgentImportOutcome>
+  a2aScan(): Promise<A2aImportResult>
   /** Imports the desktop connection string from the clipboard/pasteboard; the key never reaches the page. */
-  a2aPaste(): Promise<AgentImportOutcome>
+  a2aPaste(): Promise<A2aImportResult>
   /** Deletes the bot and its stored credential. */
   a2aRemove(input: { botId: string }): Promise<void>
   /** The vendored A2A backend for one bot, over the adapter's authenticated transport. */

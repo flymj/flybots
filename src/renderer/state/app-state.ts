@@ -10,7 +10,7 @@ import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsS
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
 
-export type View = "linked" | "chat" | "changes" | "models" | "extensions" | "contacts" | "network" | "computers"
+export type View = "chat" | "changes" | "models" | "extensions" | "contacts" | "network" | "computers"
 
 export interface AppState {
   status: AppStatus | null

@@ -282,7 +282,7 @@ describe("simple P2P relay & cards", () => {
     expect(detectPastedCardKind("vxa1_abc_12345678")).toBe("a2a")
     expect(detectPastedCardKind("vxc1_abc_12345678")).toBe("contact")
     expect(detectPastedCardKind("vxgi1_abc_12345678")).toBe("group")
-    expect(detectPastedCardKind("fly.pm.v1.xyz")).toBe("pm")
+    expect(detectPastedCardKind("fly.pm.v1.xyz")).toBe("unknown")
     expect(detectPastedCardKind('{"format":"flybots.a2a.v1"}')).toBe("a2a")
     expect(detectPastedCardKind("random text")).toBe("unknown")
 

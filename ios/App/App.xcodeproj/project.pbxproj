@@ -6,7 +6,16 @@
 	objectVersion = 48;
 	objects = {
 
+/* Begin XCLocalSwiftPackageReference section */
+		FB5000000000000000000F21 /* FlyVoice */ = {isa = XCLocalSwiftPackageReference; relativePath = "../../vendor/flyvoice"; };
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		FB5000000000000000000F22 /* FlyVoice */ = {isa = XCSwiftPackageProductDependency; package = FB5000000000000000000F21 /* FlyVoice */; productName = FlyVoice; };
+/* End XCSwiftPackageProductDependency section */
+
 /* Begin PBXBuildFile section */
+		FB5000000000000000000F23 /* FlyVoice in Frameworks */ = {isa = PBXBuildFile; productRef = FB5000000000000000000F22 /* FlyVoice */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
@@ -31,13 +40,8 @@
 		FB5B00000000000000000A01 /* AccountSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000A01 /* AccountSession.swift */; };
 		FB5B000000000000000000AF /* A2aFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A000000000000000000AF /* A2aFiles.swift */; };
 		FB5B0000000000000000000C /* A2aImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000C /* A2aImport.swift */; };
-		FB5B0000000000000000DE00 /* PmTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE00 /* PmTransport.swift */; };
-		FB5B0000000000000000DE01 /* PmHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE01 /* PmHistory.swift */; };
-		FB5B0000000000000000DE02 /* PmLinksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE02 /* PmLinksView.swift */; };
-		FB5B0000000000000000DE05 /* PmHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000DE05 /* PmHub.swift */; };
-		FB5B0000000000000000F001 /* VoiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F001 /* VoiceProtocol.swift */; };
-		FB5B0000000000000000F002 /* VoiceAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F002 /* VoiceAudioEngine.swift */; };
-		FB5B0000000000000000F003 /* VoiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F003 /* VoiceSettingsView.swift */; };
+		FB5B0000000000000000F101 /* LocalAgents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F101 /* LocalAgents.swift */; };
+		FB5B0000000000000000F102 /* LocalAgentsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F102 /* LocalAgentsPlugin.swift */; };
 		FB5B0000000000000000F004 /* FlybotsVoicePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000F004 /* FlybotsVoicePlugin.swift */; };
 /* End PBXBuildFile section */
 
@@ -70,13 +74,8 @@
 		FB5A00000000000000000A01 /* AccountSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSession.swift; sourceTree = "<group>"; };
 		FB5A000000000000000000AF /* A2aFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aFiles.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000000C /* A2aImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aImport.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000DE00 /* PmTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmTransport.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000DE01 /* PmHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmHistory.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000DE02 /* PmLinksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmLinksView.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000DE05 /* PmHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmHub.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000F001 /* VoiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceProtocol.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000F002 /* VoiceAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioEngine.swift; sourceTree = "<group>"; };
-		FB5A0000000000000000F003 /* VoiceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSettingsView.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000F101 /* LocalAgents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAgents.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000F102 /* LocalAgentsPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAgentsPlugin.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000F004 /* FlybotsVoicePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlybotsVoicePlugin.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000007 /* AppDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppDebug.entitlements; sourceTree = "<group>"; };
 		FB5A00000000000000000008 /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
@@ -88,6 +87,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,
+				FB5000000000000000000F23 /* FlyVoice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -139,13 +139,8 @@
 				FB5A00000000000000000A01 /* AccountSession.swift */,
 				FB5A000000000000000000AF /* A2aFiles.swift */,
 				FB5A0000000000000000000C /* A2aImport.swift */,
-				FB5A0000000000000000DE00 /* PmTransport.swift */,
-				FB5A0000000000000000DE01 /* PmHistory.swift */,
-				FB5A0000000000000000DE02 /* PmLinksView.swift */,
-				FB5A0000000000000000DE05 /* PmHub.swift */,
-				FB5A0000000000000000F001 /* VoiceProtocol.swift */,
-				FB5A0000000000000000F002 /* VoiceAudioEngine.swift */,
-				FB5A0000000000000000F003 /* VoiceSettingsView.swift */,
+				FB5A0000000000000000F101 /* LocalAgents.swift */,
+				FB5A0000000000000000F102 /* LocalAgentsPlugin.swift */,
 				FB5A0000000000000000F004 /* FlybotsVoicePlugin.swift */,
 				FB5A00000000000000000007 /* AppDebug.entitlements */,
 				FB5A00000000000000000008 /* AppRelease.entitlements */,
@@ -188,6 +183,7 @@
 			dependencies = (
 			);
 			name = App;
+			packageProductDependencies = (FB5000000000000000000F22 /* FlyVoice */,);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
@@ -218,6 +214,7 @@
 			);
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
+				FB5000000000000000000F21 /* FlyVoice */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -302,13 +299,8 @@
 				FB5B00000000000000000A01 /* AccountSession.swift in Sources */,
 				FB5B000000000000000000AF /* A2aFiles.swift in Sources */,
 				FB5B0000000000000000000C /* A2aImport.swift in Sources */,
-				FB5B0000000000000000DE00 /* PmTransport.swift in Sources */,
-				FB5B0000000000000000DE01 /* PmHistory.swift in Sources */,
-				FB5B0000000000000000DE02 /* PmLinksView.swift in Sources */,
-				FB5B0000000000000000DE05 /* PmHub.swift in Sources */,
-				FB5B0000000000000000F001 /* VoiceProtocol.swift in Sources */,
-				FB5B0000000000000000F002 /* VoiceAudioEngine.swift in Sources */,
-				FB5B0000000000000000F003 /* VoiceSettingsView.swift in Sources */,
+				FB5B0000000000000000F101 /* LocalAgents.swift in Sources */,
+				FB5B0000000000000000F102 /* LocalAgentsPlugin.swift in Sources */,
 				FB5B0000000000000000F004 /* FlybotsVoicePlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

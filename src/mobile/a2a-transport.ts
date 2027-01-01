@@ -12,7 +12,7 @@
 import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend, RunFile } from "../../vendor/voxloom-agent-client/src/types.ts"
-import type { A2aBot, AgentImportOutcome } from "../qca-ui/a2a-model.ts"
+import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
 import { conformA2aBackend, conformA2aFetch } from "../shared/a2a-protocol.ts"
 
@@ -315,9 +315,8 @@ export function encodeBase64(bytes: Uint8Array): string {
 /** Connections are staged natively. Only the vendored SDK builds the read-only ListTasks RPC. */
 export async function verifyA2aImport(
   plugin: A2aTransportPlugin & { a2aFinishImport(input: { pendingId: string; accept: boolean }): Promise<void> },
-  result: AgentImportOutcome & { pendingId?: string; replacing?: boolean },
-): Promise<AgentImportOutcome> {
-  if ("pmOpened" in result) return { pmOpened: true, contactId: result.contactId }
+  result: A2aImportResult & { pendingId?: string; replacing?: boolean },
+): Promise<A2aImportResult> {
   const { pendingId, bot } = result
   if (!pendingId) return result
   const backend = createMobileA2aBackend(plugin, { ...bot, id: pendingId })

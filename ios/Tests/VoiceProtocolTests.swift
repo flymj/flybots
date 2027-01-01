@@ -67,7 +67,7 @@ private func runTests() {
 
     // 2. Token Plan (qwen-audio-*) vs Omni session.update
     let instructions = VoiceProtocolCodec.instructions(agentName: "小明", recap: "用户：你好")
-    check(instructions.contains("ask_agent"), "instructions mention ask_agent")
+    check(instructions.contains("每句话"), "instructions require the agent for all turns")
     check(instructions.contains("用户：你好"), "instructions include recap")
 
     let tpUpdate = VoiceProtocolCodec.sessionUpdateJSON(config: .defaults, instructions: instructions, transcribe: true)
@@ -93,7 +93,8 @@ private func runTests() {
           "qwen omni uses qwen3-asr-flash-realtime")
     check(((qwenSession?["turn_detection"] as? [String: Any])?["type"] as? String) == "semantic_vad",
           "qwen omni uses semantic_vad")
-    let qwenTools = qwenSession?["tools"] as? [[String: Any]]
+    check(qwenSession?["tools"] == nil, "ASR mode needs no model tool")
+    let qwenTools = tpSession?["tools"] as? [[String: Any]]
     check(((qwenTools?.first?["function"] as? [String: Any])?["name"] as? String) == "ask_agent",
           "qwen nests ask_agent under function")
 
@@ -134,6 +135,21 @@ private func runTests() {
     let onCreated = machine.receive(.created)
     check(hasSend(onCreated) { ($0["type"] as? String) == "session.update" }, "sends session.update on created")
 
+    let direct = VoiceCallMachine(callId: "direct", config: qwenOmniConfig, instructions: instructions, apiKey: "")
+    _ = direct.receive(.ready)
+    _ = direct.receive(.speechStarted(itemId: "u1"))
+    _ = direct.receive(.speechStopped)
+    let heard = direct.receive(.heard(itemId: "u1", text: "早上好"))
+    check(hasClientEvent(heard, type: "ask"), "a final greeting reaches the current agent without a tool call")
+    check(direct.receive(.heard(itemId: "u1", text: "早上好")).isEmpty, "a replayed final sends nothing")
+    check(direct.receive(.ask(callId: "extra", message: "打招呼")).isEmpty, "a model tool call cannot duplicate a final")
+    check(direct.receive(.audio(responseId: "auto", itemId: "i", pcm: "AAAA")).isEmpty, "no autonomous answer")
+    let directReply = direct.answer(askId: direct.pendingAsks.first ?? "", text: "早上好，张先生。")
+    check(hasSend(directReply) { ($0["type"] as? String) == "response.create" }, "agent reply initiates voice playback")
+    _ = direct.receive(.responseStarted(responseId: "answer"))
+    check(!direct.receive(.audio(responseId: "answer", itemId: "i", pcm: "AAAA")).isEmpty, "agent reply plays")
+    check(!hasClientEvent(direct.receive(.heard(itemId: "u2", text: "")), type: "ask"), "empty transcripts are never sent")
+
     let onErr = machine.receive(.error(code: "bad_param", message: "input_audio_transcription unsupported", param: "session.input_audio_transcription"))
     check(!machine.transcribe, "disables transcription on pre-live transcription error")
     check(hasSend(onErr) {
@@ -173,9 +189,12 @@ private func runTests() {
     check(hasSend(geminiMachine.onSocketOpen()) { $0["setup"] != nil }, "gemini sends setup on socket open")
     check(hasClientEvent(geminiMachine.receive(.ready), type: "live"), "gemini transitions to live on ready")
     check(geminiMachine.appendAudio("AAAA")?["realtimeInput"] != nil, "gemini sends realtimeInput audio")
-    _ = geminiMachine.receive(.ask(callId: "gc1", message: "查天气"))
-    let geminiAnswer = geminiMachine.answer(askId: "gc1", text: "晴")
-    check(hasSend(geminiAnswer) { $0["toolResponse"] != nil }, "gemini sends toolResponse")
+    _ = geminiMachine.receive(.geminiHeardDelta(text: "查"))
+    _ = geminiMachine.receive(.geminiHeardDelta(text: "天气"))
+    check(geminiMachine.pendingAsks.isEmpty, "partial Gemini transcription waits for a turn boundary")
+    check(hasClientEvent(geminiMachine.receive(.geminiTurnComplete), type: "ask"), "Gemini final reaches agent")
+    let geminiAnswer = geminiMachine.answer(askId: "voice-1", text: "晴")
+    check(hasSend(geminiAnswer) { ($0["realtimeInput"] as? [String: String])?["text"]?.contains("晴") == true }, "Gemini reads agent reply")
     check(!hasSend(geminiAnswer) { ($0["type"] as? String) == "response.create" }, "gemini does not send response.create")
     check(!geminiMachine.clean("err AIza%2Bsecret%2Fkey").contains("AIza%2Bsecret%2Fkey"), "redacts percent-encoded key")
 

@@ -1,5 +1,5 @@
 // Compact, mobile-friendly realtime voice bar rendered above the composer
-// in QCA, A2A, and PM-hub conversations.
+// in QCA, A2A, and account conversations.
 import { useEffect, useRef, useState } from "react"
 import { Icon } from "../shared/Icon.tsx"
 import { callLength, spokenLines } from "../shared/voice-call-state.ts"
@@ -25,7 +25,7 @@ export function QcaVoiceBar({ voice, agentName }: { voice: QcaVoiceUi; agentName
   if (call === null) return null
 
   const ended = call.phase === "ended"
-  const working = call.asks.at(-1)
+  const working = call.asks[0]
   const elapsed = call.startedAt === null
     ? null
     : callLength((call.endedAt ?? Math.max(now, call.startedAt)) - call.startedAt)
@@ -34,10 +34,10 @@ export function QcaVoiceBar({ voice, agentName }: { voice: QcaVoiceUi; agentName
     : call.phase === "connecting"
     ? "正在接通…"
     : working !== undefined
-    ? `${agentName} 正在办：${working.text}`
+    ? `${agentName} 正在处理 · ${working.text}${call.asks.length > 1 ? ` · ${call.asks.length - 1} 条待发送` : ""}`
     : call.muted
     ? "已静音"
-    : "正在通话，直接说话"
+    : "每句话都会发送到当前对话"
 
   return (
     <section className={`qca-voice-bar${ended ? " is-ended" : ""}`} aria-label="Realtime voice">
@@ -51,11 +51,6 @@ export function QcaVoiceBar({ voice, agentName }: { voice: QcaVoiceUi; agentName
               <button type="button" className="qbtn" onClick={voice.configure} aria-label="Voice settings" title="Voice settings">
                 <Icon name="settings" size={15} />
               </button>
-              {lines.length > 0 && (
-                <button type="button" className="qbtn primary" onClick={voice.keep}>
-                  记录发给 Bot
-                </button>
-              )}
               <button type="button" className="qbtn" onClick={voice.dismiss}>关闭</button>
             </>
           ) : (

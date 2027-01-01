@@ -17,12 +17,11 @@ const DEFAULT_DAILY_RUNS = 40
 const warn = (result: { error: { message: string } }): Feedback => ({ tone: "warn", text: engineWords(result.error.message) })
 const placeName = (place: TeamPlace) => place.host === null ? place.name : place.visit ? place.host : place.name + "（已登录）"
 
-export function PeopleTabs({ teams, onSwitch, links, onLinks }: { teams: boolean; onSwitch(teams: boolean): void; links?: boolean; onLinks?: () => void }) {
+export function PeopleTabs({ teams, onSwitch }: { teams: boolean; onSwitch(teams: boolean): void }) {
   return (
     <div className="ct-tabs" role="group" aria-label="联系人和 team">
-      <button type="button" aria-pressed={!teams && !links} onClick={() => onSwitch(false)}>好友</button>
+      <button type="button" aria-pressed={!teams} onClick={() => onSwitch(false)}>好友</button>
       <button type="button" aria-pressed={teams} onClick={() => onSwitch(true)}>Team</button>
-      {onLinks && <button type="button" aria-pressed={!!links} onClick={onLinks}>Agent links</button>}
     </div>
   )
 }

@@ -1,0 +1,22 @@
+{
+  "revision": "24d57ec38f4a9115368d983ed726d31e32946946",
+  "files": {
+    "Package.swift": "ca32e8847c0bb4df41aad8eae5adacfdebd9dc76ed15bc27cc1a9ea8b3e851de",
+    "Sources/FlyVoice/KeychainStore.swift": "1bc1c1d9feda3a94ca3e0333ffb5a3073f41e205bc422e487deb69e766b166a1",
+    "Sources/FlyVoice/VoiceAudioEngine.swift": "da02388465a6a0c12443062c4c332915fd834e8225070b62e62b51f3be5607f1",
+    "Sources/FlyVoice/VoiceCall.swift": "d517e5d30a3b0ec87f455cae3183ce48b9b39785ca9dc384973c7dd735cc8981",
+    "Sources/FlyVoice/VoiceProtocol.swift": "af8f95262165769bbe08575115dd42e7b407a9bac27c7889b287c6e84772a5d5",
+    "Sources/FlyVoice/VoiceSettingsView.swift": "bb2e5cfb907b6a18b0ba541f190531a630fe60e67f961697ccc51de5eaf8e4f5",
+    "Tests/FlyVoiceTests/VoiceProtocolTests.swift": "2e2e7830976a658d2b6d36557c1f09648f6116cce8a05a2fe17e17fba43be6b2",
+    "typescript/index.ts": "d4f632f0816de5cf94325f57ccf9b24ebf936919a8badbe5477ff3dedcbd9124",
+    "typescript/models.ts": "e0d06b884a5219f7e527760bb18ae34b1e708e553b2711340154dffe5e957036",
+    "typescript/protocol.ts": "6eb6afb2ff0b9be9cd07f66a8749b1cb45a1b1389cef18ff9c0974bd906d16cd",
+    "typescript/session.ts": "5953d850ba72fab74c2081523936bdc38dd52d7ff3314ba402c253b1229b821b",
+    "typescript/ui/audio.ts": "050ca7bec3144c3e41cda527af03a0cc642a60dfea8b67ced85b13ff6891356b",
+    "typescript/ui/call.ts": "2a36526557be01d0106acdbc5dcbd1211424e5af96cd2d308c812b9e62c8a068",
+    "typescript/ui/index.ts": "2231ddd845a26fd6d037d644d6c84570d39e49364464c45262c560a153c26c89",
+    "typescript/ui/state.ts": "9171e0c04fa485b36a9ebb61bec077d1efb1ca109668ffa84acda9fa19f3c5c0",
+    "typescript/ui/voice-capture.js": "456a4ad197c44925adf966daa7e5fbfcb88226122f70e5b3f27692b688d8c3c0",
+    "verify.mjs": "ea3b249d29794b86ff10f98487cc0860c0902b1d76c055ed8b4e1958712bd5da"
+  }
+}

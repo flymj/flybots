@@ -20,7 +20,6 @@ import {
   type A2aBotHistorySnapshot, type A2aHistoryMap, type A2aStoredConversation, type A2aStoredFiles,
 } from "./a2a-history.ts"
 import type { A2aBot, AccountView } from "./a2a-model.ts"
-import { pmBot, type PmChatGateway } from "./pm-chat-model.ts"
 import type { QcaAttachment, QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
   QcaBot, QcaBotCreate, QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
@@ -30,7 +29,7 @@ import { applyAcceptedMessage, applyEvent, applyEvents, applyHistory, initProjec
 import type { QcaProjectionState } from "./projection.ts"
 
 /** The workspace consumes QCA plus, when the platform offers it, the A2A surface. */
-export type WorkspaceGateway = QcaGateway & Partial<A2aGateway> & Partial<AccountGateway> & Partial<PmChatGateway>
+export type WorkspaceGateway = QcaGateway & Partial<A2aGateway> & Partial<AccountGateway>
 
 export type QcaLayout = "phone" | "tablet" | "desktop"
 
@@ -362,7 +361,6 @@ export type WorkspaceAction =
   | { type: "a2aImportStarted" }
   | { type: "a2aImportError"; message: string }
   | { type: "a2aImportOk"; bot: A2aBot }
-  | { type: "pmImportOpened" }
   | { type: "a2aRemoved"; botId: string }
   | { type: "a2aRunStarted"; sessionId: string; runId: string; revision: number }
   | { type: "a2aAnswerDraft"; sessionId: string; runId: string; question: string; text: string }
@@ -423,7 +421,7 @@ function upsertRow(sessionsByBot: Record<string, SessionsEntry>, session: QcaSes
 }
 
 /** A Session the server still reports as busy: no new turn until it settles. */
-function rowBusy(session: QcaSession | undefined): boolean {
+export function rowBusy(session: QcaSession | undefined): boolean {
   if (!session) return false
   return session.outcome === "running" || session.status === "running" || session.status === "rescheduling" || session.status === "canceling"
 }
@@ -850,10 +848,6 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const held = state.a2a ?? emptyA2aList()
       return { ...state, a2a: { ...held, import: { ...held.import, busy: false, error: action.message } } }
     }
-    case "pmImportOpened": {
-      const held = state.a2a ?? emptyA2aList()
-      return { ...state, a2a: { ...held, import: { open: false, busy: false } } }
-    }
     case "a2aImportOk": {
       const held = state.a2a ?? emptyA2aList()
       const bots = held.bots.some(bot => bot.id === action.bot.id)
@@ -1151,7 +1145,7 @@ export type WorkspaceApi = {
   /** Deletes the imported peer, its stored credential and its local conversations. */
   a2aRemove?: (botId: string) => void
   /** Answers the peer's INPUT_REQUIRED question through the vendored backend. */
-  a2aReply?: (sessionId: string) => void
+  a2aReply?: (sessionId: string, spokenAnswer?: string) => boolean | void
   /** Re-reads the peers (a fresh card test) and reconciles the open a2a conversation. */
   a2aRetry?: () => void
   /** Re-reads the Flybots account: its sign-in, agents and conversations. */
@@ -1304,7 +1298,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
         }
         dispatch({ type: "a2aBots", bots, ...(history !== undefined ? { history } : {}) })
         for (const bot of bots) {
-          if (bot.state === "ready" && !bot.pm) discoverA2aRecent(bot.id)
+          if (bot.state === "ready") discoverA2aRecent(bot.id)
         }
       },
       error => { if (read === peerRead.current) dispatch({ type: "a2aBotsError", message: messageOf(error) }) },
@@ -1645,7 +1639,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   useEffect(() => {
     if (!gateway.a2aSaveHistory || !state.a2a) return
     for (const bot of state.a2a.bots) {
-      if (isAccountBot(bot.id) || bot.pm) continue // the server or native PM vault keeps these
+      if (isAccountBot(bot.id)) continue // account history stays on the server
       const snapshot = extractA2aBotHistory(state, bot.id)
       const json = JSON.stringify(snapshot)
       if (a2aSavedJson.current.get(bot.id) === json) continue
@@ -1808,7 +1802,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
 
   const sendText = useCallback((sessionId: string, text: string): boolean => {
     const trimmed = text.trim()
-    if (trimmed === "") return false
+    if (trimmed === "" || stateRef.current.selectedSessionId !== sessionId) return false
     return sendDirect(sessionId, trimmed, [], true)
   }, [sendDirect])
 
@@ -2082,19 +2076,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     if (!method || stateRef.current.a2a?.import.busy) return
     dispatch({ type: "a2aImportStarted" })
     void method.call(gateway).then(
-      async result => {
-        if ("pmOpened" in result) {
-          const before = stateRef.current
-          const active = before.a2a?.import.open === true && before.a2a.import.navigation === before.navigation
-          try {
-            const snapshot = await gateway.pmChat?.({ op: "list" })
-            const contact = snapshot?.contacts.find(item => item.id === result.contactId)
-            if (!contact) throw new Error("The imported PM is not available. Refresh the agent list.")
-            dispatch({ type: "a2aImportOk", bot: pmBot(contact) })
-            if (!active) dispatch({ type: "pmImportOpened" })
-          } catch (error) { dispatch({ type: "a2aImportError", message: messageOf(error) }) }
-          return
-        }
+      result => {
         const { bot } = result
         // A re-import replaces the stored credential: the cached backend must go.
         a2aBackends.current.delete(bot.id)
@@ -2138,15 +2120,16 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     )
   }, [gateway, dispatch, loadA2aBots])
 
-  const a2aReply = useCallback((sessionId: string) => {
+  const a2aReply = useCallback((sessionId: string, spokenAnswer?: string): boolean => {
     const entry = stateRef.current.conversations[sessionId]
     const runId = entry?.a2a?.runId
-    const answer = entry?.a2a?.answerDraft?.trim()
+    const answer = (spokenAnswer ?? entry?.a2a?.answerDraft)?.trim()
     const question = entry?.a2a?.question
-    if (!entry || stateRef.current.selectedSessionId !== sessionId || !canRespond(entry)) return
-    if (!answer || runId === undefined || question === undefined) return
+    if (!entry || stateRef.current.selectedSessionId !== sessionId || !canRespond(entry)) return false
+    if (!answer || runId === undefined || question === undefined) return false
+    if (spokenAnswer !== undefined && (entry.session?.readOnly || entry.a2a?.asks?.length || entry.projection?.conversation.pendingTool)) return false
     const botId = botIdOfSession(sessionId)
-    if (botId === undefined) return
+    if (botId === undefined) return false
     // The peer checks expectedRevision. This id is only for the local bubble,
     // so no second copy of the answer needs to live in the retry-key cache.
     const submission = newSubmission()
@@ -2174,6 +2157,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
         }
       }
     })()
+    return true
   }, [gateway, dispatch])
 
   const accountDecide = useCallback((sessionId: string, ask: AccountAsk, decision: "approve" | "reject") => {

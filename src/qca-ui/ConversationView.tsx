@@ -17,12 +17,13 @@ import type { RunArtifact } from "../../vendor/voxloom-agent-client/src/types.ts
 import type { ConversationEntry } from "./useQcaWorkspace.ts"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
-import { canRespond, canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
+import { canRespond, canSend, latestSessionOf, relativeTime, rowBusy, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import { QcaVoiceBar } from "./QcaVoiceBar.tsx"
 import { useQcaVoice } from "./use-qca-voice.ts"
 import { qcaMarkOf, qcaRecapOf, qcaVoiceReply } from "./voice-bridge.ts"
+import { VOICE_WAIT_MESSAGE, VOICE_WAIT_MS } from "../shared/voice-call-state.ts"
 import type { VoiceClient } from "./voice-client.ts"
 import type { QcaGateway } from "./gateway.ts"
 import { renderMarkdown } from "../renderer/state/markdown.ts"
@@ -434,22 +435,38 @@ export function ConversationView({ dictation, voice, loadModels, windowControl, 
   entryRef.current = entry
   const readOnly = entry?.session?.readOnly === true
   const voiceUi = useQcaVoice(voice, {
-    key: sessionId !== undefined && entry ? `${bot.id}:${sessionId}` : null,
+    key: sessionId !== undefined && entry && !readOnly ? JSON.stringify([state.region, bot.id, sessionId]) : null,
     agentName: bot.name,
     recap: () => qcaRecapOf(entryRef.current?.projection?.conversation, bot.name),
     ask: async (text, isActive) => {
-      if (sessionId === undefined || !api.sendText) return "当前会话暂时无法接收语音指令。"
+      if (sessionId === undefined || !api.sendText || !isActive()) return "当前会话暂时无法接收语音指令。"
+      // The previous reply may appear a render before the session refresh
+      // releases the send gate. Keep the next utterance until then.
+      const start = Date.now()
+      while (isActive()) {
+        const entry = entryRef.current
+        if (!entry || entry.actionError || entry.load === "error" || entry.a2a?.asks?.length || entry.projection?.conversation.pendingTool) break
+        if (canRespond(entry) && (entry.a2a?.question || (!rowBusy(entry.session) && entry.projection?.conversation.outcome !== "running"))) break
+        if (Date.now() - start >= VOICE_WAIT_MS) return "会话已忙碌两分钟，这句话没有发送。请检查会话后再试。"
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      if (!isActive()) return null
+      const current = entryRef.current
+      if (current?.a2a?.asks?.length || current?.projection?.conversation.pendingTool) {
+        return "请先在屏幕上确认待处理的操作。这句话没有发送。"
+      }
       const mark = qcaMarkOf(entryRef.current, text, Date.now())
-      if (!api.sendText(sessionId, text)) return "这个要求没有送到 Bot。请用户看一下屏幕上的提示。"
+      const sent = current?.a2a?.question ? api.a2aReply?.(sessionId, text) : api.sendText(sessionId, text)
+      if (!sent) return "这句话没有送到 Bot。请检查会话状态后再试。"
       while (isActive()) {
         await new Promise(resolve => setTimeout(resolve, 250))
         if (!isActive()) return null
         const reply = qcaVoiceReply(entryRef.current, mark, Date.now())
         if (reply !== null) return reply
+        if (Date.now() - mark.at >= VOICE_WAIT_MS) return VOICE_WAIT_MESSAGE
       }
       return null
     },
-    sendTranscript: text => (sessionId !== undefined && api.sendText ? api.sendText(sessionId, text) : false),
   })
   const voiceActive = voiceUi.call !== null && voiceUi.call.phase !== "ended"
 

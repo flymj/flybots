@@ -1,9 +1,8 @@
 // Realtime voice: what the main process and the pages both know about it. A realtime model hears and speaks; the Agent of the
-// conversation does the work (`ask_agent` in src/main/voice-protocol.ts). No key is ever part of these shapes.
+// conversation does the work on every finalized turn. No key is ever part of these shapes.
 
-/** `openai`: the Realtime API and servers that speak it. `qwen`: Alibaba Cloud Model Studio (百炼), Qwen-Omni / Qwen-Audio Realtime. `gemini`: Google Gemini Live (`BidiGenerateContent`). */
-export type VoiceProtocol = "openai" | "qwen" | "gemini"
-export const VOICE_PROTOCOLS: readonly VoiceProtocol[] = ["qwen", "openai", "gemini"]
+import { VOICE_LIMITS as CORE_LIMITS, type VoiceProtocol } from "../../vendor/flyvoice/typescript/protocol.ts"
+export { VOICE_PROTOCOLS, type VoiceEvent, type VoiceProtocol } from "../../vendor/flyvoice/typescript/protocol.ts"
 
 export type VoicePresetId = "qwen-token-plan" | "qwen" | "openai" | "gemini"
 export const VOICE_PRESET_IDS: readonly VoicePresetId[] = ["qwen-token-plan", "qwen", "openai", "gemini"]
@@ -30,20 +29,7 @@ export type VoiceSaveOutcome = { status: "saved"; settings: VoiceSettingsView } 
 
 export interface VoiceStarted { callId: string; model: string; provider: string; /** What the model takes: 16-bit mono PCM at this rate. */ inputRate: number; outputRate: number }
 
-/** Main to the chat window, for the one call it has open. */
-export type VoiceEvent = { callId: string } & (
-  | { type: "live" }
-  /** The person's words. Sent empty when they begin to speak, so that what they say keeps its place, and again once it is written down. */
-  | { type: "heard"; id: string; text: string; final: boolean }
-  | { type: "spoken"; id: string; delta: string }
-  | { type: "audio"; id: string; pcm: string }
-  /** The person began to speak: stop playing. */
-  | { type: "interrupt" }
-  | { type: "ask"; askId: string; text: string }
-  | { type: "notice"; message: string }
-  | { type: "ended"; reason: string | null })
-
-export const VOICE_LIMITS = { providers: 8, models: 32, label: 80, model: 200, voice: 80, url: 2_000, recap: 8_000, answer: 12_000, /** About four seconds of 24 kHz audio in one message. */ pcm: 262_144 } as const
+export const VOICE_LIMITS = { providers: 8, models: 32, label: 80, model: 200, voice: 80, url: 2_000, ...CORE_LIMITS } as const
 export const VOICE_ID = /^[A-Za-z0-9_-]{1,128}$/u
 /** Ids a provider gives to items and calls: only ever sent back to that provider. */
 export const VOICE_ITEM_ID = /^[\w.:-]{1,200}$/u

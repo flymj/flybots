@@ -396,6 +396,17 @@ In a local VoxLoom chat with management enabled, type **帮我连 Qoder，建一
 
 ### Mobile (iOS)
 
+Open **Bots → 本机助手与模型** to create an assistant on this device without signing in to Qoder or connecting a computer.
+Choose Bailian Token Plan, OpenAI, Google Gemini, Kimi Code or OpenCode Go, enter the provider key in the native
+sheet, then set a name, model ID and instructions. The iOS Keychain holds the key. The assistant and its history
+stay on this phone. Inference uses the selected provider over the network with up to 16 recent exchanges.
+These assistants support chat and have no access to computer tools. Desktop offers the same presets in **设置 → 模型 → 添加服务商**.
+
+Realtime voice has its own key and settings. Each finalized utterance goes straight into the open conversation.
+The Agent's reply appears in that conversation and is read aloud. End the call to stop listening.
+After upgrading from a version with unscoped voice keys, enter the key again for its service address.
+Use Aerie for cross-computer PM conversations and task controls.
+
 The same QCA workspace ships as a Capacitor iOS app (`ios/App`, deployment target iOS/iPadOS 17.0, iPhone and iPad).
 On a phone, Return inserts a newline. Tap Send or press ⌘/Ctrl+Return to submit. Supported conversations show
 attachment, model and dictation controls below the text. Tap an image to inspect it or use its separate remove button.

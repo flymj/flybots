@@ -1,4 +1,3 @@
-import { PmSelectionError } from "./pm-chat-model.ts"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 // The home surface: a compact, recency-ordered list of Bots with their latest
 // conversation, not a task dashboard. Also exports the small shared atoms
@@ -196,7 +195,7 @@ export function ChatLink({ row, selected, onOpen }: {
   </button>
 }
 
-export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats = [], onOpenChat, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onOpenPmLinks, onImportA2a, onDeleteA2a, onRefreshA2a, onSignIn }: {
+export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats = [], onOpenChat, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onDeviceAgents, onImportA2a, onDeleteA2a, onRefreshA2a, onSignIn }: {
   windowControl?: ReactNode
   state: WorkspaceState
   rows: WorkspaceBotRow[]
@@ -214,7 +213,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   onSignIn?: () => void
   /** Desktop only: opens the complete local VoxLoom app. Absent on mobile, where there is no local page. */
   onOpenLocal?: () => void
-  onOpenPmLinks?: () => Promise<void>
+  onDeviceAgents?: () => void
   /** Present when the platform offers A2A import (QR scan / paste). */
   onImportA2a?: () => void
   /** Present when the platform can remove an imported A2A connection: its rows can be swiped aside to delete. */
@@ -224,7 +223,6 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   const searching = state.search.trim() !== ""
   const credential = state.credentials[state.region]
   const disconnected = credential && credential.state !== "connected"
-  const [linksState, setLinksState] = useState<"idle" | "opening" | { error: string }>("idle")
   const empty = !view?.bots.length && !state.a2a?.bots.length
   const [openSwipeId, setOpenSwipeId] = useState<string | null>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -402,7 +400,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
           )
           return (
             <li key={row.bot.id}>
-              {row.a2a?.kind === "a2a" && !row.a2a.pm && onDeleteA2a
+              {row.a2a?.kind === "a2a" && onDeleteA2a
                 ? (
                   <SwipeDeleteRow
                     botId={row.bot.id} name={row.bot.name} open={openSwipeId === row.bot.id}
@@ -419,15 +417,13 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
         </li>)}
       </ul>
       <footer className="botlist-foot">
-        {onOpenPmLinks && <button type="button" className="local-chip" disabled={linksState === "opening"} onClick={() => {
-          setLinksState("opening")
-          void onOpenPmLinks().then(() => setLinksState("idle"), (error: unknown) =>
-            setLinksState({ error: error instanceof PmSelectionError ? error.message
-              : "Could not open connection settings. Close any open sheet, unlock your device and try again." }))
-        }}>
-          <Icon name="inbox" /><span className="account-label">账号与设备</span><Icon name="chevron-right" size={15} />
-        </button>}
-        {typeof linksState === "object" && <small role="alert">{linksState.error}</small>}
+        {onDeviceAgents && (
+          <button type="button" className="account-chip" onClick={onDeviceAgents}>
+            <Icon name="layers" />
+            <span className="account-label">本机助手与模型</span>
+            <Icon name="chevron-right" size={15} />
+          </button>
+        )}
         {onOpenLocal && (
           <button type="button" className="local-chip" onClick={onOpenLocal} aria-label="Local agents" title="Open the complete local VoxLoom app">
             <Icon name="monitor" />

@@ -8,7 +8,7 @@ import { Modal } from "./BundleDialogs.tsx"
 import { Portrait } from "./ContactsPanel.tsx"
 import { JoinConsentCard, type JoinChoice } from "./JoinGroupDialog.tsx"
 
-export type CardKind = "a2a" | "contact" | "group" | "pm" | "empty" | "unknown"
+export type CardKind = "a2a" | "contact" | "group" | "empty" | "unknown"
 
 /** Pure client-side classification for text the user explicitly pasted into the box. */
 export function detectPastedCardKind(text: string): CardKind {
@@ -18,7 +18,6 @@ export function detectPastedCardKind(text: string): CardKind {
   if (compact.startsWith("vxa1_")) return "a2a"
   if (compact.startsWith("vxc1_")) return "contact"
   if (compact.startsWith("vxgi1_")) return "group"
-  if (compact.startsWith("fly.pm.v1.")) return "pm"
   if (trimmed.startsWith("{") && trimmed.includes('"flybots.a2a.v1"')) return "a2a"
   return "unknown"
 }
@@ -28,7 +27,6 @@ interface Props {
   botId: string
   onClose(): void
   onAgentImported(outcome: A2aImportConfirmOutcome, botId: string): void
-  onPmImported?(contactId: string): void
   onContactAdded(view: ContactsView, message: string): void
   onGroupJoined(botId: string, groupId: string): void
 }
@@ -44,7 +42,7 @@ export function PasteCardDialog(props: Props) {
   return props.open ? <OpenPasteCard key={props.botId} {...props} /> : null
 }
 
-function OpenPasteCard({ botId, onClose, onAgentImported, onPmImported, onContactAdded, onGroupJoined }: Props) {
+function OpenPasteCard({ botId, onClose, onAgentImported, onContactAdded, onGroupJoined }: Props) {
   const [text, setText] = useState("")
   const [stage, setStage] = useState<Stage>({ kind: "input" })
   const [busy, setBusy] = useState(false)
@@ -90,7 +88,7 @@ function OpenPasteCard({ botId, onClose, onAgentImported, onPmImported, onContac
     setError(null)
     setStage({ kind: "loading" })
 
-    if (kind === "a2a" || kind === "pm") {
+    if (kind === "a2a") {
       const r = await window.flybots.previewA2aImport(
         source.mode === "clipboard" ? { botId, mode: "clipboard" } : { botId, mode: "text", text: source.value },
       )
@@ -101,7 +99,6 @@ function OpenPasteCard({ botId, onClose, onAgentImported, onPmImported, onContac
       setBusy(false)
       if (!r.ok) { setStage({ kind: "input" }); setError(engineWords(r.error.message)); return }
       if (r.value.status === "cancelled") { setStage({ kind: "input" }); return }
-      if (r.value.status === "pm_imported") { onPmImported?.(r.value.contactId); onClose(); return }
       heldRef.current = { kind: "a2a", handle: r.value.preview.handle }
       setStage({ kind: "a2a", preview: r.value.preview, name: r.value.preview.name })
       return

@@ -29,7 +29,9 @@ const server = Bun.serve<{ bytes: number; peak: number; asked: boolean; replies:
         send({ type: name("response.audio_transcript.delta"), response_id: id, item_id: `i-${id}`, delta: text })
         send({ type: name("response.audio.delta"), response_id: id, item_id: `i-${id}`, delta: tone(ms) })
       }
-      const event = JSON.parse(String(raw)) as { type: string; audio?: string; session?: unknown; item?: unknown }
+      const event = JSON.parse(String(raw)) as { type: string; audio?: string; session?: { instructions?: string }; response?: { instructions?: string }; item?: unknown }
+      const readback = event.session?.instructions ?? event.response?.instructions
+      if (readback?.includes("Echo:")) out({ readback })
       if (event.type === "session.update") { out({ session: event.session }); send({ type: "session.updated", session: {} }) }
       if (event.type === "input_audio_buffer.append") {
         const samples = new Int16Array(new Uint8Array(Buffer.from(event.audio!, "base64")).buffer)
@@ -41,6 +43,7 @@ const server = Bun.serve<{ bytes: number; peak: number; asked: boolean; replies:
         send({ type: "input_audio_buffer.speech_started", item_id: "u1" })
         send({ type: "input_audio_buffer.speech_stopped", item_id: "u1" })
         speak("r1", "好，我看一下。", 300)
+        send({ type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "今天下午有什么安排？" })
         send({ type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "今天下午有什么安排？" })
         send({ type: "response.function_call_arguments.done", response_id: "r1", call_id: "call_1", arguments: JSON.stringify({ message: "看看我今天下午有什么安排" }) })
         send({ type: "response.done", response: { id: "r1", status: "completed" } })

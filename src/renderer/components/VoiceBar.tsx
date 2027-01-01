@@ -15,7 +15,7 @@ export function VoiceBar({ voice, agentName }: { voice: VoiceUi; agentName: stri
   const ended = call.phase === "ended"
   const working = call.asks.at(-1)
   const length = call.startedAt === null ? null : callLength((call.endedAt ?? Math.max(now, call.startedAt)) - call.startedAt)
-  const state = ended ? "通话已结束" : call.phase === "connecting" ? "正在接通…" : working !== undefined ? `${agentName} 正在办：${working.text}` : call.muted ? "已静音" : "正在通话，直接说话就行"
+  const state = ended ? "通话已结束" : call.phase === "connecting" ? "正在接通…" : working !== undefined ? `${agentName} 正在办：${working.text}` : call.muted ? "已静音" : "每句话都会发送到当前对话"
   return (
     <section className={`voice-bar${ended ? " is-ended" : ""}`} aria-label="语音通话">
       <div className="voice-line">
@@ -25,7 +25,6 @@ export function VoiceBar({ voice, agentName }: { voice: VoiceUi; agentName: stri
         <span className="voice-model" title={call.label}>{call.label}</span>
         {ended
           ? <>
-              {lines.length > 0 && <button type="button" onClick={voice.keep} title={`把这次通话的文字记录发给 ${agentName}`}>记录发给 Agent</button>}
               <button type="button" onClick={voice.dismiss}>关闭</button>
             </>
           : <>

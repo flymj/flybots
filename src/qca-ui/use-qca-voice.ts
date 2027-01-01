@@ -1,15 +1,6 @@
-// Shared React hook wiring a platform VoiceClient (iOS Bailian plugin or Desktop
-// Electron bridge) to any conversation in QcaWorkspace (QCA, A2A, or PM-hub).
-import { useCallback, useEffect, useReducer, useRef, useState } from "react"
-import {
-  newCall,
-  spokenLines,
-  transcriptMessage,
-  voiceReducer,
-  type VoiceAction,
-  type VoiceCall,
-} from "../shared/voice-call-state.ts"
-import type { VoiceEvent } from "../shared/voice.ts"
+// Shared QCA/A2A call controls for native audio and Electron Web Audio.
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
+import { callReducer, VoiceCallController, type VoiceCall, VOICE_WAIT_MS } from "../shared/voice-call-state.ts"
 import type { VoiceClient, VoiceStatus } from "./voice-client.ts"
 
 export interface QcaVoiceTarget {
@@ -19,8 +10,6 @@ export interface QcaVoiceTarget {
   recap(): string
   /** Sends the user request to the underlying bot and waits for its reply. */
   ask(text: string, isActive: () => boolean): Promise<string | null>
-  /** Sends the post-call transcript into the conversation. */
-  sendTranscript(text: string): Promise<boolean> | boolean
 }
 
 export interface QcaVoiceUi {
@@ -32,33 +21,22 @@ export interface QcaVoiceUi {
   configure(): void
   hangUp(): void
   mute(muted: boolean): void
-  keep(): void
   dismiss(): void
 }
-
-const reduce = (
-  call: VoiceCall | null,
-  action: VoiceAction | { type: "open"; label: string } | { type: "close" },
-): VoiceCall | null =>
-  action.type === "open" ? newCall(action.label)
-    : action.type === "close" ? null
-    : call === null ? null
-    : voiceReducer(call, action)
 
 const errorText = (error: unknown): string =>
   error instanceof Error && error.message ? error.message : "实时语音连接失败，请重试。"
 
 export function useQcaVoice(client: VoiceClient | undefined, target: QcaVoiceTarget): QcaVoiceUi {
   const [status, setStatus] = useState<VoiceStatus | null>(null)
-  const [call, dispatch] = useReducer(reduce, null)
+  const [call, dispatch] = useReducer(callReducer, null)
   const [busy, setBusy] = useState(false)
   const targetRef = useRef(target)
   targetRef.current = target
   const clientRef = useRef(client)
   clientRef.current = client
-  const activeRef = useRef<{ id: string | null; key: string | null } | null>(null)
-  const callRef = useRef<VoiceCall | null>(null)
-  callRef.current = call
+  const activeRef = useRef<VoiceCallController | null>(null)
+  const generation = useRef(0)
 
   useEffect(() => {
     if (!client) { setStatus(null); return }
@@ -70,101 +48,64 @@ export function useQcaVoice(client: VoiceClient | undefined, target: QcaVoiceTar
     return () => { mounted = false }
   }, [client])
 
-  const release = useCallback(() => {
-    const active = activeRef.current
-    activeRef.current = null
-    if (active?.id !== null && active?.id !== undefined) {
-      void clientRef.current?.stop(active.id).catch(() => {})
-    }
-  }, [])
-
-  const runAsk = useCallback(async (callId: string, askId: string, text: string) => {
-    const originKey = targetRef.current.key
-    const isActive = () => activeRef.current?.id === callId && targetRef.current.key === originKey
-    const reply = await targetRef.current.ask(text, isActive).catch((error: unknown) => errorText(error))
-    if (reply === null || !isActive()) return
-    dispatch({ type: "answered", askId })
-    await clientRef.current?.answer(callId, askId, reply).catch(() => {})
-  }, [])
-
-  useEffect(() => {
-    if (!client) return
-    return client.onEvent((event: VoiceEvent) => {
-      const active = activeRef.current
-      if (active === null || (active.id !== null && active.id !== event.callId)) return
-      dispatch({ type: "event", event, now: Date.now() })
-      if (event.type === "ask" && active.id !== null) {
-        void runAsk(event.callId, event.askId, event.text)
-      }
-      if (event.type === "ended") {
-        activeRef.current = null
-      }
-    })
-  }, [client, runAsk])
-
-  useEffect(() => () => {
-    release()
+  useLayoutEffect(() => () => {
+    generation.current++
+    activeRef.current?.close()
     dispatch({ type: "close" })
-  }, [target.key, release])
+    setBusy(false)
+  }, [client, target.key])
 
   const beginCall = useCallback(async (label: string) => {
-    if (!client || activeRef.current !== null || targetRef.current.key === null) return
-    const mine = { id: null as string | null, key: targetRef.current.key }
+    const origin = targetRef.current
+    if (!client || activeRef.current !== null || origin.key === null) return
+    const mine: VoiceCallController = new VoiceCallController(client, {
+      dispatch,
+      serial: true,
+      // The gateway has separate bounded admission and reply windows.
+      waitMs: 2 * VOICE_WAIT_MS + 1_000,
+      isCurrent: () => activeRef.current === mine && clientRef.current === client && origin.key === targetRef.current.key,
+      onEnd: () => {
+        if (activeRef.current === mine) {
+          activeRef.current = null
+          setBusy(false)
+        }
+      },
+      ask: (text, active) => targetRef.current.ask(text, active),
+    })
     activeRef.current = mine
     setBusy(true)
-    dispatch({ type: "open", label })
-    try {
-      const started = await client.start({
-        agentName: targetRef.current.agentName.slice(0, 200),
-        recap: targetRef.current.recap(),
-      })
-      if (activeRef.current !== mine) {
-        void client.stop(started.callId).catch(() => {})
-        return
-      }
-      mine.id = started.callId
-    } catch (error) {
-      if (activeRef.current === mine) {
-        activeRef.current = null
-        dispatch({ type: "failed", message: errorText(error) })
-      }
-    } finally {
-      setBusy(false)
-    }
+    await mine.start({ label, agentName: origin.agentName, recap: origin.recap() })
+    if (activeRef.current === mine) setBusy(false)
   }, [client])
 
   const configure = useCallback(async (): Promise<VoiceStatus | null> => {
     if (!client || busy) return null
+    const origin = generation.current
     setBusy(true)
     try {
       const next = await client.configure()
+      if (origin !== generation.current) return null
       setStatus(next)
       return next
     } catch (error) {
+      if (origin !== generation.current) return null
       dispatch({ type: "open", label: status?.label || "实时语音" })
       dispatch({ type: "failed", message: errorText(error) })
       return null
     } finally {
-      setBusy(false)
+      if (origin === generation.current) setBusy(false)
     }
   }, [client, busy, status?.label])
 
   const startOrConfigure = useCallback(() => {
+    if (activeRef.current) { activeRef.current.hangUp(); return }
     if (!client || busy) return
-    if (activeRef.current !== null) {
-      release()
-      const current = callRef.current
-      if (current === null || current.phase === "connecting" || spokenLines(current).length === 0) {
-        dispatch({ type: "close" })
-      } else {
-        dispatch({ type: "event", event: { callId: "", type: "ended", reason: null }, now: Date.now() })
-      }
-      return
-    }
+    const origin = generation.current
     void (async () => {
       let current = status
       if (current === null) {
         current = await client.status().catch(() => ({ configured: false, label: "实时语音" }))
+        if (origin !== generation.current) return
         setStatus(current)
       }
       if (!current.configured) {
@@ -172,40 +113,17 @@ export function useQcaVoice(client: VoiceClient | undefined, target: QcaVoiceTar
         if (!updated?.configured) return
         current = updated
       }
+      if (origin !== generation.current) return
       await beginCall(current.label || "阿里云百炼")
     })()
-  }, [client, busy, status, release, configure, beginCall])
+  }, [client, busy, status, configure, beginCall])
 
   return {
     available: client !== undefined,
-    status,
-    call,
-    busy,
-    startOrConfigure,
+    status, call, busy, startOrConfigure,
     configure: () => { void configure() },
-    hangUp: () => {
-      release()
-      const current = callRef.current
-      if (current === null || current.phase === "connecting" || spokenLines(current).length === 0) {
-        dispatch({ type: "close" })
-      } else {
-        dispatch({ type: "event", event: { callId: "", type: "ended", reason: null }, now: Date.now() })
-      }
-    },
-    mute: (muted: boolean) => {
-      const active = activeRef.current
-      if (active?.id) void client?.setMuted(active.id, muted).catch(() => {})
-      dispatch({ type: "muted", muted })
-    },
-    keep: () => {
-      const current = callRef.current
-      if (current === null) return
-      const lines = spokenLines(current)
-      if (lines.length === 0) { dispatch({ type: "close" }); return }
-      void Promise.resolve(targetRef.current.sendTranscript(transcriptMessage(lines))).then(sent => {
-        if (sent) dispatch({ type: "close" })
-      })
-    },
+    hangUp: () => activeRef.current?.hangUp(),
+    mute: muted => activeRef.current?.mute(muted),
     dismiss: () => dispatch({ type: "close" }),
   }
 }

@@ -23,7 +23,7 @@ export function A2aImportDialog({ api, scan, paste, onClose }: {
       <h2>{title}</h2>
       <p className="qdialog-sub peer-instructions">
         {peer ? <>Ask the owner of <strong>{peer.name}</strong> for a fresh Share card if its address or key changed.</>
-          : scan ? "Scan or paste an Aerie PM invitation or a Flybots Share card from someone you trust."
+          : scan ? "Scan or paste an A2A Share card from someone you trust."
           : "Get the agent’s A2A Share card from someone you trust. No Qoder account is needed."}
       </p>
       <div className="peer-import" aria-busy={busy}>

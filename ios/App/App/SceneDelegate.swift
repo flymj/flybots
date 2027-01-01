@@ -61,6 +61,7 @@ final class FlybotsBridgeViewController: CAPBridgeViewController {
             bridge?.registerPluginInstance(qca)
             bridge?.registerPluginInstance(FlybotsDictationPlugin())
             bridge?.registerPluginInstance(FlybotsVoicePlugin())
+            bridge?.registerPluginInstance(LocalAgentsPlugin())
         }
     }
 }

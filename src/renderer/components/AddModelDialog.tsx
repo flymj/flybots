@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react"
 import type { useAddModel } from "../hooks/use-add-model.ts"
 import { canAdd, DONE_TEXT, listEntries, SECURE_HINT, type AddModelDialog as Dialog } from "../state/add-model.ts"
 import { Modal } from "./BundleDialogs.tsx"
+import { MODEL_PRESETS } from "../state/model-presets.ts"
 import type { ModelFieldSpec, ProviderDiscoveryOutcome } from "../../shared/model.ts"
 
 /** The arguments this app knows, in the order a person fills them in. One it does not know is shown with the server's own words. */
@@ -54,7 +55,7 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
     setDiscoverError(null)
     setDiscoveryKey("")
     setShowDiscoveryKey(false)
-  }, [dialog?.botId, dialog?.preset, dialog === null])
+  }, [dialog?.botId, dialog?.preset, dialog?.provider, dialog?.values.baseUrl, dialog?.values.apiFormat, dialog === null])
 
   if (dialog === null) return null
   const d: Dialog = dialog
@@ -88,6 +89,14 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
       </>}
       {(d.phase === "form" || working) && <div className="settings-form">
         <p className="muted">{tOne ? "会读取你的 T-One 密钥能用的模型，并把第一个对话模型设为默认。" : `添加后，所有 Agent 都能用它的模型。${SECURE_HINT}`}</p>
+        {!tOne && fields.some(field => field.name === "baseUrl") && <label className="field">
+          <span>服务商预设</span>
+          <select disabled={working || discovering} value={d.provider ?? ""} onChange={event => dispatch({ type: "provider", id: event.target.value })}>
+            <option value="">自定义</option>
+            {MODEL_PRESETS.map(p => <option key={p.providerId} value={p.providerId}>{p.label}</option>)}
+          </select>
+          <span className="muted field-hint">切换预设会替换下方连接信息和模型。可按账号权限修改模型 ID。</span>
+        </label>}
         {fields.map((field) => field.name === "models" && listed !== null
           ? <ModelPicker key={field.name} listed={listed} selected={selected} disabled={d.phase !== "form"} onChange={setModels} onType={() => setDiscovery(null)} />
           : <Field key={field.name} field={field} value={d.values[field.name] ?? ""} disabled={d.phase !== "form"} onChange={(value) => dispatch({ type: "edit", name: field.name, value })} />)}

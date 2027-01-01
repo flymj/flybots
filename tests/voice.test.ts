@@ -13,7 +13,7 @@ import { CHANNELS, IpcValidationError, parsers } from "../src/shared/ipc.ts"
 import { isImageModel, isVoiceModel, servicesOf } from "../src/shared/provider-services.ts"
 import { checkVoiceUrl, VOICE_PRESETS, voiceModelProblem, type VoiceEvent, type VoiceProtocol } from "../src/shared/voice.ts"
 import { chatReducer, emptyChat, type ChatState, type Turn } from "../src/renderer/state/chat.ts"
-import { callLength, markOf, newCall, recapOf, transcriptMessage, voiceReducer, voiceReply } from "../src/renderer/state/voice-call.ts"
+import { callLength, markOf, newCall, recapOf, voiceReducer, voiceReply } from "../src/renderer/state/voice-call.ts"
 
 const KEY = "sk-CANARY-voice"
 const dirs: string[] = []
@@ -103,6 +103,18 @@ describe("providers", () => {
     await Bun.sleep(1)
     expect(t.events.at(-1)).toMatchObject({ type: "ended", reason: expect.stringContaining("没有接受密钥（401）") })
 
+    const live = await t.start()
+    live.live()
+    const spoken = { type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "你好" }
+    live.say(spoken)
+    live.say(spoken)
+    expect(t.events.filter(event => event.type === "ask")).toEqual([{ type: "ask", callId: live.callId, askId: "voice-1", text: "你好" }])
+    t.voice.answer(t.owner, live.callId, "voice-1", "你好，已收到")
+    expect(JSON.stringify(live.socket.sent)).toContain("你好，已收到")
+    live.socket.on.closed(1006, "Bearer engine")
+    expect(JSON.stringify([t.events, live.socket.sent])).not.toContain("engine")
+    expect(t.voice.active).toBe(false)
+
     // Renamed it stays shared; a key of its own ends that, and it can go back, which deletes that key.
     const { from: _from, hasKey: _has, ...saved } = t.voice.list().providers[0]!
     expect(await t.voice.save({ ...saved, label: "改名" })).toMatchObject({ settings: { providers: [{ label: "改名", from }] } })
@@ -167,6 +179,36 @@ describe("providers", () => {
 })
 
 describe("a call", () => {
+  test("a final greeting reaches the agent once without tools, only its answer may play", async () => {
+    for (const protocol of ["openai", "qwen"] as const) {
+      const t = setup()
+      await t.add(protocol)
+      const call = await t.start()
+      call.live()
+      const final = { type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: " 早上好 " }
+      call.say({ type: "input_audio_buffer.speech_started", item_id: "u1" })
+      call.say({ type: "input_audio_buffer.speech_stopped", item_id: "u1" })
+      call.say(final)
+      call.say(final)
+      call.say({ type: "response.function_call_arguments.done", call_id: "extra", arguments: '{"message":"问候"}' })
+      call.say({ type: "response.audio.delta", response_id: "autonomous", item_id: "i", delta: "AAAA" })
+      const asks = t.events.filter(event => event.type === "ask")
+      expect(asks).toHaveLength(1)
+      expect(asks[0]?.text).toBe("早上好")
+      expect(t.events.some(event => event.type === "audio")).toBe(false)
+      t.voice.answer(t.owner, call.callId, asks[0]!.askId, "真实回复")
+      t.voice.answer(t.owner, call.callId, asks[0]!.askId, "重复回复")
+      expect(JSON.stringify(call.socket.sent)).toContain("真实回复")
+      expect(JSON.stringify(call.socket.sent)).not.toContain("重复回复")
+      expect(types(call.socket.sent).filter(type => type === "response.create")).toHaveLength(1)
+      call.say({ type: "response.created", response: { id: "answer" } })
+      call.say({ type: "response.audio.delta", response_id: "answer", item_id: "i", delta: "AAAA" })
+      expect(t.events.at(-1)?.type).toBe("audio")
+      call.say({ ...final, item_id: "u2", transcript: " " })
+      expect(t.events.filter(event => event.type === "ask")).toHaveLength(1)
+      t.voice.close()
+    }
+  })
   test("opens each dialect as its documentation says, with the key in the handshake only", async () => {
     for (const protocol of ["openai", "qwen", "gemini"] as const) {
       const t = setup()
@@ -179,14 +221,20 @@ describe("a call", () => {
         call.socket.on.open()
         const { setup: cfg } = call.socket.sent[0]!
         expect(cfg.systemInstruction.parts[0].text).toContain("小助手")
-        expect(cfg.tools[0].functionDeclarations[0].name).toBe("ask_agent")
+        expect(cfg.tools).toBeUndefined()
+        expect(cfg.inputAudioTranscription).toEqual({})
         call.say({ setupComplete: {} })
         expect(t.events).toEqual([{ callId: call.callId, type: "live" }])
         t.voice.audio(t.owner, call.callId, "AAAA")
         expect(call.socket.sent.at(-1)).toEqual({ realtimeInput: { mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: "AAAA" }] } })
+        call.say({ serverContent: { inputTranscription: { text: "查" } } })
+        call.say({ serverContent: { inputTranscription: { text: "状态" } } })
+        expect(t.events.some(event => event.type === "ask")).toBe(false)
+        call.say({ serverContent: { turnComplete: true } })
         call.say({ toolCall: { functionCalls: [{ id: "g1", name: "ask_agent", args: { message: "查状态" } }] } })
-        t.voice.answer(t.owner, call.callId, "g1", "正常")
-        expect(call.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: "g1", name: "ask_agent", response: { output: "正常" } }] } })
+        expect(t.events.filter(event => event.type === "ask")).toEqual([{ callId: call.callId, type: "ask", askId: "voice-1", text: "查状态" }])
+        t.voice.answer(t.owner, call.callId, "voice-1", "正常")
+        expect(call.socket.sent.at(-1)?.realtimeInput.text).toContain("正常")
       } else {
         expect(call.socket.url).toBe(`${VOICE_PRESETS[protocol].url}?model=${VOICE_PRESETS[protocol].models[0]}`)
         expect(call.socket.headers).toEqual({ Authorization: `Bearer ${KEY}` })
@@ -194,8 +242,8 @@ describe("a call", () => {
         const { session } = call.socket.sent[0]!
         expect(session.instructions).toContain("小助手")
         expect(session.instructions).toContain("用户：早上好")
-        if (protocol === "qwen") expect(session).toMatchObject({ modalities: ["text", "audio"], voice: "Tina", tools: [{ type: "function", function: { name: "ask_agent" } }] })
-        else expect(session).toMatchObject({ type: "realtime", output_modalities: ["audio"], audio: { output: { voice: "marin" } }, tools: [{ type: "function", name: "ask_agent" }] })
+        if (protocol === "qwen") expect(session).toMatchObject({ modalities: ["text", "audio"], voice: "Tina", input_audio_transcription: { model: "qwen3-asr-flash-realtime" } })
+        else expect(session).toMatchObject({ type: "realtime", output_modalities: ["audio"], audio: { input: { turn_detection: { create_response: false } }, output: { voice: "marin" } }, tools: [] })
       }
       expect(JSON.stringify(call.socket.sent)).not.toContain(KEY)
       expect(JSON.stringify(t.events)).not.toContain(KEY)
@@ -209,6 +257,7 @@ describe("a call", () => {
     const call = await t.start()
     call.live()
     const { session } = call.socket.sent[0]!
+    expect(session.tools[0].function.name).toBe("ask_agent")
     expect(session.input_audio_format).toBe("pcm")
     expect(session.output_audio_format).toBe("pcm")
     expect(session.input_audio_transcription).toBeUndefined()
@@ -238,9 +287,11 @@ describe("a call", () => {
 
   test("a result waits until the model has finished its sentence, and is then spoken once", async () => {
     const t = setup()
-    await t.add()
+    await t.add("qwen", { model: "qwen-audio-3.0-realtime-plus" })
     const call = await t.start()
     call.live()
+    call.say({ type: "input_audio_buffer.speech_started", item_id: "u1" })
+    call.say({ type: "input_audio_buffer.speech_stopped" })
     call.say({ type: "response.created", response: { id: "r1" } })
     call.say({ type: "response.function_call_arguments.done", response_id: "r1", call_id: "c1", arguments: '{"message":"查天气"}' })
     call.say({ type: "response.function_call_arguments.done", response_id: "r1", call_id: "c1", arguments: '{"message":"查天气"}' })
@@ -253,23 +304,22 @@ describe("a call", () => {
     expect(types(call.socket.sent).slice(1)).toEqual(["conversation.item.create", "response.create"])
   })
 
-  test("a result that arrives while the person speaks is covered by the model's next answer, or offered after it", async () => {
+  test("queued readbacks wait for speech and for the preceding response to finish", async () => {
     const t = setup()
     await t.add()
     const call = await t.start()
     call.live()
-    const ask = (id: string): void => { call.say({ type: "response.function_call_arguments.done", call_id: id, arguments: '{"message":"x"}' }); call.say({ type: "input_audio_buffer.speech_started", item_id: `u-${id}` }); t.voice.answer(t.owner, call.callId, id, "ok") }
-    ask("c1")
-    call.say({ type: "input_audio_buffer.speech_stopped" })
-    call.say({ type: "response.created", response: { id: "r2" } })
-    call.say({ type: "response.done", response: { id: "r2" } })
-    await Bun.sleep(20)
-    expect(types(call.socket.sent)).not.toContain("response.create")
-    ask("c2")
+    for (const item_id of ["u1", "u2"]) call.say({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript: "重复" })
+    call.say({ type: "input_audio_buffer.speech_started", item_id: "u3" })
+    for (const event of t.events) if (event.type === "ask") t.voice.answer(t.owner, call.callId, event.askId, event.askId)
     expect(types(call.socket.sent)).not.toContain("response.create")
     call.say({ type: "input_audio_buffer.speech_stopped" })
     await Bun.sleep(20)
-    expect(types(call.socket.sent).filter((type) => type === "response.create")).toHaveLength(1)
+    expect(types(call.socket.sent).filter(type => type === "response.create")).toHaveLength(1)
+    call.say({ type: "response.created", response: { id: "reading" } })
+    call.say({ type: "response.done", response: { id: "reading" } })
+    expect(types(call.socket.sent).filter(type => type === "response.create")).toHaveLength(2)
+    expect(call.socket.sent.at(-1)?.response.instructions).toContain("voice-2")
     t.voice.close()
   })
 
@@ -279,14 +329,16 @@ describe("a call", () => {
       await t.add(protocol)
       const call = await t.start()
       call.live()
+      call.say({ type: "conversation.item.input_audio_transcription.completed", item_id: "u0", transcript: "你好" })
+      t.voice.answer(t.owner, call.callId, "voice-1", "早")
       call.say({ type: "response.created", response: { id: "r1" } })
       const delta = { type: protocol === "qwen" ? "response.audio.delta" : "response.output_audio.delta", response_id: "r1", item_id: "i1", delta: "AAAA" }
       call.say(delta)
       call.say({ type: "input_audio_buffer.speech_started", item_id: "u1" })
       call.say(delta)
       t.voice.played(t.owner, call.callId, "i1", 320)
-      expect(t.events.map((event) => event.type)).toEqual(["live", "audio", "interrupt", "heard"])
-      expect(call.socket.sent.slice(1)).toEqual([protocol === "qwen" ? { type: "response.cancel" } : { type: "conversation.item.truncate", item_id: "i1", content_index: 0, audio_end_ms: 320 }])
+      expect(t.events.map((event) => event.type)).toEqual(["live", "heard", "ask", "audio", "interrupt", "heard"])
+      expect(call.socket.sent.slice(-1)).toEqual([protocol === "qwen" ? { type: "response.cancel" } : { type: "conversation.item.truncate", item_id: "i1", content_index: 0, audio_end_ms: 320 }])
       t.voice.close()
     }
   })
@@ -341,7 +393,9 @@ describe("a call", () => {
     const secure = new SecureInput({ registry: new BackendRegistry([]), shell: { show: () => undefined, close: () => undefined, ended: () => undefined }, afterModelAdded: async () => { throw new Error("no") } })
     const voice = new VoiceService({
       store, keys, secure,
-      fetchImpl: (async (url: string | URL | Request) => {
+      fetchImpl: (async (url: string | URL | Request, options?: RequestInit) => {
+        expect(options?.redirect).toBe("error")
+        expect(options?.credentials).toBe("omit")
         const s = String(url)
         if (s.includes("token-plan.")) return new Response(JSON.stringify({ data: [{ id: "qwen-audio-3.1-realtime-plus" }, { id: "qwen-max" }] }), { status: 200 })
         if (s.includes("openai.com")) return new Response(JSON.stringify({ data: [{ id: "gpt-realtime-2.1" }, { id: "gpt-5" }] }), { status: 200 })
@@ -354,7 +408,7 @@ describe("a call", () => {
       ["openai", VOICE_PRESETS.openai.url, "gpt-realtime-2"],
       ["gemini", VOICE_PRESETS.gemini.url, "gemini-live-1"],
     ] as const) {
-      voice.save({ protocol, label: protocol, url, models: [model], voice: "v" })
+      await voice.save({ protocol, label: protocol, url, models: [model], voice: "v" })
       await secure.submit(secure.view()!.requestId, { apiKey: KEY })
       const id = voice.list().providers.at(-1)!.id
       const res = await voice.refreshModels(id)
@@ -396,6 +450,26 @@ describe("the page", () => {
     expect(voiceReply({ ...chat, queued: [{ id: "q", input: "b", at: now, status: "failed" }] }, markOf(chat, "b", now), now)).toContain("发送队列")
   })
 
+  test("overlapping observations read each accepted turn once, including repeated words", () => {
+    const claims = new Set<string>()
+    const first = markOf(emptyChat, "继续", now, claims)
+    const second = markOf(emptyChat, "继续", now, claims)
+    const once = answered(sent("继续", "a"), "第一条答复")
+    const twice = answered(sent("继续", "b", once), "第二条答复")
+    expect(voiceReply(twice, first, now + 300)).toBe("第一条答复")
+    expect(voiceReply(twice, second, now + 300)).toBe("第二条答复")
+    expect(voiceReply(twice, markOf(emptyChat, "其他问题", now), now + 300)).toBeNull()
+  })
+
+  test("steering the same turn does not repeat its answer", () => {
+    const first = markOf(emptyChat, "检查", now)
+    const working = sent("检查")
+    const steer = markOf(working, "先跑测试", now)
+    const final = last(answered(working, "测试已通过"), { steers: [{ id: "s", input: "先跑测试", at: now }] })
+    expect(voiceReply(final, first, now + 300)).toBe("")
+    expect(voiceReply(final, steer, now + 300)).toBe("测试已通过")
+  })
+
   test("words keep the order in which they were begun; noise leaves no line", () => {
     const events: VoiceEvent[] = [
       { callId: "c", type: "live" }, { callId: "c", type: "heard", id: "u1", text: "", final: false }, { callId: "c", type: "spoken", id: "a1", delta: "你" }, { callId: "c", type: "spoken", id: "a1", delta: "好" },
@@ -403,7 +477,7 @@ describe("the page", () => {
     ]
     const call = events.reduce((state, event) => voiceReducer(state, { type: "event", event, now }), newCall("x"))
     expect(call.lines).toEqual([{ id: "u1", who: "user", text: "喂" }, { id: "a1", who: "agent", text: "你好" }])
-    expect(transcriptMessage(call.lines)).toEndWith("我：喂\n你：你好")
+    expect(call.asks).toEqual([])
     expect(callLength(65_400)).toBe("1:05")
   })
 
