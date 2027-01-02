@@ -90,6 +90,7 @@ import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useAgentExchanges } from "./hooks/use-agent-exchanges.ts"
 import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
 import { useConversationHistory } from "./hooks/use-conversation-history.ts"
+import { useConversationMetrics } from "./hooks/use-conversation-metrics.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
@@ -478,6 +479,15 @@ export function App() {
     enabled: a2aInboxEnabled,
   })
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
+  const telemetry = useConversationMetrics({
+    enabled: sidebarOpen && state.view === "chat" && state.groups.selected === null && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a",
+    botId,
+    ownerAccountId: agent?.ownerAccountId ?? null,
+    conversationId,
+    chat,
+    choices: agentModel.choices,
+    agentModel: agent?.model,
+  })
   const [scheduleList, setScheduleList] = useState<{ key: string; rows: ScheduleView[]; error: string | null; canManage: boolean } | null>(null)
   const latestScheduleRefresh = useRef(0)
   const composerRef = useRef<ComposerHandle>(null)
@@ -1177,24 +1187,25 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="sidebar-navigation"><ExitFullscreen api={window.flybots} /></div>
+        {inSettings && <div className="sidebar-navigation"><ExitFullscreen api={window.flybots} /></div>}
         {inSettings && <SettingsMenu pages={pages} view={state.settingsOpen ? "settings" : state.view} tab={settingsTab} updateAvailable={updateAvailable} onPick={show} onBack={leaveSettings} />}
         <div className="sidebar-browse" hidden={inSettings}>
-        <QuickSwitch onPick={openDestination} source={{
-          bots: state.bots, agents: shownGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
-          linked: links.contacts.map(({ id, name }) => ({ id, name, draft: drafts.hasText(`pm:${id}`) })),
-          unread: unreadByBotWithDrafts, earlier: selectedLink ? [] : rows, pages, agentDraft, groupDraft,
-        }} />
-        <div className="sidebar-card-entry">
-          <button type="button" className="row" onClick={() => setPasteCardOpen(true)}>
-            <Icon name="scan" size={17} />粘贴名片
+        <div className="sidebar-top">
+          <ExitFullscreen api={window.flybots} />
+          <QuickSwitch onPick={openDestination} source={{
+            bots: state.bots, agents: shownGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
+            linked: links.contacts.map(({ id, name }) => ({ id, name, draft: drafts.hasText(`pm:${id}`) })),
+            unread: unreadByBotWithDrafts, earlier: selectedLink ? [] : rows, pages, agentDraft, groupDraft,
+          }} />
+          <button type="button" className="sidebar-card-btn" aria-label="粘贴名片" title="粘贴名片（Agent / 联系人 / 群聊 / 团队）" onClick={() => setPasteCardOpen(true)}>
+            <Icon name="scan" size={15} />
           </button>
         </div>
         <nav className="sidebar-menu" aria-label="工作区">
           {pages.filter((page) => page.group === undefined).map(({ view, label, icon }) => {
             const waiting = view === "contacts" ? people.waiting : view === "changes" ? totalChangesBadge : 0
             return <button key={view} type="button" className="row" aria-current={(state.view === view || view === "chat" && selectedLink) ? "page" : undefined} onClick={() => view === "contacts" && peopleTab === "links" ? openContacts() : view === "chat" && selectedLink ? openLinked(selectedLink) : show(view)}>
-              <Icon name={icon} size={17} />{label}
+              <Icon name={icon} size={14} /><span className="sidebar-nav-label">{label}</span>
               {waiting > 0 && <span className="badge" aria-label={view === "contacts" ? `${waiting} 个申请或邀请等你处理` : `${waiting} 项等你确认`}>{waiting}</span>}
             </button>
           })}
@@ -1216,16 +1227,16 @@ export function App() {
         <div className="sidebar-menu sidebar-foot">
           {pmHub && (
             <button type="button" className="row" onClick={() => openLinks()} title="账号登录与跨设备 Agent 同步">
-              <Icon name="users" size={17} />
-              {pmHubState?.loggedIn ? (pmHubState.username || "账号") : "账号登录"}
+              <Icon name="users" size={14} />
+              <span className="sidebar-foot-label">{pmHubState?.loggedIn ? (pmHubState.username || "账号") : "账号登录"}</span>
               {pmHubPeerCount > 0 && <span className="badge" aria-label={`${pmHubPeerCount} 个在线设备 Agent`}>{pmHubPeerCount}</span>}
             </button>
           )}
           <button type="button" className="row qca-back" onClick={() => { void openQca() }} title="离开本机 Agent，去看 Qoder 云端的 Agent">
-            <Icon name="cloud" size={17} />Qoder 云端
+            <Icon name="cloud" size={14} /><span className="sidebar-foot-label">Qoder 云端</span>
           </button>
-          <button type="button" className="row" ref={settingsButton} onClick={() => show("settings")}>
-            <Icon name="settings" size={17} />设置
+          <button type="button" className="row" ref={settingsButton} onClick={() => show("settings")} title="设置">
+            <Icon name="settings" size={14} /><span className="sidebar-foot-label">设置</span>
             {updateAvailable && <span className="badge" aria-label="有新版本">新</span>}
           </button>
         </div>
@@ -1367,6 +1378,7 @@ export function App() {
               <>
               {compact && <button type="button" className="details-scrim" tabIndex={-1} aria-label="Dismiss agent details" onClick={closeDetails} />}
               <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={closeDetails}
+                telemetry={telemetry}
                 newGroup={headerNewGroup}
                 onOpenSettings={ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 publicProfile={agent.publicProfile}

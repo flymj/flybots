@@ -36,6 +36,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   font: 14px/1.5 var(--qfont);
   -webkit-font-smoothing: antialiased;
 }
+@media (max-resolution: 1.5dppx) {
+  .qca { -webkit-font-smoothing: auto; }
+}
 @media (prefers-color-scheme: dark) {
   .qca {
     --qbg: #1e242d;

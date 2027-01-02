@@ -384,3 +384,110 @@ browserTest("fullscreen & compact layouts strictly lock viewport height, bound A
     expect(Math.abs(foot.y + foot.height - sidebar.y - sidebar.height)).toBeLessThanOrEqual(1)
   }, { viewport: { width: 1440, height: 900 } })
 }, 25000)
+
+browserTest("compact left sidebar reclaims Agents height when Groups is empty, and right sidebar shows compact header + TelemetryCard cleanly", async () => {
+  const source = `
+    import { createRoot } from "react-dom/client"
+    import { BotRail } from "../src/renderer/components/BotRail.tsx"
+    import { GroupRail } from "../src/renderer/components/GroupRail.tsx"
+    import { ConversationSidebar } from "../src/renderer/components/ConversationHeader.tsx"
+    import { deriveTelemetryView } from "../src/renderer/state/run-metrics.ts"
+    const noop = () => undefined
+    const bot = { id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true } }
+    const agents = Array.from({ length: 18 }, (_, i) => ({
+      ref: "o/a" + (i + 1), ownerAccountId: "o", agentId: "a" + (i + 1), name: "Agent " + (i + 1),
+      enabled: true, owned: true, callable: true, kind: "local",
+    }))
+    const telemetry = deriveTelemetryView({
+      supported: true,
+      metrics: {
+        status: "observed",
+        calls: 12,
+        latest: {
+          inputTokens: 105600, outputTokens: 1230, contextTokens: 106830,
+          cacheHitRatio: 0.984, cacheReadTokens: 103910, cacheDenominatorTokens: 105600, cacheMissTokens: 1690,
+          modelMs: 14200, inputTokPerSec: 7436.6, outputTokPerSec: 86.6, at: 1700000000000,
+        },
+        totals: {
+          inputTokens: 1120000, outputTokens: 9800, cacheReadTokens: 1055040, cacheDenominatorTokens: 1120000,
+          cacheHitRatio: 0.942, modelMs: 120000, inputTokPerSec: 9333.3, outputTokPerSec: 81.7,
+        },
+      },
+      modelLabel: "Qwen 4 Max",
+      contextWindow: 256000,
+      streaming: false,
+      liveOutputTokPerSec: null,
+    })
+    createRoot(document.getElementById("root")).render(
+      <div className="app">
+        <aside className="sidebar">
+          <div className="sidebar-browse">
+            <div className="sidebar-top">
+              <button type="button" className="quick-switch">搜索 <kbd>Ctrl K</kbd></button>
+              <button type="button" className="sidebar-card-btn" aria-label="粘贴名片">+</button>
+            </div>
+            <nav className="sidebar-menu" aria-label="工作区">
+              <button type="button" className="row" aria-current="page"><span className="sidebar-nav-label">会话</span></button>
+              <button type="button" className="row"><span className="sidebar-nav-label">联系人</span></button>
+              <button type="button" className="row"><span className="sidebar-nav-label">待确认</span></button>
+            </nav>
+            <BotRail bots={[bot]} selectedBotId="voxloom" groups={{ voxloom: { agents, error: null } }} selectedRef="o/a1" status={null}
+              onSelectBot={noop} onReadGroup={async () => {}} onSelect={noop} onExport={noop} onPublish={noop} onDelete={noop} sharing={null} onImport={noop} onNewAgent={noop} />
+            <GroupRail bots={[bot]} list={{ status: "ok", rows: [], error: null }} selectedGroupId={null} onSelect={noop} onNew={noop} />
+            <div className="sidebar-menu sidebar-foot">
+              <button type="button" className="row"><span className="sidebar-foot-label">账号登录</span></button>
+              <button type="button" className="row qca-back"><span className="sidebar-foot-label">Qoder 云端</span></button>
+              <button type="button" className="row"><span className="sidebar-foot-label">设置</span></button>
+            </div>
+          </div>
+        </aside>
+        <main className="main">
+          <div className="conversation-layout">
+            <div className="conversation-chat"><div className="chat" /></div>
+            <ConversationSidebar
+              agentName="flyclaw-ops"
+              agentRef="o/a1"
+              onClose={noop}
+              newGroup={{ agentName: "flyclaw-ops", disabled: null, onOpen: noop }}
+              onOpenSettings={noop}
+              telemetry={telemetry}
+              schedules={[]}
+              schedulesSupported
+              schedulesError={null}
+              onQuickFill={noop}
+            />
+          </div>
+        </main>
+        <footer className="status"><span className="dot" /><div className="status-body">Running</div></footer>
+      </div>
+    )
+  `
+  await withBundledPage(source, async (page) => {
+    await page.locator(".telemetry-card").waitFor({ state: "visible" })
+    const metrics = await page.evaluate(() => {
+      const rect = (sel: string) => {
+        const el = document.querySelector(sel)
+        if (!el) return null
+        const b = el.getBoundingClientRect()
+        return { h: b.height, w: b.width, sw: el.scrollWidth, cw: el.clientWidth, top: b.top, bottom: b.bottom }
+      }
+      return {
+        sidebar: rect(".sidebar"),
+        agentsRail: rect(".rail-agents"),
+        groupsRail: rect(".rail-groups"),
+        rightPanel: rect(".conversation-sidebar"),
+        rightHead: rect(".sidebar-head"),
+        telemetry: rect(".telemetry-card"),
+        inlineStyleCount: document.querySelectorAll("[style]").length,
+      }
+    })
+    // Empty Groups must NOT cap Agents at 50%: Agents claims >62% of sidebar height.
+    expect(metrics.agentsRail!.h / metrics.sidebar!.h).toBeGreaterThan(0.62)
+    expect(metrics.groupsRail!.h).toBeLessThan(90)
+    // Right panel header + TelemetryCard stay compact with zero horizontal overflow and zero inline styles.
+    expect(metrics.rightHead!.h).toBeLessThanOrEqual(36)
+    expect(metrics.telemetry!.h).toBeLessThanOrEqual(170)
+    expect(metrics.rightPanel!.sw).toBeLessThanOrEqual(metrics.rightPanel!.cw + 1)
+    expect(metrics.inlineStyleCount).toBe(0)
+  }, { viewport: { width: 1440, height: 900 } })
+}, 25000)

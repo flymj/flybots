@@ -1,5 +1,5 @@
-// The built-in fonts: every file fonts.css names exists in vendor/fonts with the pinned digest, every desktop page loads fonts.css and
-// allows only its own fonts, and the mobile page loads only the ones formulas need.
+// The built-in fonts: every file fonts.css names exists in vendor/fonts with the pinned digest and TrueType flavor, every
+// desktop page loads fonts.css and allows only its own fonts, and the mobile page loads only the ones formulas need.
 import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
@@ -10,19 +10,27 @@ const root = join(import.meta.dir, "..")
 const read = (path: string): string => readFileSync(join(root, path), "utf8")
 
 const PINNED: Record<string, string> = {
-  "AlibabaPuHuiTi-3-55-Regular.woff2": "1cb8418d80b01ec08cb6f2d64b6244aaaf1bb80dc35491b66ddba16c5e24f444",
-  "AlibabaPuHuiTi-3-75-SemiBold.woff2": "75e2ba042e1c8ad8cf3dd5bf26f25984ffeca6c4ebb86977c8f8e1abeeb2652f",
-  "inter-latin-ext-wght-normal.woff2": "34b9c504cab7a73e37b746343a449132e56cf7b5481af2cb81dc74dcff25c956",
-  "inter-latin-wght-normal.woff2": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
-  "jetbrains-mono-latin-ext-wght-normal.woff2": "79bfdab9ba467e26eea4122e6f2567e188dd8a09a8c730d501fc487c4ab99c6e",
-  "jetbrains-mono-latin-wght-normal.woff2": "18be452724bfdc236c074ca94a249a7f41a86752c7d04ab258ce9ed5651f6a7e",
+  "IBMPlexMono-Medium.woff2": "33faf307fa6031fb4062276d7320a6d632de890cbb347576fd80cfa01077bc25",
+  "IBMPlexMono-SemiBold.woff2": "6a825b4824c01cbb401e829e5a066a1818411bcb3538b5a5792c5ca9b82343c3",
+  "IBMPlexMono-Text.woff2": "1c8bbf160e9ffae6981a8a472a5f1b187116a8dff21018dc24c02a48ef7f73f8",
+  "IBMPlexSans-Medium.woff2": "0497fab52b9c10f9efbec00be509b16d449a1e277098f03af929ef1e7cbddb54",
+  "IBMPlexSans-SemiBold.woff2": "0fe2655c3c88b0b4c578b0046333fde7fb60d18419b9d07b4a1e115ac893e7f6",
+  "IBMPlexSans-Text.woff2": "420d69bd11db72304bcdbc2f58cc4e037270b08713bef0e794b804ebf7611512",
+  "IBMPlexSansSC-SemiBold.woff2": "31c2e2375deec6d2ea3d371bec2d3cb2bfe43a51a9e8af986d5b25cd7cb279d3",
+  "IBMPlexSansSC-Text.woff2": "1b27447b0022d243d0c0144c9e4fb40106aa10ec3deb21035de62aca6af01089",
 }
 
 describe("built-in fonts", () => {
-  test("vendor/fonts holds exactly the pinned files, and fonts.css names exactly those", () => {
+  test("vendor/fonts holds exactly the pinned hinted TrueType files, and fonts.css names exactly those", () => {
     const files = readdirSync(join(root, "vendor/fonts")).filter((file) => file.endsWith(".woff2")).sort()
     expect(files).toEqual(Object.keys(PINNED).sort())
-    for (const file of files) expect(createHash("sha256").update(readFileSync(join(root, "vendor/fonts", file))).digest("hex")).toBe(PINNED[file]!)
+    for (const file of files) {
+      const bytes = readFileSync(join(root, "vendor/fonts", file))
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(PINNED[file]!)
+      // WOFF2 magic ("wOF2") + TrueType sfnt flavor (0x00010000) so FreeType/Skia receives hinted TrueType outlines.
+      expect(bytes.subarray(0, 4).toString("ascii")).toBe("wOF2")
+      expect(bytes.readUInt32BE(4)).toBe(0x00010000)
+    }
     const named = [...read("src/renderer/fonts.css").matchAll(/url\("fonts\/([^"]+)"\)/gu)].map((match) => match[1]!).sort()
     expect(named).toEqual(files)
     expect(read("src/renderer/fonts.css")).not.toMatch(/url\("(?!fonts\/)/u) // nothing from the network or another folder
@@ -31,8 +39,7 @@ describe("built-in fonts", () => {
   test("each licence travels with its files", () => {
     const notice = read("vendor/fonts/NOTICE.md")
     for (const file of Object.keys(PINNED)) expect(notice).toContain(file)
-    expect(read("vendor/fonts/LICENSE-Inter.txt")).toContain("SIL Open Font License")
-    expect(read("vendor/fonts/LICENSE-JetBrainsMono.txt")).toContain("SIL Open Font License")
+    expect(read("vendor/fonts/LICENSE-IBMPlex.txt")).toContain("SIL Open Font License")
   })
 
   test("every desktop page loads fonts.css under font-src 'self'; the mobile page keeps the system fonts", () => {
@@ -62,5 +69,10 @@ describe("built-in fonts", () => {
       expect(css).toMatch(new RegExp(`${sans}: "Flybots Sans", "Flybots Sans SC", -apple-system`, "u"))
       expect(css).toMatch(new RegExp(`${mono}: "Flybots Mono", "Flybots Sans SC", ui-monospace`, "u"))
     }
+  })
+
+  test("1x / non-HiDPI screens avoid thin antialiased font smoothing so TrueType hinting stays sharp without GPU", () => {
+    expect(read("src/renderer/styles.css")).toMatch(/@media \(max-resolution: 1\.5dppx\)\s*\{[^}]*-webkit-font-smoothing:\s*auto/u)
+    expect(read("src/qca-ui/qca.css")).toMatch(/@media \(max-resolution: 1\.5dppx\)\s*\{[^}]*-webkit-font-smoothing:\s*auto/u)
   })
 })

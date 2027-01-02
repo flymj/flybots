@@ -58,6 +58,7 @@ import { agentIconKey } from "../shared/agent-icons.ts"
 import { bareToolName, changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView, toWatchView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { withStanding } from "./runs.ts"
+import { LocalTraceMetricsReader, resolveLocalMetricsDataDir, UNAVAILABLE_RUN_METRICS } from "./run-metrics.ts"
 import { discoverProviderModels } from "./local-models.ts"
 import { discoverStoredProvider, listProviders, removeProvider, ROTATE_PROVIDER_KEY_TOOL, rotateProviderKey, updateProvider } from "./provider-admin.ts"
 import { addImagegenProvider, listImagegenProviders, removeImagegenProvider, rotateImagegenProviderKey, setDefaultImagegen, updateImagegenProvider } from "./imagegen-admin.ts"
@@ -272,6 +273,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
   })
   const catalog = new ModelCatalog(registry)
+  const traceMetrics = new LocalTraceMetricsReader()
   const qcaShell = deps.qcaShell ?? new QcaShellService({
     env: deps.hostEnv ?? {}, keys: deps.botKeys, bots: () => deps.store.read().bots,
     io: memorySettingsIo(), secure: deps.secure, openExternal: deps.openExternal,
@@ -738,6 +740,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (backend.runActivity === undefined) throw new AgentApiError("unsupported", NO_ACTIVITY, 0)
         return toActivityView(await backend.runActivity(runId, { ...(after === undefined ? {} : { after }), limit: ACTIVITY_PAGE }))
       })
+    }),
+    // Bounded numeric usage/timing metrics from local VoxLoom personal traces; remote/A2A bots return unavailable honestly.
+    [CHANNELS.runsMetrics]: handler(CHANNELS.runsMetrics, async ({ botId, ownerAccountId, runIds }) => {
+      if (botId !== LOCAL_VOXLOOM_ID) return UNAVAILABLE_RUN_METRICS
+      const dataDir = resolveLocalMetricsDataDir(sidecar, deps.hostEnv ?? process.env)
+      return traceMetrics.read(dataDir, ownerAccountId, runIds)
     }),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
     [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async ({ botId }) => { void ((botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar).retry(); return buildStatus(deps) }),

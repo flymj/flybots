@@ -52,7 +52,7 @@ import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, TH
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "./account-server.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, SignInCodeState, SignInCodeView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, UpgradeBackupsView, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, SignInCodeState, SignInCodeView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunMetricsView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, UpgradeBackupsView, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -148,6 +148,7 @@ export const CHANNELS = {
   runsApprove: "flybots:runs.approve",
   runsCancel: "flybots:runs.cancel",
   runsActivity: "flybots:runs.activity",
+  runsMetrics: "flybots:runs.metrics",
   agentExchanges: "flybots:agents.exchanges",
   openExternal: "flybots:app.openExternal",
   sidecarRetry: "flybots:sidecar.retry",
@@ -687,6 +688,7 @@ export interface Payloads {
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
+  [CHANNELS.runsMetrics]: { botId: string; ownerAccountId: string; runIds: string[] }
   [CHANNELS.agentExchanges]: AgentTarget & { botId?: string }
   [CHANNELS.openExternal]: { url: string }
   [CHANNELS.sidecarRetry]: { botId?: string }
@@ -1076,6 +1078,7 @@ export interface Responses {
   [CHANNELS.runsApprove]: RunViewModel
   [CHANNELS.runsCancel]: RunViewModel
   [CHANNELS.runsActivity]: RunActivityView
+  [CHANNELS.runsMetrics]: RunMetricsView
   [CHANNELS.agentExchanges]: AgentExchangeView[]
   [CHANNELS.openExternal]: null
   [CHANNELS.sidecarRetry]: AppStatus
@@ -1418,7 +1421,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   [CHANNELS.runsSteer]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
-  [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
+  [CHANNELS.runsActivity]: MAIN, [CHANNELS.runsMetrics]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
@@ -2218,6 +2221,15 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "runs.activity", ["botId", "runId", "after"])
     if (r.after !== undefined && (typeof r.after !== "number" || !Number.isSafeInteger(r.after) || r.after < 0)) throw new IpcValidationError("after must be a non-negative integer")
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }) }
+  },
+  [CHANNELS.runsMetrics]: (raw) => {
+    const r = record(raw, "runs.metrics", ["botId", "ownerAccountId", "runIds"])
+    if (!Array.isArray(r.runIds) || r.runIds.length === 0 || r.runIds.length > 16) throw new IpcValidationError("runIds must be a non-empty array of at most 16 ids")
+    return {
+      botId: opaque(r.botId, "botId"),
+      ownerAccountId: opaque(r.ownerAccountId, "ownerAccountId"),
+      runIds: r.runIds.map((id, idx) => opaque(id, `runIds[${idx}]`)),
+    }
   },
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
   [CHANNELS.sidecarRetry]: optionalBot("sidecar.retry"),
@@ -3731,6 +3743,8 @@ export interface FlybotsApi {
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
+  /** Compact numeric usage & timing telemetry for the active conversation's runs (hit ratio, context occupancy, token rates). */
+  runMetrics(botId: string, ownerAccountId: string, runIds: string[]): Promise<Result<RunMetricsView>>
   agentExchanges(agent: AgentTarget, botId?: string): Promise<Result<AgentExchangeView[]>>
   openExternal(url: string): Promise<Result<null>>
   retrySidecar(botId?: string): Promise<Result<AppStatus>>

@@ -1,18 +1,11 @@
 # Built-in fonts
 
-Copied unchanged from their publishers; never rebuilt or subset here. `tests/fonts.test.ts` pins each file's sha256.
+Copied unchanged from their publisher; never rebuilt or subset here. `tests/fonts.test.ts` pins each file's sha256 and verifies TrueType hinting (`0x00010000` flavor).
+
+All three families belong to the **IBM Plex** static TrueType-hinted suite (`fpgm` / `prep` / `cvt ` / `gasp` bytecode hints intact) and use the dedicated 450 `Text` weight for body text so Latin, Simplified Chinese, digits (`1`/`l`/`I`, `0`/`O`), and code remain crisp and high-contrast on 1x non-HiDPI screens and software-rendered (no-GPU) Linux/VDI desktops.
 
 | Files | Family | Source | Licence |
 |---|---|---|---|
-| `inter-latin-wght-normal.woff2`, `inter-latin-ext-wght-normal.woff2` | Inter (variable, weight axis) | npm `@fontsource-variable/inter` 5.3.0 (https://github.com/rsms/inter) | SIL Open Font License 1.1, `LICENSE-Inter.txt` |
-| `jetbrains-mono-latin-wght-normal.woff2`, `jetbrains-mono-latin-ext-wght-normal.woff2` | JetBrains Mono (variable, weight axis) | npm `@fontsource-variable/jetbrains-mono` 5.3.0 (https://github.com/JetBrains/JetBrainsMono) | SIL Open Font License 1.1, `LICENSE-JetBrainsMono.txt` |
-| `AlibabaPuHuiTi-3-55-Regular.woff2`, `AlibabaPuHuiTi-3-75-SemiBold.woff2` | Alibaba PuHuiTi 3.0 (阿里巴巴普惠体 3.0) | https://www.alibabafonts.com (files served by `fonts.alibabadesign.com`), fetched 2026-12-02 | Alibaba's own terms; see below |
-
-## Alibaba PuHuiTi 3.0
-
-The publisher's site states (2026-12-02): "阿里巴巴普惠体开放商业授权给所有个人和商家，让更多用户可以免费使用这款字体" and
-"Alibaba PuHuiTi (Sans) is a font family that is permanently free and licensed for commercial use in the world."
-
-The formal legal statement linked from the site was not retrieved when these files were added, so embedding the font files in a
-distributed application has not been checked against its exact wording. Confirm it before a public release, and replace this
-paragraph with the statement's text or link.
+| `IBMPlexSans-Text.woff2`, `IBMPlexSans-Medium.woff2`, `IBMPlexSans-SemiBold.woff2` | IBM Plex Sans (static hinted) | npm `@ibm/plex-sans` 2.0.0 (`fonts/complete/woff2/`, https://github.com/IBM/plex) | SIL Open Font License 1.1, `LICENSE-IBMPlex.txt` |
+| `IBMPlexSansSC-Text.woff2`, `IBMPlexSansSC-SemiBold.woff2` | IBM Plex Sans SC (static hinted) | npm `@ibm/plex-sans-sc` 1.1.0 (`fonts/complete/woff2/hinted/`, https://github.com/IBM/plex) | SIL Open Font License 1.1, `LICENSE-IBMPlex.txt` |
+| `IBMPlexMono-Text.woff2`, `IBMPlexMono-Medium.woff2`, `IBMPlexMono-SemiBold.woff2` | IBM Plex Mono (static hinted) | npm `@ibm/plex-mono` 2.5.0 (`fonts/complete/woff2/`, https://github.com/IBM/plex) | SIL Open Font License 1.1, `LICENSE-IBMPlex.txt` |

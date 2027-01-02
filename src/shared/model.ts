@@ -748,6 +748,38 @@ export interface AgentCallView {
 /** A page of a run's activity. `nextAfter` goes back as `after`; `agentCalls` is always the whole current list. */
 export interface RunActivityView { items: ActivityItemView[]; agentCalls: AgentCallView[]; nextAfter: number; hasMore: boolean }
 
+/** One observed model turn's usage and timing counters (pure numbers only; never text, paths or secrets). */
+export interface RunTurnMetricsView {
+  inputTokens: number
+  outputTokens: number
+  contextTokens: number
+  cacheHitRatio: number | null
+  cacheReadTokens: number | null
+  cacheDenominatorTokens: number | null
+  cacheMissTokens: number | null
+  modelMs: number | null
+  inputTokPerSec: number | null
+  outputTokPerSec: number | null
+  at: number
+}
+
+/** Compact runtime telemetry summary for the active conversation's inspected runs. */
+export interface RunMetricsView {
+  status: "observed" | "unavailable"
+  calls: number
+  latest: RunTurnMetricsView | null
+  totals: {
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    cacheDenominatorTokens: number
+    cacheHitRatio: number | null
+    modelMs: number
+    inputTokPerSec: number | null
+    outputTokPerSec: number | null
+  } | null
+}
+
 /** Messages on a run's channel. `end` is last: the final run view, or why the stream broke. */
 export type RunStreamMessage =
   | { type: "event"; event: LoggedRunEvent }

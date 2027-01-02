@@ -40,6 +40,7 @@ import { installMacUpdate, writableMacBundle } from "./mac-update.ts"
 import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths, LAST_ENGINE_DIRECTORY_FILE, linuxUserData } from "./paths.ts"
+import { buildNetworkStorageAdvice, isNetworkSingleInstanceFailure, shouldWarnForSidecarFailure, type NetworkStorageAdvice } from "./network-storage.ts"
 import { pagePermissionGranted } from "../shared/page-permissions.ts"
 import { EngineDataGuard } from "./engine-data.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
@@ -57,12 +58,50 @@ import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction 
 import { withUnreadDot } from "./unread-dot.ts"
 import { exitWindowFullscreen, FullscreenGuard, isWindowFullscreen, revealWindow } from "./window-state.ts"
 
+let networkStorageNotified = false
+function abortWithNetworkStorageBox(advice: NetworkStorageAdvice): never {
+  console.error(`[flybots] ${advice.message}\n${advice.detail}`)
+  if (process.env.FLYBOTS_E2E !== "1") {
+    dialog.showErrorBox(advice.title, `${advice.message}\n\n${advice.detail}`)
+  }
+  process.exit(1)
+}
+async function warnNetworkStorageDialog(advice: NetworkStorageAdvice): Promise<void> {
+  if (networkStorageNotified || process.env.FLYBOTS_E2E === "1") return
+  networkStorageNotified = true
+  console.warn(`[flybots] ${advice.message}\n${advice.detail}`)
+  const parent = dialogParent()
+  const box = {
+    type: "warning" as const,
+    buttons: ["复制 bash 命令", "复制 csh 命令", "知道了"],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+    title: advice.title,
+    message: advice.message,
+    detail: advice.detail,
+  }
+  const answer = parent === undefined ? await dialog.showMessageBox(box) : await dialog.showMessageBox(parent, box)
+  if (answer.response === 0) clipboard.writeText(advice.bashCommand)
+  else if (answer.response === 1) clipboard.writeText(advice.cshCommand)
+}
+
 // Resolve the profile before Electron takes its single-instance lock or loads any application state.
-const profileOverride = process.env.FLYBOTS_USER_DATA
-if (profileOverride !== undefined && profileOverride !== "") app.setPath("userData", profileOverride)
-else if (process.platform === "linux" && !app.commandLine.hasSwitch("user-data-dir")) {
+const profileOverride = process.env.FLYBOTS_USER_DATA?.trim()
+if (profileOverride !== undefined && profileOverride !== "") {
+  try { mkdirSync(profileOverride, { recursive: true, mode: 0o700 }) } catch (error) {
+    const advice = buildNetworkStorageAdvice({ userData: profileOverride })
+    if (advice !== null) abortWithNetworkStorageBox(advice)
+    throw error
+  }
+  app.setPath("userData", profileOverride)
+} else if (process.platform === "linux" && !app.commandLine.hasSwitch("user-data-dir")) {
   const profile = linuxUserData(app.getPath("appData"), app.getPath("userData"))
-  mkdirSync(profile.path, { recursive: true, mode: 0o700 })
+  try { mkdirSync(profile.path, { recursive: true, mode: 0o700 }) } catch (error) {
+    const advice = buildNetworkStorageAdvice({ userData: profile.path })
+    if (advice !== null) abortWithNetworkStorageBox(advice)
+    throw error
+  }
   app.setPath("userData", profile.path)
   if (profile.otherProfile !== undefined) {
     console.warn(`[flybots] Using profile ${profile.path}. A second profile exists at ${profile.otherProfile}. To open it, quit Flybots and set FLYBOTS_USER_DATA to that directory.`)
@@ -74,7 +113,14 @@ protocol.registerSchemesAsPrivileged([{ scheme: BLOB_SCHEME, privileges: { secur
 
 // One instance per user: a second launch only brings the first window forward.
 const singleInstance = app.requestSingleInstanceLock()
-if (!singleInstance) app.quit()
+if (!singleInstance) {
+  const lockMatch = isNetworkSingleInstanceFailure(app.getPath("userData"))
+  if (lockMatch !== null) {
+    const advice = buildNetworkStorageAdvice({ userData: app.getPath("userData"), detect: () => lockMatch })
+    if (advice !== null) abortWithNetworkStorageBox(advice)
+  }
+  app.quit()
+}
 
 const paths = appPaths(app.getAppPath())
 const userData = app.getPath("userData")
@@ -96,6 +142,8 @@ const settingsFile = paths.settingsFile(userData)
 // Resolve saved engine routing before constructing a sidecar. A broken profile requires recovery, not a fresh engine.
 const settings = (() => {
   try { return readSettings(settingsFile) } catch (error) {
+    const advice = buildNetworkStorageAdvice({ userData })
+    if (advice !== null) abortWithNetworkStorageBox(advice)
     dialog.showErrorBox("Flybots could not load its settings", `${error instanceof Error ? error.message : "Check the Flybots profile and restart."}\n\n${settingsFile}`)
     process.exit(1)
   }
@@ -651,7 +699,18 @@ const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dwsBinSetting: settings.dwsBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, serverEngines: () => readServerEngines(join(process.resourcesPath, "voxloom")), env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
     file: join(userData, LAST_ENGINE_DIRECTORY_FILE),
-    reportWriteFailure: message => dialog.showErrorBox("Flybots engine directory", message),
+    reportWriteFailure: message => {
+      let savedDataDir: string | undefined = settings.dataDir
+      try { savedDataDir = settingsStore.read().dataDir } catch { /* keep boot setting */ }
+      const advice = buildNetworkStorageAdvice({
+        userData,
+        engineDataDir: core.sidecar.dataDir ?? dataDir ?? join(userData, "voxloom"),
+        explicitEnvDataDir: process.env.FLYBOTS_VOXLOOM_DATA_DIR?.trim() || undefined,
+        settingsDataDir: savedDataDir,
+      })
+      if (advice !== null) { void warnNetworkStorageDialog(advice); return }
+      dialog.showErrorBox("Flybots engine directory", message)
+    },
   }) },
   bundleFiles,
   secureFiles,
@@ -715,6 +774,17 @@ const core: Core = createCore({
 core.sidecar.onChange(view => {
   const own = view.state === "running" && core.sidecar.hasChild && !quitting
   lanPublisher.publish(own && a2aIdentity?.liveOrigin ? a2aIdentity.pin : null)
+  if (!quitting && shouldWarnForSidecarFailure(view)) {
+    let savedDataDir: string | undefined = settings.dataDir
+    try { savedDataDir = settingsStore.read().dataDir } catch { /* keep boot setting */ }
+    const advice = buildNetworkStorageAdvice({
+      userData,
+      engineDataDir: core.sidecar.dataDir ?? dataDir ?? join(userData, "voxloom"),
+      explicitEnvDataDir: process.env.FLYBOTS_VOXLOOM_DATA_DIR?.trim() || undefined,
+      settingsDataDir: savedDataDir,
+    })
+    if (advice !== null) void warnNetworkStorageDialog(advice)
+  }
 })
 
 // Do not probe our own still-running listener as if it were a port conflict.

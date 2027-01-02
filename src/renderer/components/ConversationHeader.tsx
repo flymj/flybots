@@ -14,6 +14,8 @@ import { A2aInboxDrawer } from "./A2aInboxDrawer.tsx"
 import { DingTalkDutiesPanel, type DutyPanelProps } from "./DingTalkDutiesPanel.tsx"
 import { SchedulesPanel, type ScheduleTarget } from "./SchedulesPanel.tsx"
 import { PersonalMemoryDrawer } from "./PersonalMemoryDrawer.tsx"
+import { TelemetryCard } from "./TelemetryCard.tsx"
+import type { TelemetryView } from "../state/run-metrics.ts"
 
 /**
  * The conversation's title bar: the Agent with its icon (press it to pick another; only where the app keeps icons), and whether this chat
@@ -47,6 +49,7 @@ export interface ConversationSidebarProps {
   onQuickFill?: ((prompt: string) => void) | undefined
   oauthServers?: Array<{ serverId: string; entry?: McpOAuthEntry | undefined }> | undefined
   onAuthorizeOAuth?: ((serverId: string) => void) | undefined
+  telemetry?: TelemetryView | undefined
 }
 /** Honest provider summary & actions for a first-class remote `kind: "a2a"` Agent. */
 export interface HeaderRemoteA2aProps {
@@ -339,17 +342,21 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
   )
   return (
     <aside className="conversation-sidebar" aria-label="Agent capabilities and routines">
-      {capabilities.onClose !== undefined && (
-        <button type="button" className="sidebar-close" aria-label="Close panel" onClick={capabilities.onClose}>
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-          </svg>
-        </button>
-      )}
-      {hasHero && (
-        <div className="sidebar-hero">
-          <div className="sidebar-avatar"><AgentAvatar icon={shown} /></div>
-          <h2 className="sidebar-agent-name">{capabilities.agentName}</h2>
+      {(hasHero || capabilities.onClose !== undefined) && (
+        <div className="sidebar-head">
+          {hasHero && (
+            <div className="sidebar-hero">
+              <div className="sidebar-avatar"><AgentAvatar icon={shown} /></div>
+              <h2 className="sidebar-agent-name" title={capabilities.agentName ?? undefined}>{capabilities.agentName}</h2>
+            </div>
+          )}
+          {capabilities.onClose !== undefined && (
+            <button type="button" className="sidebar-close" aria-label="Close panel" onClick={capabilities.onClose}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
         </div>
       )}
       {(capabilities.newGroup !== undefined || capabilities.onOpenSettings !== undefined) && (
@@ -373,6 +380,7 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
           )}
         </div>
       )}
+      {capabilities.telemetry !== undefined && <TelemetryCard view={capabilities.telemetry} />}
       <div className="sidebar-tabs" role="tablist" aria-label="Agent 面板">
         <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "details"} onClick={() => setTab("details")}>详情</button>
         <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "library"} onClick={() => setTab("library")}>技能与工具</button>

@@ -86,7 +86,7 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
           void onRetry().finally(() => setRetrying(false))
         }}>{retrying ? "正在刷新…" : "刷新"}</button>}
       </p>}
-      {empty && !collapsed && <p className="note quiet">还没有群聊。点 + 新建，可以拉好友和自己的 Agent。</p>}
+      {empty && !collapsed && <p className="note quiet rail-empty" title="还没有群聊。点 + 新建，可以拉好友和自己的 Agent。">还没有群聊。点 + 新建，可以拉好友和自己的 Agent。</p>}
     </section>
   )
 }

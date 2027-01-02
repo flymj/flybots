@@ -9,9 +9,9 @@ if [ "${1:-}" = "update" ]; then
   command -v python3 >/dev/null 2>&1 || { echo "flybots update: install Python 3 to use the shared release channel." >&2; exit 1; }
   exec python3 -I "$DIR/update.py" "$@"
 fi
-LOG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Flybots"
-mkdir -p "$LOG_DIR"
-log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG_DIR/desktop.log"; }
+LOG_DIR="${FLYBOTS_USER_DATA:-${XDG_CONFIG_HOME:-$HOME/.config}/Flybots}"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG_DIR/desktop.log" 2>/dev/null || true; }
 
 SANDBOX=""
 if [ "$(id -u)" = "0" ]; then
@@ -32,6 +32,11 @@ elif [ "${FLYBOTS_NO_SANDBOX:-}" != "0" ] && { [ -f /etc/centos-release ] || gre
 elif [ "${FLYBOTS_NO_SANDBOX:-}" = "1" ]; then
   SANDBOX="--no-sandbox"
   log "FLYBOTS_NO_SANDBOX=1; Chromium sandbox disabled"
+fi
+
+# Keep TrueType/CJK strokes crisp under Linux FreeType software rendering unless the user configured FreeType themselves.
+if [ -z "${FREETYPE_PROPERTIES:-}" ]; then
+  export FREETYPE_PROPERTIES="cff:no-stem-darkening=0 autofitter:no-stem-darkening=0"
 fi
 
 # The app reads this to register "launch at login" for this very launcher.
